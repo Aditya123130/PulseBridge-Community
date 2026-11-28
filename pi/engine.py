@@ -10,9 +10,24 @@ from collections import Counter, deque
 from datetime import datetime, timezone
 from pathlib import Path
 
-from protocol import (SYMBOLS, VERSION, BASE_BAUD, PROFILES, MAGIC, REQUEST, RESPONSE,
-                      PacketError, encode, request_packet, binary_request, parse_response,
-                      parse_binary, BinaryFrames, Lines)
+if __package__:
+    from .protocol import (SYMBOLS, VERSION, BASE_BAUD, PROFILES, MAGIC, REQUEST, RESPONSE,
+                          PacketError, encode, request_packet, binary_request, parse_response,
+                          parse_binary, BinaryFrames, Lines)
+else:
+    from protocol import (SYMBOLS, VERSION, BASE_BAUD, PROFILES, MAGIC, REQUEST, RESPONSE,
+                          PacketError, encode, request_packet, binary_request, parse_response,
+                          parse_binary, BinaryFrames, Lines)
+if __package__:
+    from .version import __version__
+else:
+    from version import __version__
+
+if __package__:
+    from .models import Analysis
+else:
+    from models import Analysis
+
 WINDOW = 128
 STALE_SECONDS = 1.5
 
@@ -81,7 +96,7 @@ class Analyzer:
             raise ValueError("History must contain at least 100 past values for EVERY symbol")
         self.source = "Imported: " + "; ".join(sorted(sources))[:300]
 
-    def process(self, symbol, movement):
+    def process(self, symbol: str, movement: float) -> Analysis:
         window = self.windows[symbol]
         n = len(window)
         # Default startup fills 128. Imported 100+ observations are sufficient.
@@ -91,15 +106,16 @@ class Analyzer:
         decision = "WARMUP"
         if ready:
             # Zero/near-zero variation must not create infinity or bogus trades.
-            if std is not None and std >= 0.0001:
+            if mean is not None and std is not None and std >= 0.0001:
                 z = (movement - mean) / std
                 unusual = abs(z) >= self.threshold
                 decision = "BUY" if unusual and movement > 0 else (
                     "SELL" if unusual and movement < 0 else "STAY")
             else:
                 decision = "STAY"
-        result = dict(history_n=n, mean_pct=mean, std_pct=std, z=z, decision=decision,
-                      stats_valid=bool(ready and std is not None and std >= 0.0001))
+        result: Analysis = {"history_n": n, "mean_pct": mean, "std_pct": std,
+                            "z": z, "decision": decision,
+                            "stats_valid": bool(ready and std is not None and std >= 0.0001)}
         window.append(movement)  # Deliberately AFTER scoring: no look-ahead.
         return result
 
@@ -125,7 +141,9 @@ def percentile(sorted_values, quantile):
 
 
 class State:
-    def __init__(self, rate=20, threshold=2.0):
+    connection_kind: str = "physical_usb"
+    log_warning: str | None = None
+    def __init__(self, rate: float = 20, threshold: float = 2.0):
         self.lock = threading.RLock()
         self.started = time.monotonic()
         self.link = "HARDWARE DISCONNECTED"
@@ -222,6 +240,8 @@ class State:
     def quick(self):
         with self.lock:
             now = time.monotonic()
+            while self.rates and self.rates[0] < now - 10:
+                self.rates.popleft()
             return dict(total=self.total, throughput=len(self.rates) / max(1.0, min(10.0, now - self.started)),
                         error_count=sum(self.errors.values()), counts=dict(self.counts))
 
@@ -235,7 +255,12 @@ class State:
             if status == "CONNECTED" and (age is None or age > self.stale_seconds):
                 status = "HARDWARE DISCONNECTED"
             values = list(self.latencies)
-            result = dict(status=status, reason=self.reason, port=self.port, baud=self.baud,
+            output_values = {"output_us": list(self.output_us), "output_queue_us": list(self.output_queue_us)}
+            latency = dict(avg=self.latency_sum / self.total if self.total else None,
+                min=self.latency_min, max=self.latency_max, window_n=len(values),
+                full_run_n=self.total, percentile_population="last_2000_accepted",
+                cumulative_population="all_accepted")
+            result: dict[str, object] = dict(software_version=__version__, api_version=1, status=status, reason=self.reason, port=self.port, baud=self.baud,
                 transport=("GPIO UART / 3.3V / 8N1" if self.port and any(x in self.port for x in ('ttyAMA', 'ttyS', 'serial0', 'serial1'))
                            and not any(x in self.port for x in ('ttyUSB', 'ttyACM', 'by-id')) else "USB serial / UART 8N1"),
                 target_rate=self.rate, threshold=self.threshold,
@@ -244,23 +269,26 @@ class State:
                 sequence_gaps=self.sequence_gaps, resets=self.resets, connections=self.connections,
                 throughput=(len(self.rates) / max(1.0, min(10.0, now - self.started))) if status == "CONNECTED" else 0.0,
                 last_received=self.last_wall, last_age_s=age, uptime_s=now - self.started,
-                latency=dict(avg=self.latency_sum / self.total if self.total else None,
-                    min=self.latency_min, max=self.latency_max, window_n=len(values)),
-                latest=list(self.rows), chart=[{"t": v["t"], "us": v["sum"] / v["n"], "n":v["n"]} for v in self.chart],
+                latency=latency,
+                # Protocol/analysis rows contain scalar values; copy each mapping.
+                latest=[row.copy() for row in self.rows], chart=[{"t": v["t"], "us": v["sum"] / v["n"], "n":v["n"]} for v in self.chart],
                 history=self.history.copy(), history_source=self.history_source,
                 health=self.health.copy(), log_warning=self.log_warning,
                 profile=self.profile, protocol=self.protocol, requests=self.requests,
                 event_dropped=self.event_dropped, event_written=self.event_written,
-                protocol_resets=self.protocol_resets, reconnects=max(0,self.connections-1), device=self.device,
+                protocol_resets=self.protocol_resets, reconnects=max(0,self.connections-1), device=self.device.copy(),
                 output_dropped=self.output_dropped, output_sampled=self.output_sampled,
                 log_sampled=self.log_sampled, output_written=self.output_written,
                 output_queue_us=list(self.output_queue_us), output_us=list(self.output_us),
-                health_samples=list(self.health_samples) if include_health_history else [],
+                health_samples=[v.copy() for v in self.health_samples] if include_health_history else [],
                 log_mode=self.log_mode, log_dropped=self.log_dropped, log_written=self.log_written,
-                latest_by_symbol=dict(self.latest_by_symbol), last_unusual=self.last_unusual,
+                latest_by_symbol={key: row.copy() for key, row in self.latest_by_symbol.items()},
+                last_unusual=self.last_unusual.copy() if self.last_unusual is not None else None,
                 serial_description=self.serial_description,
                 classified_rate=((self.classified_total-1)/(self.last_classified_mono-self.first_classified_mono))
-                    if self.classified_total > 1 and self.last_classified_mono > self.first_classified_mono else None,
+                    if self.classified_total > 1 and self.last_classified_mono is not None
+                    and self.first_classified_mono is not None
+                    and self.last_classified_mono > self.first_classified_mono else None,
                 target_us=self.target_us, over_target=self.over_target,
                 under_target_pct=(100 * (self.total - self.over_target) / self.total) if self.total else None,
                 success_pct=(100 * self.total / self.requests) if self.requests else None,
@@ -270,9 +298,9 @@ class State:
                         "analysis_us":self.analysis_sum / self.total if self.total else None})
         # Sorting/percentiles are display work; do not hold the receiver's state lock.
         values.sort()
-        result["latency"].update(p50=percentile(values,.5),p95=percentile(values,.95),p99=percentile(values,.99))
+        latency.update(p50=percentile(values,.5),p95=percentile(values,.95),p99=percentile(values,.99))
         for key in ('output_us', 'output_queue_us'):
-            data = sorted(result[key])
+            data = sorted(output_values[key])
             result[key] = dict(n=len(data), avg=sum(data)/len(data) if data else None,
                                p50=percentile(data,.5),p95=percentile(data,.95),p99=percentile(data,.99))
         result['connection_kind'] = getattr(self, 'connection_kind', 'physical_usb')

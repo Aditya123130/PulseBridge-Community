@@ -15,11 +15,18 @@ import time
 
 import serial
 from serial.tools import list_ports
-from engine import Analyzer, Lines, BinaryFrames, PacketError, parse_response, request_packet, binary_request
-from protocol import BASE_BAUD, MAX_READ, IDLE_SECONDS, RECOVERY_SECONDS, handshake, parse_ack
+if __package__:
+    from .engine import State, Analyzer, Lines, BinaryFrames, PacketError, parse_response, request_packet, binary_request
+else:
+    from engine import State, Analyzer, Lines, BinaryFrames, PacketError, parse_response, request_packet, binary_request
+if __package__:
+    from .protocol import BASE_BAUD, MAX_READ, IDLE_SECONDS, RECOVERY_SECONDS, handshake, parse_ack
+else:
+    from protocol import BASE_BAUD, MAX_READ, IDLE_SECONDS, RECOVERY_SECONDS, handshake, parse_ack
 
 
 class EvidenceHandler(RotatingFileHandler):
+    state: State
     def handleError(self, record):
         self.failed = True
         self.state.log_warning = "Evidence log write failed; check free space and SD card"
@@ -53,6 +60,7 @@ def choose_port(requested):
 
 
 def open_connection(port, timeout, base_baud=BASE_BAUD):
+    connection = None
     try:
         connection = serial.Serial(port=None, baudrate=base_baud, timeout=0,
                                    write_timeout=timeout, exclusive=True)
@@ -60,8 +68,10 @@ def open_connection(port, timeout, base_baud=BASE_BAUD):
         connection.port = port
         connection.open()
         return connection
-    except serial.SerialException as exc:
-        raise serial.SerialException(f"Cannot open {port}: {exc}. Check dialout permissions and close Serial Monitor/other readers.") from exc
+    except (OSError, serial.SerialException):
+        if connection is not None:
+            connection.close()
+        raise
 
 
 
@@ -74,8 +84,11 @@ class SerialWorker(threading.Thread):
         self.state.history = {s: len(w) for s, w in self.analyzer.windows.items()}
         self.state.baud = args.baud
         self.protocol = getattr(args,"protocol","3")
-        import protocol as v3
-        import legacy
+        if __package__:
+            from . import protocol as v3, legacy
+        else:
+            import protocol as v3
+            import legacy
         self.wire = v3 if self.protocol=="3" else legacy
         self.base_baud = 230400 if self.protocol=="legacy2" else 115200
         self.idle_seconds = IDLE_SECONDS if self.protocol=="3" else 1.5 if self.protocol=="legacy2" else float("inf")
@@ -92,7 +105,6 @@ class SerialWorker(threading.Thread):
         self.state.stale_seconds = max(1.5, 2 / args.rate) if args.rate > 0 else 1.5
         self.event_queue = queue.Queue(512)
         self.event_file = (args.run_dir / 'events.jsonl').open('x', encoding='utf-8')
-        self.state.event_sink = self.enqueue_event
         self.console_ok = not args.quiet
         self.last_notice = None
         self.last_notice_time = 0
@@ -101,16 +113,24 @@ class SerialWorker(threading.Thread):
         self.output_queue = queue.Queue(maxsize=4096)
         self.output_done = threading.Event()
         self.output_thread = None
+        self.output_close_lock = threading.Lock()
+        self.outputs_closed = False
         self.last_print = self.last_log = 0
         self.logger = logging.getLogger("pulsebridge.run." + args.run_dir.name)
         self.logger.setLevel(logging.INFO)
         self.logger.propagate = False
-        handler = EvidenceHandler(args.run_dir / "signals.jsonl", maxBytes=5_000_000,
-                                  backupCount=3, encoding="utf-8")
+        try:
+            handler = EvidenceHandler(args.run_dir / "signals.jsonl", maxBytes=5_000_000,
+                                      backupCount=3, encoding="utf-8")
+        except Exception:
+            self.event_file.close()
+            raise
         handler.state = state
         handler.setFormatter(logging.Formatter("%(message)s"))
         self.logger.addHandler(handler)
         self.log_handler = handler
+        with self.state.lock:
+            self.state.event_sink = self.enqueue_event
 
     def enqueue_event(self, kind, message, count=1, printing=False):
         try:
@@ -123,7 +143,11 @@ class SerialWorker(threading.Thread):
         """Both modes establish a fresh session at 115200 before any data poll."""
         if self.protocol=='legacy1':return
         if self.protocol=='legacy2':
-            self.wire.negotiate(self,connection)
+            if __package__:
+                from .legacy import negotiate
+            else:
+                from legacy import negotiate
+            negotiate(self, connection)
             self.last_exchange=time.monotonic()
             return
         wire = handshake(self.nonce, self.binary, self.args.baud, getattr(self.args, 'device_seed', 0))
@@ -273,7 +297,28 @@ class SerialWorker(threading.Thread):
                 self.state.output_dropped += int(printing)
             self.state.log_warning = "Output queue full; acquisition continues, selected log/display rows dropped"
 
+    def close_outputs(self):
+        """Close only after the owning consumer finishes, including late drains."""
+        with self.output_close_lock:
+            if self.outputs_closed:
+                return
+            self.outputs_closed = True
+            with self.state.lock:
+                if self.state.event_sink == self.enqueue_event:
+                    self.state.event_sink = None
+            try:
+                self.event_file.close()
+            finally:
+                self.log_handler.close()
+                self.logger.removeHandler(self.log_handler)
+
     def consume_output(self):
+        try:
+            self._consume_output()
+        finally:
+            self.close_outputs()
+
+    def _consume_output(self):
         background = getattr(self.args, 'background_cpus', [])
         if background and hasattr(os, 'sched_setaffinity'):
             try:
@@ -332,9 +377,9 @@ class SerialWorker(threading.Thread):
 
     def run(self):
         self.output_thread = threading.Thread(target=self.consume_output, daemon=True, name="output-writer")
-        self.output_thread.start()
         retry_delay=1.0
         try:
+            self.output_thread.start()
             while not self.stop.is_set():
                 connection = None
                 port = None
@@ -360,6 +405,10 @@ class SerialWorker(threading.Thread):
                     while not self.stop.is_set():
                         cycle = time.monotonic()
                         row = self.exchange(connection)
+                        warming = any(len(w) < 128 for w in self.analyzer.windows.values())
+                        rate = self.args.warmup_rate if warming else self.args.rate
+                        with self.state.lock:
+                            self.state.stale_seconds = max(1.5, 2 / rate) if rate > 0 else 1.5
                         if row is None:
                             failures += 1
                             self.state.status("NO VALID DATA", "No matching CRC-valid response; retrying", port)
@@ -372,8 +421,6 @@ class SerialWorker(threading.Thread):
                             histories = {s: len(w) for s, w in self.analyzer.windows.items()}
                             self.state.add(row, histories)
                             self.output(row)
-                        warming = any(len(w) < 128 for w in self.analyzer.windows.values())
-                        rate = self.args.warmup_rate if warming else self.args.rate
                         if rate > 0: self.stop.wait(max(0, cycle + 1 / rate - time.monotonic()))
                 except (OSError, serial.SerialException, ValueError) as exc:
                     # Missing ports aren't counted as a fresh packet error on each scan.
@@ -392,16 +439,14 @@ class SerialWorker(threading.Thread):
             self.notice("[FATAL] Receiver stopped; restart after fixing: " + repr(exc))
         finally:
             self.output_done.set()
-            if self.output_thread: self.output_thread.join(timeout=3)
+            if self.output_thread and self.output_thread.ident is not None:
+                self.output_thread.join(timeout=3)
             try:
                 self.analyzer.save(self.args.run_dir / "history.csv")
             except OSError as exc:
                 self.state.log_warning = "History could not be saved: " + str(exc)
             if not self.output_thread or not self.output_thread.is_alive():
-                self.event_file.close()
-                self.state.event_sink = None
-                self.log_handler.close()
-                self.logger.removeHandler(self.log_handler)
+                self.close_outputs()
             else:
                 self.state.log_warning = "Output writer did not drain before shutdown; inspect saved evidence"
 

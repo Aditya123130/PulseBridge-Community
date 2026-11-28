@@ -1,4 +1,6 @@
 """PulseBridge wire v3. USB cable, SYNTHETIC movements only. See PROTOCOL_SPEC.md."""
+from __future__ import annotations
+
 import binascii
 from collections import Counter
 import re
@@ -18,6 +20,12 @@ RESPONSE = struct.Struct("<2sBBIIIIIiBBH")
 CRC = struct.Struct("<H")
 REQUEST_BYTES, RESPONSE_BYTES = REQUEST.size + CRC.size, RESPONSE.size + CRC.size
 assert (REQUEST_BYTES, RESPONSE_BYTES) == (14, 34)
+
+
+if __package__:
+    from .models import Sample
+else:
+    from models import Sample
 
 
 class PacketError(ValueError):
@@ -94,13 +102,15 @@ def binary_request(nonce, request_id):
     return body + CRC.pack(binascii.crc_hqx(body, 0xFFFF))
 
 
-def packet(nonce, request_id, boot, seq, stamp, ppm, symbol):
-    return dict(nonce=nonce, request_id=request_id, boot_id=f'{boot:08X}', sequence=seq,
-                esp_us=stamp, symbol_id=symbol, symbol=SYMBOLS[symbol], movement_pct=ppm / 10000,
-                flags=1, source='SYNTHETIC', protocol_version=VERSION)
+def packet(nonce: int, request_id: int, boot: int, seq: int, stamp: int,
+           ppm: int, symbol: int) -> Sample:
+    return {"nonce": nonce, "request_id": request_id, "boot_id": f"{boot:08X}",
+            "sequence": seq, "esp_us": stamp, "symbol_id": symbol,
+            "symbol": SYMBOLS[symbol], "movement_pct": ppm / 10000,
+            "flags": 1, "source": "SYNTHETIC", "protocol_version": VERSION}
 
 
-def parse_binary(frame):
+def parse_binary(frame: bytes | bytearray) -> Sample:
     if len(frame) != RESPONSE_BYTES:
         raise PacketError('format_errors', 'Binary length mismatch')
     if binascii.crc_hqx(frame[:-2], 0xFFFF) != CRC.unpack_from(frame, RESPONSE.size)[0]:
@@ -111,7 +121,7 @@ def parse_binary(frame):
     return packet(nonce, request_id, boot, seq, stamp, ppm, symbol)
 
 
-def parse_response(line):
+def parse_response(line: bytes) -> Sample:
     try:
         f = checked_fields(line)
         if len(f) != 11 or f[:2] != ['D', '3'] or f[9:] != ['1', '0']:

@@ -1,7 +1,10 @@
 """Explicit legacy v1/v2 codecs. Never auto-detected or used for v3."""
 import binascii,re,struct
 from collections import Counter
-from protocol import PacketError,SYMBOLS
+if __package__:
+    from .protocol import PacketError,SYMBOLS
+else:
+    from protocol import PacketError,SYMBOLS
 MAGIC=b"PB"
 REQUEST=struct.Struct("<2sBBII")
 RESPONSE=struct.Struct("<2sBBIIIIIiBBH")
