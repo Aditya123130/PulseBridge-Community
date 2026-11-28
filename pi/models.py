@@ -60,6 +60,7 @@ class RecordingTelemetry(TypedDict):
     dropped: int
     pending: int
     error: str | None
+    cleanup_error: str | None
     closed: bool
     capacity: int
     max_record_bytes: int
