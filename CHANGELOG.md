@@ -1,13 +1,13 @@
 # Changelog
 
-## 8.2.0 Community — development candidate
+## 8.2.0 Community — release candidate
 
 - Add a synchronous public Python SDK over the existing acquisition engine.
 - Support serial, explicit PTY simulation and trusted custom byte transports.
 - Add immutable models, bounded sample handoff and observable overflow.
 - Add typed configuration precedence, JSON CLI discovery/configuration and installed examples.
 - Correct resolved local-link containment in the maintained repository checker.
-- Physical hardware and ARM64 qualification remain deferred.
+- Hosted ARM64 CPython 3.12 is software-qualified; physical hardware and other ARM64 Python minors remain deferred.
 
 ## 8.1.0 Community — published 2026-11-28
 
