@@ -1,6 +1,15 @@
 # Changelog
 
-## 8.1.0 Community — local candidate, not published
+## 8.2.0 Community — development candidate
+
+- Add a synchronous public Python SDK over the existing acquisition engine.
+- Support serial, explicit PTY simulation and trusted custom byte transports.
+- Add immutable models, bounded sample handoff and observable overflow.
+- Add typed configuration precedence, JSON CLI discovery/configuration and installed examples.
+- Correct resolved local-link containment in the maintained repository checker.
+- Physical hardware and ARM64 qualification remain deferred.
+
+## 8.1.0 Community — published 2026-11-28
 
 - Restore standalone Community benchmark tools and bounded raw trace recording.
 - Add installable package and explicit hardware/simulator CLI.

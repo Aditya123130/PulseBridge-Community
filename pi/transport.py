@@ -12,6 +12,13 @@ import stat
 import subprocess
 import threading
 import time
+import sys
+import inspect
+from typing import Callable, TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .adapters import Transport
+    from .session import SampleBuffer
 
 import serial
 from serial.tools import list_ports
@@ -68,9 +75,13 @@ def open_connection(port, timeout, base_baud=BASE_BAUD):
         connection.port = port
         connection.open()
         return connection
-    except (OSError, serial.SerialException):
+    except (OSError, serial.SerialException) as original:
         if connection is not None:
-            connection.close()
+            try:
+                connection.close()
+            except Exception as cleanup:
+                setattr(original, "cleanup_errors", (cleanup,))
+                setattr(original, "pending_cleanup", (connection,))
         raise
 
 
@@ -79,6 +90,12 @@ class SerialWorker(threading.Thread):
     def __init__(self, state, args, stop, analyzer=None):
         super().__init__(daemon=True, name="esp32-receiver")
         self.state, self.args, self.stop = state, args, stop
+        self.adapter_factory: Callable[[], Transport] | None = None
+        self.sample_buffer: SampleBuffer | None = None
+        self.ready = threading.Event()
+        self.failure = None
+        self.cleanup_errors = []
+        self.pending_cleanup = []
         self.analyzer = analyzer or Analyzer(args.threshold, args.history)
         self.state.history_source = self.analyzer.source
         self.state.history = {s: len(w) for s, w in self.analyzer.windows.items()}
@@ -139,6 +156,60 @@ class SerialWorker(threading.Thread):
         except queue.Full:
             self.state.event_dropped += 1
 
+    def _write(self, connection, data):
+        if self._adapter(connection):
+            return self._adapter_write(connection, data, self.args.timeout, self.stop)
+        return connection.write(data)
+
+    def _adapter(self, connection):
+        # Runtime Protocol checks before Python 3.12 consult __getattr__,
+        # which can manufacture every member (for example a legacy Mock).
+        # Require explicitly defined members consistently on supported Python.
+        try:
+            for name in ("source_kind", "open", "read", "write", "configure",
+                         "reset_input", "close"):
+                inspect.getattr_static(connection, name)
+        except AttributeError:
+            return False
+        return True
+
+    def _adapter_write(self, connection, data, timeout, stop):
+        if __package__:
+            from .adapters import write_all
+        else:
+            from adapters import write_all
+        return write_all(connection, data, timeout, stop)
+
+    def _read(self, connection, timeout):
+        if self._adapter(connection):
+            read_started = time.perf_counter_ns()
+            chunk = connection.read(MAX_READ, timeout, self.stop)
+            self._last_read_duration_ns = time.perf_counter_ns() - read_started
+            if not isinstance(chunk, bytes) or len(chunk) > MAX_READ:
+                raise OSError("Transport returned invalid read data")
+            return chunk
+        self._last_read_duration_ns = 0
+        if not select.select([connection.fileno()], [], [], timeout)[0]:
+            return b""
+        read_started = time.perf_counter_ns()
+        chunk = connection.read(max(1, min(MAX_READ, connection.in_waiting)))
+        self._last_read_duration_ns = time.perf_counter_ns() - read_started
+        if not chunk:
+            raise serial.SerialException("Serial endpoint closed")
+        return chunk
+
+    def _configure(self, connection, baud):
+        if self._adapter(connection):
+            connection.configure(baud)
+        else:
+            connection.baudrate = baud
+
+    def _reset(self, connection):
+        if self._adapter(connection):
+            connection.reset_input()
+        else:
+            connection.reset_input_buffer()
+
     def negotiate(self, connection):
         """Both modes establish a fresh session at 115200 before any data poll."""
         if self.protocol=='legacy1':return
@@ -151,14 +222,13 @@ class SerialWorker(threading.Thread):
             self.last_exchange=time.monotonic()
             return
         wire = handshake(self.nonce, self.binary, self.args.baud, getattr(self.args, 'device_seed', 0))
-        if connection.write(wire) != len(wire):
+        if self._write(connection, wire) != len(wire):
             raise serial.SerialException('Incomplete handshake write')
         deadline = time.monotonic() + 1.0
         lines = Lines()
         while time.monotonic() < deadline and not self.stop.is_set():
-            if not select.select([connection.fileno()], [], [], .05)[0]: continue
-            chunk = connection.read(max(1, min(MAX_READ, connection.in_waiting)))
-            if not chunk: raise serial.SerialException("USB closed during handshake")
+            chunk = self._read(connection, min(.05, max(0, deadline - time.monotonic())))
+            if not chunk: continue
             for line in lines.feed(chunk)[0]:
                 try: device = parse_ack(line, self.nonce, self.binary, self.args.baud)
                 except PacketError: continue
@@ -171,9 +241,9 @@ class SerialWorker(threading.Thread):
                 self.boot, self.sequence = self.expected_boot, None
                 self.state.device = device
                 if self.binary:
-                    connection.baudrate = self.args.baud
+                    self._configure(connection, self.args.baud)
                     if self.stop.wait(.08): return
-                connection.reset_input_buffer()
+                self._reset(connection)
                 self.frames, self.lines = self.wire.BinaryFrames(), self.wire.Lines()
                 self.last_exchange = time.monotonic()
                 self.notice(f"[LINK] Protocol 3 {'binary' if self.binary else 'ASCII'} / {self.args.baud} / SYNTHETIC")
@@ -194,9 +264,9 @@ class SerialWorker(threading.Thread):
         if self.last_exchange is not None and time.monotonic()-self.last_exchange >= self.idle_seconds-.15:
             self.stop.wait(max(0, RECOVERY_SECONDS-(time.monotonic()-self.last_exchange)))
             if self.stop.is_set(): return None
-            connection.baudrate = self.base_baud
-            connection.reset_input_buffer()
-            connection.write(b'\n')
+            self._configure(connection, self.base_baud)
+            self._reset(connection)
+            self._write(connection, b'\n')
             self.nonce, self.request_id = secrets.randbits(32), 0
             self.state.protocol_resets += 1
             self.negotiate(connection)
@@ -205,7 +275,7 @@ class SerialWorker(threading.Thread):
         with self.state.lock:
             self.state.requests += 1
         start_ns = time.perf_counter_ns()  # BEFORE write; includes both transport legs.
-        if connection.write(wire) != len(wire):
+        if self._write(connection, wire) != len(wire):
             raise serial.SerialException("Incomplete serial write")
         written_ns = time.perf_counter_ns()
         deadline = time.monotonic() + self.args.timeout
@@ -214,15 +284,11 @@ class SerialWorker(threading.Thread):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 break
-            readable, _, _ = select.select([connection.fileno()], [], [], min(remaining, .05))
-            if not readable:
-                continue
-            read_start_ns = time.perf_counter_ns()
-            chunk = connection.read(max(1, min(MAX_READ, connection.in_waiting)))
+            chunk = self._read(connection, min(remaining, .05))
             received_ns = time.perf_counter_ns()
-            read_total_ns += received_ns-read_start_ns
+            read_total_ns += self._last_read_duration_ns
             if not chunk:
-                raise serial.SerialException("USB serial endpoint closed")
+                continue
             if self.binary:
                 packets, errors = self.frames.feed(chunk)
                 for kind, count in errors.items(): self.state.error(kind, "Binary framing/CRC rejection", count)
@@ -302,7 +368,6 @@ class SerialWorker(threading.Thread):
         with self.output_close_lock:
             if self.outputs_closed:
                 return
-            self.outputs_closed = True
             with self.state.lock:
                 if self.state.event_sink == self.enqueue_event:
                     self.state.event_sink = None
@@ -311,12 +376,21 @@ class SerialWorker(threading.Thread):
             finally:
                 self.log_handler.close()
                 self.logger.removeHandler(self.log_handler)
+            self.outputs_closed = True
 
     def consume_output(self):
         try:
             self._consume_output()
+        except Exception as error:
+            if self.failure is None:
+                self.failure = error
+            self.stop.set()
         finally:
-            self.close_outputs()
+            try:
+                self.close_outputs()
+            except Exception as cleanup:
+                self.cleanup_errors.append(cleanup)
+                self.stop.set()
 
     def _consume_output(self):
         background = getattr(self.args, 'background_cpus', [])
@@ -384,19 +458,31 @@ class SerialWorker(threading.Thread):
                 connection = None
                 port = None
                 try:
-                    port = choose_port(self.args.port)
-                    self.state.status("CONNECTING", "Opening serial port; waiting for ESP32 boot", port)
-                    connection = open_connection(port, self.args.timeout, self.base_baud)
+                    if self.adapter_factory is None:
+                        port = choose_port(self.args.port)
+                        self.state.status("CONNECTING", "Opening serial port; waiting for ESP32 boot", port)
+                        connection = open_connection(port, self.args.timeout, self.base_baud)
+                    else:
+                        connection = self.adapter_factory()
+                        if not self._adapter(connection):
+                            raise TypeError("Transport does not implement the required contract")
+                        self.state.connection_kind = connection.source_kind
+                        connection.open(self.stop)
+                        self._configure(connection, self.base_baud)
                     # A disconnected ESP32 may still be at the last negotiated speed.
                     # Silence longer than idle expiry, always reopen the BASE baud.
                     if self.stop.wait(max(RECOVERY_SECONDS, self.args.boot_wait)): break
-                    connection.reset_input_buffer()
-                    connection.write(b"\n")
+                    self._reset(connection)
+                    self._write(connection, b"\n")
                     self.nonce, self.request_id = secrets.randbits(32), 0
                     self.lines, self.frames = self.wire.Lines(), self.wire.BinaryFrames()
                     self.state.protocol_resets += 1
                     self.negotiate(connection)
-                    details = [p for p in ports() if p["device"] == os.path.realpath(port)]
+                    if self.stop.is_set():
+                        break
+                    self.ready.set()
+                    details = ([p for p in ports() if p["device"] == os.path.realpath(port)]
+                               if port is not None else [])
                     if details:
                         self.state.serial_description = details[0]["description"]
                     with self.state.lock:
@@ -419,34 +505,69 @@ class SerialWorker(threading.Thread):
                             failures = 0
                             retry_delay=1.0
                             histories = {s: len(w) for s, w in self.analyzer.windows.items()}
-                            self.state.add(row, histories)
+                            if self.sample_buffer is not None:
+                                self.sample_buffer.publish(self.state, row, histories,
+                                                           self.state.connection_kind)
+                            else:
+                                self.state.add(row, histories)
                             self.output(row)
                         if rate > 0: self.stop.wait(max(0, cycle + 1 / rate - time.monotonic()))
                 except (OSError, serial.SerialException, ValueError) as exc:
                     # Missing ports aren't counted as a fresh packet error on each scan.
-                    if connection is not None and connection.is_open:
+                    self.ready.clear()
+                    self.cleanup_errors.extend(getattr(exc, "cleanup_errors", ()))
+                    self.pending_cleanup.extend(getattr(exc, "pending_cleanup", ()))
+                    if self.pending_cleanup:
+                        raise
+                    if self.stop.is_set() and isinstance(exc, InterruptedError):
+                        break
+                    if connection is not None and (self._adapter(connection) or getattr(connection, "is_open", False)):
                         self.state.error("io_errors", str(exc))
                     self.state.status("HARDWARE DISCONNECTED", str(exc), port)
                     self.notice("[LINK] HARDWARE DISCONNECTED — " + str(exc))
                 finally:
+                    original_error = sys.exc_info()[1]
+                    self.ready.clear()
                     if connection is not None:
-                        connection.close()
+                        try:
+                            connection.close()
+                        except Exception as cleanup_error:
+                            self.cleanup_errors.append(cleanup_error)
+                            self.pending_cleanup.append(connection)
+                            if original_error is not None:
+                                self.failure = original_error
+                            if original_error is None:
+                                raise
+                        finally:
+                            if self._adapter(connection):
+                                self.cleanup_errors.extend(getattr(connection, "cleanup_errors", ()))
+                if self.pending_cleanup:
+                    raise RuntimeError("Connection cleanup incomplete")
                 self.stop.wait(retry_delay)
                 retry_delay=min(16.,retry_delay*2)
         except Exception as exc:
+            if self.failure is None:
+                self.failure = exc
             self.state.error("io_errors", "Receiver stopped: " + repr(exc))
             self.state.status("HARDWARE DISCONNECTED", "Receiver stopped: " + repr(exc))
             self.notice("[FATAL] Receiver stopped; restart after fixing: " + repr(exc))
         finally:
+            self.ready.clear()
+            if self.sample_buffer is not None:
+                self.sample_buffer.close()
             self.output_done.set()
             if self.output_thread and self.output_thread.ident is not None:
                 self.output_thread.join(timeout=3)
             try:
                 self.analyzer.save(self.args.run_dir / "history.csv")
             except OSError as exc:
+                self.cleanup_errors.append(exc)
                 self.state.log_warning = "History could not be saved: " + str(exc)
             if not self.output_thread or not self.output_thread.is_alive():
-                self.close_outputs()
+                try:
+                    self.close_outputs()
+                except Exception as cleanup:
+                    self.cleanup_errors.append(cleanup)
             else:
                 self.state.log_warning = "Output writer did not drain before shutdown; inspect saved evidence"
 

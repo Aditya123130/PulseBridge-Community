@@ -1,4 +1,4 @@
-# PulseBridge Community 8.1.0 (local release candidate)
+# PulseBridge Community 8.2.0 (development candidate)
 
 PulseBridge V8 Community Edition is a focused open-source research toolkit for ESP32-to-Linux USB-serial communication, Protocol 3 framing, CRC-16 validation, deterministic synthetic market-data movement generation, host-side rolling analysis, latency instrumentation, and reproducible protocol testing.
 
@@ -7,6 +7,11 @@ PulseBridge V8 Community Edition is a focused open-source research toolkit for E
 ## Why this Community Edition exists
 
 The full PulseBridge V8 workstation contains broader research, paper-trading and optional hosted-AI workflows. This public edition deliberately focuses on the embedded USB/UART and protocol toolchain so that it can be installed, tested and understood independently. Hosted AI functionality is not advertised as a working feature here.
+
+## Python SDK
+
+See the [public SDK guide](docs/SDK.md) for typed configuration, context-managed
+acquisition, explicit simulation, bounded sample iteration and custom transports.
 
 ## Included
 

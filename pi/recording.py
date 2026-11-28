@@ -24,6 +24,7 @@ class TraceRecorder:
         self._closed = False
         self._written = self._dropped = 0
         self._error: str | None = None
+        self._cleanup_error: str | None = None
         self._thread = threading.Thread(target=self._consume, name="raw-trace-writer", daemon=True)
         try:
             self._thread.start()
@@ -75,7 +76,9 @@ class TraceRecorder:
                 self._file.close()
             except OSError as exc:
                 with self._lock:
-                    self._error = str(exc)
+                    self._cleanup_error = str(exc)
+                    if self._error is None:
+                        self._error = str(exc)
 
     def close(self) -> None:
         with self._lock:
@@ -90,4 +93,5 @@ class TraceRecorder:
         with self._lock:
             return RecordingTelemetry(written=self._written, dropped=self._dropped,
                         pending=self._queue.unfinished_tasks, error=self._error,
+                        cleanup_error=self._cleanup_error,
                         closed=self._closed, capacity=self._queue.maxsize, max_record_bytes=8192)

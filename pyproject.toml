@@ -13,7 +13,7 @@ license-files = ["LICENSE"]
 dependencies = ["pyserial==3.5"]
 
 [project.optional-dependencies]
-test = ["coverage>=7", "hypothesis>=6"]
+test = ["coverage>=7", "hypothesis>=6", "build>=1"]
 quality = ["ruff>=0.14", "bandit>=1.8", "pip-audit>=2.9", "build>=1", "pyright>=1.1.400", "types-pyserial>=3.5"]
 browser = ["playwright>=1.50"]
 

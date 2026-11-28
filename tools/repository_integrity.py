@@ -81,7 +81,15 @@ def main() -> int:
             target = local_link_target(source, raw_target)
             if target is None:
                 continue
-            if not target.resolve().exists():
+            resolved = target.resolve()
+            try:
+                resolved.relative_to(ROOT.resolve())
+            except ValueError:
+                errors.append(
+                    f"local link escapes repository in {source.relative_to(ROOT)}: {raw_target}"
+                )
+                continue
+            if not resolved.exists():
                 display_source = source.relative_to(ROOT)
                 errors.append(
                     f"broken local Markdown link in {display_source}: {raw_target}"
