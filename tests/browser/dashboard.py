@@ -49,7 +49,7 @@ class DashboardTests(unittest.TestCase):
         page = self.browser.new_page()
         try:
             page.goto(self.url)
-            expect(page.locator("#software-version")).to_have_text("8.1.0")
+            expect(page.locator("#software-version")).to_have_text("8.2.0")
             expect(page.get_by_role("status")).to_have_text("HARDWARE DISCONNECTED")
             self.assertEqual(page.get_by_role("img").count(), 2)
             for canvas in page.get_by_role("img").all():
