@@ -8,6 +8,11 @@ PulseBridge V8 Community Edition is a focused open-source research toolkit for E
 
 The full PulseBridge V8 workstation contains broader research, paper-trading and optional hosted-AI workflows. This public edition deliberately focuses on the embedded USB/UART and protocol toolchain so that it can be installed, tested and understood independently. Hosted AI functionality is not advertised as a working feature here.
 
+## Python SDK
+
+See the [public SDK guide](docs/SDK.md) for typed configuration, context-managed
+acquisition, explicit simulation, bounded sample iteration and custom transports.
+
 ## Included
 
 - `firmware/PulseBridgeESP32/` - Protocol 3 ESP32 firmware and explicit board-profile configuration
