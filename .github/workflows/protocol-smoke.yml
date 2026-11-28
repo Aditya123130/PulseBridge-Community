@@ -2,19 +2,107 @@ name: Community verification
 on:
   push:
   pull_request:
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
   verify:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.10', '3.11', '3.12', '3.13', '3.14']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+      - run: python -m pip install '.[test,quality]'
+      - run: python tools/repository_integrity.py
+      - run: python tools/check_versions.py
+      - run: python tools/validate_hardware_evidence.py
+      - run: python -m compileall -q pi tools tests
+      - run: python -m ruff check pi tools tests
+      - run: python -m pyright
+      - run: python -m coverage run --branch --source=pi -m unittest discover -s tests -p 'test_*.py' -v
+      - run: python -m coverage report
+      - run: python -m coverage json
+      - name: Overall statement coverage
+        run: python -c "import json; s=json.load(open('coverage.json'))['totals']; assert s['covered_lines']/s['num_statements'] >= .85"
+      - name: Core protocol line coverage
+        run: |
+          python -c "import json; s=json.load(open('coverage.json'))['files']['pi/protocol.py']['summary']; assert s['covered_lines']/s['num_statements'] >= .95"
+      - run: python -m build
+      - run: python tools/release_artifacts.py --out source-release
+      - run: python tools/software_benchmark.py --samples 1000 --repeats 1 --out benchmark-smoke.json
+  security:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: python tools/repository_integrity.py
-      - run: python tools/validate_hardware_evidence.py
-      - run: python -m pip install --upgrade pip
-      - run: python -m pip install -r requirements.txt
-      - run: python -m compileall -q pi tools tests
+      - run: python -m pip install '.[quality]'
+      - run: python -m pip_audit -r requirements.txt
+      - name: Bandit medium/high severity gate
+        run: python -m bandit -r pi tools -ll
+  browser:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install '.[browser]'
+      - run: python -m playwright install --with-deps chromium
+      - run: python tests/browser/dashboard.py -v
+  native-sanitizers:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install '.[test]'
+      - name: Actual sketch across five native sanitizer profiles
+        env:
+          ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+        run: python tools/native_sanitizers.py --out native-results
+  target-firmware:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - profile: 1
+            fqbn: esp32:esp32:esp32
+          - profile: 2
+            fqbn: esp32:esp32:esp32s3:USBMode=hwcdc,CDCOnBoot=default
+          - profile: 3
+            fqbn: esp32:esp32:esp32c3:CDCOnBoot=default
+          - profile: 4
+            fqbn: esp32:esp32:esp32s3:USBMode=hwcdc,CDCOnBoot=cdc
+          - profile: 5
+            fqbn: esp32:esp32:esp32c3:CDCOnBoot=cdc
+    steps:
+      - uses: actions/checkout@v4
+      - uses: arduino/setup-arduino-cli@v2
+        with:
+          version: '1.6.0'
+      - run: arduino-cli core update-index --additional-urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
+      - run: arduino-cli core install esp32:esp32@3.3.0 --additional-urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
+      - name: Compile the actual target sketch without overriding board USB flags
+        run: arduino-cli compile --fqbn '${{ matrix.fqbn }}' --build-property 'compiler.cpp.extra_flags=-DPB_BOARD_PROFILE=${{ matrix.profile }}' firmware/PulseBridgeESP32
+  arm64:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install '.[test]'
       - run: python -m unittest discover -s tests -p 'test_*.py' -v

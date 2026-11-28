@@ -1,0 +1,37 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pulsebridge-community"
+dynamic = ["version"]
+description = "ESP32/Linux Protocol 3 communication and reproducible research toolkit"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+dependencies = ["pyserial==3.5"]
+
+[project.optional-dependencies]
+test = ["coverage>=7", "hypothesis>=6"]
+quality = ["ruff>=0.14", "bandit>=1.8", "pip-audit>=2.9", "build>=1", "pyright>=1.1.400", "types-pyserial>=3.5"]
+browser = ["playwright>=1.50"]
+
+[project.scripts]
+pulsebridge = "pulsebridge.cli:main"
+
+[tool.setuptools]
+packages = ["pulsebridge"]
+package-dir = {pulsebridge = "pi"}
+
+[tool.setuptools.dynamic]
+version = {attr = "pulsebridge.version.__version__"}
+
+[tool.setuptools.package-data]
+pulsebridge = ["static/*.html", "static/*.js", "static/*.css"]
+
+[tool.ruff]
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E9", "F63", "F7", "F82"]

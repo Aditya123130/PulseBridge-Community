@@ -2,7 +2,6 @@
 """PulseBridge: one command runs real hardware reception and a local dashboard."""
 import argparse
 import json
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import signal
 import sys
@@ -15,25 +14,41 @@ try:
 except ImportError:
     raise SystemExit("Missing pySerial. On the Pi run: sudo apt-get install python3-serial")
 
-from engine import Analyzer, State
-from protocol import BASE_BAUD, PROFILES
-from transport import SerialWorker, health_loop, ports
+if __package__:
+    from .engine import Analyzer, State
+else:
+    from engine import Analyzer, State
+if __package__:
+    from .protocol import BASE_BAUD, PROFILES
+else:
+    from protocol import BASE_BAUD, PROFILES
+if __package__:
+    from .transport import SerialWorker, health_loop, ports
+else:
+    from transport import SerialWorker, health_loop, ports
+
+if __package__:
+    from .version import __version__
+else:
+    from version import __version__
+
+if __package__:
+    from .http_server import DashboardServer as ThreadingHTTPServer, LimitedRequestHandler, SnapshotCache
+else:
+    from http_server import DashboardServer as ThreadingHTTPServer, LimitedRequestHandler, SnapshotCache
 
 ROOT = Path(__file__).resolve().parent.parent
 STATIC = Path(__file__).resolve().parent / "static"
 
 
 def handler_for(state):
-    class Handler(BaseHTTPRequestHandler):
-        def setup(self):
-            super().setup()
-            self.connection.settimeout(5)
-
+    cache = SnapshotCache(state.snapshot)
+    class Handler(LimitedRequestHandler):
         def do_GET(self):
             route = self.path.split("?", 1)[0]
             try:
                 if route in ("/api/state", "/api/export"):
-                    data = json.dumps(state.snapshot(), allow_nan=False).encode()
+                    data = cache.get()
                     mime = "application/json; charset=utf-8"
                 elif route in ("/", "/index.html", "/app.js", "/style.css"):
                     name = "index.html" if route == "/" else route[1:]
@@ -59,13 +74,41 @@ def handler_for(state):
                 self.wfile.write(data)
             except (BrokenPipeError, ConnectionResetError, TimeoutError):
                 pass
+            except (OSError, ValueError, TypeError):
+                self.send_error(503, "Dashboard snapshot unavailable")
 
-        def log_message(self, *_):
+        def log_message(self, format: str, *args: object):
             pass
     return Handler
 
 
-def arguments(argv=None):
+class RunConfig(argparse.Namespace):
+    """Parsed CLI configuration; rates and baud are normalized before return."""
+    port: str
+    protocol: str
+    board_profile: int | None
+    profile: str
+    baud: int
+    rate: float
+    warmup_rate: float
+    threshold: float
+    timeout: float
+    boot_wait: float
+    history: Path | None
+    host: str
+    device_seed: int
+    http_port: int
+    out: Path
+    seconds: float
+    quiet: bool
+    terminal: str
+    log: str
+    target_us: float
+    list_ports: bool
+    run_dir: Path
+
+
+def arguments(argv: list[str] | None = None) -> RunConfig:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", default="auto", help="auto, /dev/ttyUSB0, or /dev/serial/by-id/...")
     parser.add_argument("--protocol",choices=["3","legacy1","legacy2"],default="3")
@@ -82,7 +125,7 @@ def arguments(argv=None):
     parser.add_argument("--host", default="127.0.0.1", help="localhost default; 0.0.0.0 only for an explicitly trusted LAN")
     parser.add_argument("--device-seed", type=int, default=0, help="uint32 demo seed; 0 uses device entropy")
     parser.add_argument("--http-port", type=int, default=8080)
-    parser.add_argument("--out", type=Path, default=ROOT / "runs")
+    parser.add_argument("--out", type=Path, default=Path.cwd() / "runs")
     parser.add_argument("--seconds", type=float, default=0, help="0 runs until Ctrl+C")
     parser.add_argument("--quiet", action="store_true", help="suppress per-signal terminal lines")
     parser.add_argument("--terminal", choices=["tape", "summary", "all"], default="tape",
@@ -91,7 +134,7 @@ def arguments(argv=None):
                         help="raw evidence: max 10 rows/s, all accepted rows, or none; full-run metrics always retained")
     parser.add_argument("--target-us", type=float, default=9000, help="display latency budget, never changes measurements")
     parser.add_argument("--list-ports", action="store_true")
-    args = parser.parse_args(argv)
+    args = parser.parse_args(argv, namespace=RunConfig())
     defaults = PROFILES[args.profile]
     for name, value in zip(("baud", "rate", "warmup_rate"), defaults):
         if getattr(args, name) is None: setattr(args, name, value)
@@ -108,8 +151,8 @@ def arguments(argv=None):
     return args
 
 
-def main():
-    args = arguments()
+def main(argv=None, software_fixture=False):
+    args = arguments(argv)
     if args.list_ports:
         found = ports()
         print(json.dumps(found, indent=2) if found else "No serial ports detected")
@@ -123,6 +166,8 @@ def main():
         print("Startup error:", exc, file=sys.stderr)
         return 2
     state = State(args.rate, args.threshold)
+    if software_fixture:
+        state.connection_kind = "software_fixture"
     stop = threading.Event()
     try:
         server = ThreadingHTTPServer((args.host, args.http_port), handler_for(state))
@@ -140,21 +185,28 @@ def main():
     def request_stop(*_):
         nonlocal signal_requested
         signal_requested = True
-    signal.signal(signal.SIGINT, request_stop)
-    signal.signal(signal.SIGTERM, request_stop)
-    threading.Thread(target=server.serve_forever, daemon=True, name="dashboard").start()
-    threading.Thread(target=health_loop, args=(state, stop), daemon=True, name="pi-health").start()
-    print("PULSEBRIDGE 7 | physical ESP32 input | SYNTHETIC demo movements")
-    print(f"Profile: {args.profile} | baud: {args.baud} | steady rate: {args.rate or 'UNPACED'} | logs: {args.log}")
-    print(f"Terminal: {args.terminal}; readable display sampling never changes acquisition counters")
-    print("Latency = Pi request-to-decision, including outbound request; display/logging excluded")
-    print("History = " + analyzer.source + "; rolling 128 values per symbol")
-    print(f"Dashboard: http://localhost:{args.http_port} or http://<PI-IP>:{args.http_port}")
-    print(f"Run evidence: {args.run_dir}\nCtrl+C stops cleanly. No hardware = no generated rows.", flush=True)
-    worker.start()
-    started = time.monotonic()
+    dashboard_thread = threading.Thread(target=server.serve_forever, daemon=True, name="dashboard")
+    health_thread = threading.Thread(target=health_loop, args=(state, stop), daemon=True, name="pi-health")
+    dashboard_started = health_started = worker_started = False
+    previous_signals = {sig: signal.getsignal(sig) for sig in (signal.SIGINT, signal.SIGTERM)}
     exit_code = 0
     try:
+        signal.signal(signal.SIGINT, request_stop)
+        signal.signal(signal.SIGTERM, request_stop)
+        dashboard_thread.start()
+        dashboard_started = True
+        health_thread.start()
+        health_started = True
+        print(f"PulseBridge Community {__version__} | "+("SOFTWARE FIXTURE" if software_fixture else "physical ESP32 input")+" | SYNTHETIC demo movements")
+        print(f"Profile: {args.profile} | baud: {args.baud} | steady rate: {args.rate or 'UNPACED'} | logs: {args.log}")
+        print(f"Terminal: {args.terminal}; readable display sampling never changes acquisition counters")
+        print("Latency = Pi request-to-decision, including outbound request; display/logging excluded")
+        print("History = " + analyzer.source + "; rolling 128 values per symbol")
+        print(f"Dashboard: http://localhost:{args.http_port} or http://<PI-IP>:{args.http_port}")
+        print(f"Run evidence: {args.run_dir}\nCtrl+C stops cleanly. No hardware = no generated rows.", flush=True)
+        worker.start()
+        worker_started = True
+        started = time.monotonic()
         while not stop.wait(.2):
             if signal_requested:
                 break
@@ -165,17 +217,33 @@ def main():
                 exit_code = 1
                 stop.set()
     finally:
+        # Classify acquisition before intentional shutdown/drain ages the last row.
+        final_acquisition_status = state.snapshot()["status"]
         stop.set()
-        worker.join(timeout=6)
-        if not state.total or worker.is_alive():exit_code=1
+        if worker_started:
+            worker.join(timeout=6)
+        else:
+            worker.close_outputs()
+        if not state.total or worker.is_alive() or final_acquisition_status not in ("CONNECTED", "SIMULATED"):
+            exit_code = 1
         state.status("STOPPED", "Application stopped; all displayed data is historical")
-        server.shutdown()
+        if dashboard_started:
+            server.shutdown()
         server.server_close()
+        if dashboard_started:
+            dashboard_thread.join(timeout=2)
+        if health_started:
+            health_thread.join(timeout=3)
+        for sig, previous in previous_signals.items():
+            signal.signal(sig, previous)
         try:
-            (args.run_dir / "summary.json").write_text(json.dumps(state.snapshot(include_health_history=True), indent=2, allow_nan=False))
+            (args.run_dir / "summary.json").write_text(json.dumps(dict(state.snapshot(include_health_history=True), final_acquisition_status=final_acquisition_status, exit_code=exit_code), indent=2, allow_nan=False))
         except OSError as exc:
             print("Could not save summary:", exc, file=sys.stderr)
-        print("Stopped. Run logs, history, and summary:", args.run_dir)
+        try:
+            print("Stopped. Run logs, history, and summary:", args.run_dir)
+        except (BrokenPipeError, OSError):
+            pass
     return exit_code
 
 

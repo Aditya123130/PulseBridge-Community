@@ -1,4 +1,4 @@
-/* PulseBridge 7 / wire protocol 3. ONE sketch for USB cable operation.
+/* PulseBridge Community / wire protocol 3. ONE sketch for USB cable operation.
  * No GPIO data wires. All movements are SYNTHETIC test data.
  * REQUIRED before compile: select the actual board profile below AND the
  * matching Arduino Tools > Board. See docs/USB_SETUP.md. No target is guessed.
@@ -8,6 +8,7 @@
  * Native CDC: same protocol; baud is a logical profile, NOT USB wire speed.
  */
 #include "board_config.h"
+#include "version.h"
 #include <Arduino.h>
 #include <esp_system.h>
 #include <stdint.h>
@@ -144,7 +145,7 @@ static void emitSignal(uint32_t nonce,uint32_t request) {
 }
 static void handleText(char *line) {
   if(strcmp(line,"INFO")==0) {
-    Serial.println("# PulseBridge firmware 7.1.0 protocol 3 | SYNTHETIC | boot 115200 | H handshake required");return;
+    Serial.println("# PulseBridge Community " PB_SOFTWARE_VERSION " protocol 3 | SYNTHETIC | boot 115200 | H handshake required");return;
   }
   if(strcmp(line,"STATS")==0) {
     char body[176];

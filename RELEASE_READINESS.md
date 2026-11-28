@@ -1,24 +1,65 @@
-# Release readiness
+# Local Community release readiness
 
-## Current decision: READY FOR PUBLIC GITHUB AS A LIMITED COMMUNITY EDITION
+## Decision: ready for human software release-candidate review; no publication approval
 
-This decision applies only to the focused embedded/protocol Community Edition, not to the complete PulseBridge V8 Autonomous AI Research Workstation.
+The 8.0.1 corrective scope is included in the 8.1.0 local candidate. These are
+not two independently tagged or published artifacts. The original
+v8.0.0-community tag and its historical source snapshot remain preserved.
 
-| Check | Result |
-|---|---|
-| Public scope excludes non-working hosted AI claims | PASS |
-| Apache-2.0 license present | PASS |
-| Preliminary secret/private-key scan | PASS with manual-review caveat |
-| Python source syntax | PASS |
-| JSON syntax | PASS |
-| JavaScript/CommonJS syntax | PASS |
-| Shell syntax | PASS |
-| Full V8 release manifest | PASS - 287 files |
-| Independent V8 release smoke | PASS - 7 checks |
-| Native protocol profile builds | PASS - 5 profiles |
-| Full 190-test independent rerun | PARTIAL - sandbox cannot fetch pyserial |
-| Independent browser rerun | BLOCKED - localhost browser policy |
-| Physical ESP32/Raspberry Pi qualification | NOT RUN |
-| Hosted language-model provider | NOT RUN / not part of Community Edition |
+Implemented capabilities include standalone Community tools, central software
+versioning, bounded recording and resource ownership, session/snapshot fixes,
+the package and CLI, deterministic source archives, local regression/browser
+tests and the prepared verification workflow.
 
-Publishing this repository is reasonable if the README limitations remain intact. GitHub CI should be allowed to install `pyserial==3.5` and rerun the selected protocol/transport tests on Python 3.12.
+## Completed local software gates
+
+The final local candidate passed138tests on CPython3.10,3.11,3.12,3.13 and3.14:
+zero failures and zero skips on each interpreter. The original134 test methods
+remain present; four cadence regressions were added. One-hour software PTY
+control and log-all simulations each ran for more than3600seconds, exited0,
+accepted about698,000 frames and recorded zero protocol errors, sequence gaps
+or output/log drops. The log-all run deliberately rotates raw logs at a bounded
+size; lifetime counters and the retained tail were reconciled.
+
+The supported slow-warmup cadence defect found during qualification was fixed.
+Connection freshness now follows the active warm-up or steady-state polling rate.
+The final source archives, wheel and sdist passed deterministic/hash checks and
+eleven isolated install, simulation and uninstall checks across CPython3.10–3.14.
+Ruff, Pyright, compilation, version, whitespace, repository-integrity and
+historical-evidence checks passed. The dependency audit found no known
+vulnerabilities. The Bandit medium/high gate passed with zero medium/high
+findings;24low-severity findings were individually reviewed in the external
+qualification evidence.
+
+See the dated external V8.1 qualification package for exact commands, logs,
+source fingerprints, the six ordered patch proposals, independent review and
+traceability.
+
+## Remaining approval and environment gates
+
+- Human review of the complete local diff, proposed patch series and evidence.
+- Commit creation and publication require separate explicit owner approval.
+- Hosted Python/ARM64 GitHub Actions have not run for this uncommitted candidate.
+- Physical Raspberry Pi/ESP32 qualification is BLOCKED because no hardware is
+  available; the owner has deferred it to the hardware milestone. No new physical
+  test or hardware performance claim is made.
+- The historical2026-11-05 physical run recorded power flags0x50005. It remains
+  historical functional evidence only, not power-clean performance qualification.
+- Eight-hour,24-hour and72-hour campaigns are deferred to future hardware/LTS
+  milestones; they do not block this proportionate V8.1 software review.
+
+Five actual Espressif SDK configurations compiled in the prior verified
+candidate. Native actual-sketch ASan/UBSan host shims passed across five
+profiles. These are software/build evidence, not physical USB, radio, power,
+thermal, watchdog or target-memory qualification.
+
+Local coverage evidence distinguishes protocol statement coverage from branches.
+The independent timid-tracer run exercised145/145 protocol lines and62/62
+protocol branches. No custom exclusions or weakened assertions were introduced.
+Other uncovered application/control-flow paths remain visible in the qualification
+artifacts; coverage percentages alone do not establish correctness.
+
+The dashboard is intended for a trusted local/LAN environment. It has no TLS or
+authentication and is not qualified for public Internet exposure.
+
+Do not publish a new release or create commits, tags or packages automatically.

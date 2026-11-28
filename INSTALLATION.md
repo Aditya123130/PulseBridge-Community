@@ -63,3 +63,24 @@ Useful tools under `tools/` include environment inspection, preflight checks, so
 This repository is the focused Community Edition. It does not require or include the private V8 workstation server, brokerage runtime, hosted AI provider, autonomous deployment system, or its browser QA stack.
 
 Before publishing physical benchmark numbers, follow `BENCHMARK_METHODOLOGY.md` and `HARDWARE_VALIDATION_CHECKLIST.md`.
+
+
+## Installable Community package
+
+From a complete source extraction, run `python -m pip install .`.
+Use `pulsebridge --version` to check the installed version.
+`pulsebridge run`, `doctor`, `simulate` and `benchmark` expose the implemented
+Community entry points; use the same options as the corresponding scripts.
+The source archive additionally includes firmware, native tests and research
+documentation. The wheel contains the host package and static dashboard assets,
+not an ESP32 firmware image.
+
+Development: `python -m pip install -e '.[test,quality,browser]'`.
+Browser checks: `python -m playwright install chromium`, then
+`python tests/browser/dashboard.py -v`. Linux browser system dependencies may
+need to be provisioned separately; a browser launch failure is not a test pass.
+On Windows the browser test uses an installed Edge browser, while serial runtime
+and PTY tests remain Linux-focused.
+
+Uninstall the host package with `python -m pip uninstall pulsebridge-community`.
+Run evidence directories are user data and are not removed by uninstall.

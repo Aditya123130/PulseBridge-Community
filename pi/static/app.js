@@ -114,8 +114,12 @@ function renderFocus(s, online) {
   });$("watchlist").replaceChildren(watch);
 }
 function render(s) {
+  if (!s || !s.counts || !s.latency || !Array.isArray(s.latest) || !Array.isArray(s.chart) || !s.health || !s.stages || !s.history) {
+    throw new Error("Invalid dashboard state");
+  }
   lastState=s;
-  const online=s.status==="CONNECTED";
+  write("software-version", s.software_version || "unknown");
+  const online=s.status==="CONNECTED"||s.status==="SIMULATED";
   document.body.classList.toggle("stale",!online);
   $("status-dot").classList.toggle("offline",!online);
   write("status",s.status);write("reason",s.reason);write("port",s.port||"No port selected");

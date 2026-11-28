@@ -20,26 +20,17 @@ sys.path.insert(0, str(ROOT))
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--mode', choices=['hardware', 'protocol-sim', 'simulated', 'demo', 'replay', 'kraken', 'kite'], default='hardware')
+    parser.add_argument('--mode', choices=['hardware', 'protocol-sim', 'simulated'], default='hardware')
     parser.add_argument('--port', default='auto')
     parser.add_argument('--baud', type=int, choices=[115200,460800,921600])
     parser.add_argument('--protocol',choices=['3','legacy1','legacy2'],default='3')
     parser.add_argument('--profile',choices=['compat','demo','fast','turbo'],default='compat')
     parser.add_argument('--board-profile',type=int,choices=range(1,6))
-    parser.add_argument('--kite-session', type=Path)
     parser.add_argument('--http-port', type=int, default=8080)
     parser.add_argument('--data-dir', type=Path, default=ROOT/'runs/workstation')
     parser.add_argument('--probe', action='store_true', help='Send one compatibility request; close all serial readers first')
     parser.add_argument('--output', type=Path)
     args = parser.parse_args(argv)
-    if args.kite_session:
-        from terminal.kite_gateway import load_session
-        try:
-            credentials = load_session(args.kite_session)
-            os.environ['KITE_API_KEY'] = credentials['api_key']
-            os.environ['KITE_ACCESS_TOKEN'] = credentials['access_token']
-        except (ValueError,OSError) as exc:
-            parser.error(str(exc))
     if not 1 <= args.http_port <= 65535:
         parser.error('HTTP port must be 1..65535')
     checks = []
@@ -48,10 +39,10 @@ def main(argv=None):
         print(f'[{level:4s}] {name}: {detail}', flush=True)
     add('PASS' if sys.version_info >= (3, 10) else 'FAIL', 'Python', platform.python_version())
     add('PASS' if sys.platform.startswith('linux') else 'FAIL', 'OS', platform.system()+'; deployment requires Linux')
-    for module, required in [('serial', args.mode in ('hardware','protocol-sim')), ('websockets', args.mode in {'kraken', 'kite'})]:
+    for module, required in [('serial', True)]:
         exists = importlib.util.find_spec(module) is not None
         add('PASS' if exists else 'FAIL' if required else 'WARN', module,
-            'available' if exists else 'missing; run setup_pi.sh / setup_live.sh')
+            'available' if exists else 'missing; install requirements.txt')
     required_files = ['pi/app.py', 'pi/doctor.py', 'pi/protocol.py', 'pi/transport.py',
                       'pi/static/index.html', 'pi/static/app.js', 'pi/static/style.css',
                       'firmware/PulseBridgeESP32/board_config.h']
@@ -109,9 +100,6 @@ def main(argv=None):
             add('PASS' if allowed else 'FAIL', 'Serial device', selected + ('; read/write allowed' if allowed else '; fix dialout group and log in again'))
         except (ImportError, OSError, ValueError) as exc:
             add('FAIL', 'Serial device', 'HARDWARE DISCONNECTED / unavailable: '+str(exc))
-    if args.mode == 'kite':
-        ready = bool(os.environ.get('KITE_API_KEY') and os.environ.get('KITE_ACCESS_TOKEN'))
-        add('PASS' if ready else 'FAIL', 'Kite credentials', 'both variables present; validity not tested' if ready else 'set KITE_API_KEY and KITE_ACCESS_TOKEN; never share their values')
     try:
         raw = subprocess.run(['vcgencmd', 'get_throttled'], capture_output=True, text=True, timeout=2, check=True).stdout.strip()
         bits = int(raw.split('=')[1], 16)
@@ -132,8 +120,6 @@ def main(argv=None):
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(json.dumps(result, indent=2))
     print('Ready for the selected local setup checks.' if result['ready'] else 'Fix the FAIL items before the demonstration.')
-    if args.mode in {'kraken', 'kite'}:
-        print('Verify the external feed separately: python tools/live_probe.py --mode '+args.mode+' --seconds 30')
     return 0 if result['ready'] else 1
 
 

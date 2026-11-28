@@ -11,7 +11,7 @@ Protocol 3 is the default host/firmware contract. Explicit legacy1/legacy2 adapt
 | fast | 115200 | Binary v3 | 460800 | unpaced / unpaced |
 | turbo (experimental) | 115200 | Binary v3 | 921600 | unpaced / unpaced |
 
-Workstation `--rate` applies to **both** warmup and steady phases. In the small `pi/app.py` dashboard, set `--warmup-rate` explicitly if overriding the steady rate. Benchmark rate applies identically to both phases. Baud overrides must match the selected profile. On native Hardware CDC, baud is just a logical profile label; it is not the USB transport bit rate.
+In the Community `pi/app.py` dashboard, set `--warmup-rate` explicitly if overriding the steady rate. Benchmark rate applies identically to both phases. Baud overrides must match the selected profile. On native Hardware CDC, baud is just a logical profile label; it is not the USB transport bit rate.
 
 Host opens at 115200, deasserts DTR/RTS, waits at least **2.2s** for previous-session idle recovery/board boot, clears host input and sends newline. It creates a fresh random uint32 nonce on every connection. ASCII control lines have `body*HHHH\n`, CRC over body only, four hexadecimal CRC digits; optional CR before LF is tolerated.
 
@@ -112,4 +112,4 @@ CRC-16/CCITT-FALSE: width 16, polynomial 0x1021, init 0xFFFF, RefIn=false, RefOu
 
 The configured `--board-profile` must equal the profile in the CRC-valid ACK before accepting data. Repeated connection failures back off 1, 2, 4, 8, then 16 seconds; a valid response resets the backoff. `protocol-sim` runs a Linux PTY fixture through this same parser, with `connection_kind=software_fixture` and `SIMULATED` UI status. It cannot establish USB latency. A hardware-mode run with no valid replies, a failed receiver or a disconnected final state exits nonzero. Shutdown separately records process exit status, accepted-response status and acquisition/engine counts.
 
-Legacy1: archived standard sketch, ASCII v1 at 115200, no v3 handshake. Legacy2: archived Fast sketch, binary v2 with 230400 control baud and 460800/921600 data profiles. Their wire versions are deliberately rejected by v3. The legacy standard INFO baud has been corrected to 115200. Legacy paths do not add v3 identity protections to old firmware.
+Legacy1: archived standard sketch, ASCII v1 at 115200, no v3 handshake. Legacy2: archived Fast sketch, binary v2 with 230400 control baud and 460800/921600 data profiles. Their wire versions are deliberately rejected by v3. Legacy host codecs remain for explicit migration; legacy firmware is not shipped in this Community tree. The historical legacy native C++ fixtures require absent sketches and are not current executable targets. Legacy paths do not add v3 identity protections to old firmware.

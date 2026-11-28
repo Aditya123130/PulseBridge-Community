@@ -14,3 +14,5 @@ keywords:
   - usb-uart
   - protocol-reliability
   - reproducible-research
+
+version: "8.1.0"

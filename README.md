@@ -1,4 +1,4 @@
-# PulseBridge V8 Community Edition
+# PulseBridge Community 8.1.0 (local release candidate)
 
 PulseBridge V8 Community Edition is a focused open-source research toolkit for ESP32-to-Linux USB-serial communication, Protocol 3 framing, CRC-16 validation, deterministic synthetic market-data movement generation, host-side rolling analysis, latency instrumentation, and reproducible protocol testing.
 
@@ -31,23 +31,40 @@ For physical hardware, read `INSTALLATION.md`, `docs/USB_SETUP.md`, `PROTOCOL_SP
 
 The published `v8.0.0-community` tag records the initial public release point, which predates the later upload of the complete Community Edition source tree and documentation-alignment commits. The tag is intentionally preserved rather than moved after publication. For the complete current Community Edition source, use the `main` branch. See `CHANGELOG.md` for details.
 
-## Verification status
+## Current candidate validation
 
-The source V8 archive's strict manifest verified successfully at **287 payload files**. Its bundled validation evidence records **190 Python tests passing on Python 3.12.14**, but that historical evidence is distinguished from the independent checks performed during this Community Edition audit.
+This local 8.1.0 candidate includes the 8.0.1 corrective scope. It has not been
+tagged, committed or published. The original tag remains unchanged.
 
-Independent checks performed on 5 November 2026 include:
+Run the Community suite rather than quoting historical workstation totals:
 
-- all included Python source compiles successfully under Python 3.13.5;
-- all JSON files in the full V8 source parse successfully;
-- all JavaScript/CommonJS files in the full V8 source pass `node --check`;
-- all shell scripts in the full V8 source pass `bash -n`;
-- the full V8 release manifest verifies at 287 files;
-- V8 release smoke flow passes seven software checks;
-- all five native ESP32 firmware profiles compile with `g++ -Wall -Wextra -Werror` and complete a synthetic Protocol 3 handshake/request check;
-- V8-specific Python tests pass (16 tests); several broader transport tests could not be fully reproduced in the audit sandbox because `pyserial` could not be downloaded there;
-- browser automation could not be independently reproduced because the sandbox blocks Chromium access to localhost.
+```sh
+python -m pip install '.[test,quality]'
+python -m unittest discover -s tests -p 'test_*.py' -v
+python tools/check_versions.py
+python tools/validate_hardware_evidence.py
+```
 
-See `PUBLICATION_AUDIT.md` and `RELEASE_READINESS.md` for exact limitations.
+The archived 190-test/full-V8 and 287-file results in PUBLICATION_AUDIT.md are
+historical evidence, not current Community test or packaging counts.
+See RELEASE_READINESS.md for current limitations. Native Arduino API shims are
+software tests, not target compilation or physical radio/USB validation.
+
+## Installed commands
+
+```sh
+python -m pip install .
+pulsebridge --version
+pulsebridge run --board-profile 1 --port /dev/ttyUSB0
+pulsebridge doctor --board-profile 1
+pulsebridge simulate --seconds 30 --quiet --log off
+pulsebridge benchmark --samples 20000 --repeats 5 --out software-results.json
+```
+
+Simulation must be explicitly selected. Its dashboard/API says SIMULATED and
+does not represent physical USB latency. Existing `python pi/app.py` commands
+remain supported. Default run output is the current directory's `runs/`,
+including when installed as a wheel.
 
 ## Hardware validation and remaining claims
 

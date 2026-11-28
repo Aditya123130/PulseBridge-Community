@@ -1,15 +1,20 @@
-# Physical validation — HARDWARE PENDING
+# Community physical validation checklist
 
-No ESP32/Pi hardware was attached to the release build environment. Native C++ shims and pseudo-terminal protocol fixtures exercise actual parser/firmware logic but do not measure physical USB latency.
+The archived 2026-11-05 ESP32/Raspberry Pi run supports functional Protocol3
+operation; see docs/HARDWARE_VALIDATION.md. It does not validate this new local
+candidate or qualify power-clean performance. Historical evidence is preserved.
 
-- Record Pi 3 B+ revision, 1 GB RAM, OS/Python, SD model/filesystem, supply, temperature and throttling flags.
-- Confirm classic ESP32/CP2102 markings and profile 1; configure and compile the canonical sketch with the exact Espressif Arduino package and board settings. Retain build/upload logs and firmware hash.
-- Upload through the board USB data connector, close Serial Monitor and connect Pi USB to ESP32 USB. No GPIO jumper wires are required.
-- Enumerate the actual serial port and check permissions; verify Protocol 3 board identity, boot ID, CRC and matching sequence handling at compat/115200.
-- Exercise disconnect/reconnect, malformed/stale frames, reset, duplicate replies and acquisition shutdown/drain; confirm no fabricated hardware success or uncounted critical drops.
-- Compare supported baud/profile/rate settings with the same seeded workload, logging policy and UI refresh rate. Keep physical request-to-classification timing separate from engine, commit and browser timing.
-- Run sustained demo/research/paper workflows on the 1 GB Pi; record CPU/RSS, queues, drops, thermal/power state, API/commit percentiles and sample counts.
-- Check the actual SD/filesystem commit distribution and concurrent-write workload to investigate the previously observed high p95. Do not infer its cause from screenshots alone.
-- Back up first, then perform an explicitly planned crash/power-loss recovery exercise on nonessential test data. Verify orders, fills, cash, holdings and audit records after restart.
+- [ ] Record exact host, board profile, firmware/source hashes, toolchain and OS.
+- [ ] Compile the actual canonical sketch for each claimed physical target.
+- [ ] Flash using the correct USB/CDC settings and record the resulting binary hash.
+- [ ] Check data cable, serial ownership, permissions, supply and thermal state.
+- [ ] Validate nonce, request ID, boot/profile identity and CRC on physical input.
+- [ ] Exercise unplug/replug, reset, stale/duplicate/corrupt packets and timeouts.
+- [ ] Verify stopped/disconnected runs cannot report fabricated data or success.
+- [ ] Record output/trace drops, queue pressure and shutdown completion.
+- [ ] Run repeated controlled profile comparisons; keep warmup and loss visible.
+- [ ] Execute planned 1-hour, 8-hour and 24-hour runs only on appropriate hardware.
+- [ ] Preserve raw data, health records, exact commands and SHA256 manifests.
 
-Record PASS/FAIL and the environment for each performed step. Leave unperformed steps HARDWARE PENDING. No hard real-time, physical latency or target-memory guarantee is issued by the software release.
+Software shims and PTYs do not establish physical USB timing, target RAM,
+watchdog behavior or power-loss durability. Mark unperformed checks pending.
