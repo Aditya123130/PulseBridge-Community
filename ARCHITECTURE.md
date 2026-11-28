@@ -59,3 +59,25 @@ Benchmark results must state the exact timing boundary being measured. Host requ
 This Community Edition is not the full PulseBridge V8 workstation and does not expose its private trading, brokerage, autonomous deployment, research-database, or hosted-AI architecture. Documentation in this repository describes only components that are present here.
 
 See `BENCHMARK_METHODOLOGY.md`, `HARDWARE_VALIDATION_CHECKLIST.md`, and `PROTOCOL_SPEC.md` before publishing performance claims.
+
+
+## Community quality candidate
+
+`pi/version.py` is the authoritative software version, separate from wire
+protocol VERSION=3. Packaging reads it directly. `tools/check_versions.py`
+checks a generated firmware INFO header and visible release metadata.
+
+`pi/recording.py` provides bounded asynchronous raw recording: at most 4096
+queued records, each at most 8192 encoded bytes. Saturation, write errors and
+incomplete shutdown are explicit telemetry. Acquisition never silently replaces
+a failed physical input with the simulator.
+
+Snapshot row mappings are copied before returning to API callers; packet rows
+contain scalar protocol/analysis values. Percentile sorting occurs outside the
+state mutex. Full-run exact quantiles belong to a bounded raw-trace analysis;
+the live dashboard retains a 2000-sample quantile window and cumulative
+mean/min/max, with explicit population labels.
+
+The small modules remain directly runnable and support package-relative imports.
+The package CLI selects simulation explicitly and preserves legacy source-script
+entry points. No private workstation modules are runtime dependencies.

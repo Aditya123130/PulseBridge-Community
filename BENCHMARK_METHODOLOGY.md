@@ -59,3 +59,25 @@ Linux PTY or other software-fixture runs are useful for parser, transport and re
 ## Before publishing a number
 
 Run the relevant automated tests, record the exact commit, preserve raw output, complete the hardware checklist for physical measurements, and state all limitations. Reproduction by an independent machine or contributor is preferred before making strong performance claims.
+
+
+## Implemented statistical populations
+
+The live API reports `latency.full_run_n` for cumulative avg/min/max and
+`latency.window_n` for p50/p95/p99 over the last 2000 accepted responses.
+`percentile_population` and `cumulative_population` label these explicitly.
+Do not interpret rolling p99 as a full-run extreme statistic.
+
+`tools/transport_run.py` records every selected measurement asynchronously and
+rejects qualification after trace loss or I/O errors. Exact offline analysis is
+limited to 1,300,000 samples per run; each stage is analyzed over those recorded
+samples. p99.9 is returned only with at least 10,000 samples and remains
+descriptive. Neither this threshold nor a successful recorder certifies tail
+accuracy or uncertainty. Use repeated controlled runs.
+
+`pulsebridge benchmark --out results.json` measures actual Community parsers
+and snapshot serialization on the host. It reports repeated timings, sample
+counts, platform and Python metadata. Source commit identifies the checkout
+base; uncommitted candidate changes require the separate release manifest or
+diff fingerprint. No native extension or firmware optimization is justified by
+this host benchmark alone.

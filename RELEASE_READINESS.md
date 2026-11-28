@@ -1,39 +1,65 @@
 # Local Community release readiness
 
-## Decision: NO-GO for unconditional release approval
+## Decision: ready for human software release-candidate review; no publication approval
 
-8.0.1 corrective scope is included in the 8.1.0 local candidate. These are not
-two independently tagged/published artifacts. The original v8.0.0-community tag
-is preserved, including its incomplete historical source snapshot.
+The 8.0.1 corrective scope is included in the 8.1.0 local candidate. These are
+not two independently tagged or published artifacts. The original
+v8.0.0-community tag and its historical source snapshot remain preserved.
 
-Implemented: standalone Community tools, central software version, bounded raw
-recording, resource/session/snapshot corrections, package/CLI, deterministic
-source-release manifests, local regression and browser tests, expanded CI.
+Implemented capabilities include standalone Community tools, central software
+versioning, bounded recording and resource ownership, session/snapshot fixes,
+the package and CLI, deterministic source archives, local regression/browser
+tests and the prepared verification workflow.
 
-Pending release gates:
-- final human code/diff and commit review;
-- final coverage verification (Phase 2 has exceeded 85% statement coverage);
-- physical validation for each claimed board (five actual SDK builds passed locally);
-- long-duration soak configurations must be executed for their claimed duration;
-- expanded hosted Python/ARM64 CI matrix has not run for this uncommitted tree;
-- contextual review of LOW static-analysis findings must accompany the final package.
+## Completed local software gates
 
-Historical physical run: functional validation captured on2026-11-05, power
-flags0x50005, no new hardware run claimed. Historical full-V8 test/manifests are
-not Community results. See PUBLICATION_AUDIT.md and RESEARCH_REPRODUCIBILITY.md.
+The final local candidate passed138tests on CPython3.10,3.11,3.12,3.13 and3.14:
+zero failures and zero skips on each interpreter. The original134 test methods
+remain present; four cadence regressions were added. One-hour software PTY
+control and log-all simulations each ran for more than3600seconds, exited0,
+accepted about698,000 frames and recorded zero protocol errors, sequence gaps
+or output/log drops. The log-all run deliberately rotates raw logs at a bounded
+size; lifetime counters and the retained tail were reconciled.
 
-The external engineering evidence directory records exact commands, pass/fail
-counts, coverage, source fingerprints and remaining environmental limitations.
-Do not publish a new release or create tags/commits automatically.
+The supported slow-warmup cadence defect found during qualification was fixed.
+Connection freshness now follows the active warm-up or steady-state polling rate.
+The final source archives, wheel and sdist passed deterministic/hash checks and
+eleven isolated install, simulation and uninstall checks across CPython3.10–3.14.
+Ruff, Pyright, compilation, version, whitespace, repository-integrity and
+historical-evidence checks passed. The dependency audit found no known
+vulnerabilities. The Bandit medium/high gate passed with zero medium/high
+findings;24low-severity findings were individually reviewed in the external
+qualification evidence.
 
+See the dated external V8.1 qualification package for exact commands, logs,
+source fingerprints, the six ordered patch proposals, independent review and
+traceability.
 
-Phase 2 adds eight-worker HTTP admission, bounded headers and response deadlines,
-short-lived snapshot caching, eventual consumer-owned output cleanup, cancellable
-PTY writes, startup cleanup, and application type checking. Native shim
-ASan/UBSan checks across five profiles and real SDK builds are software evidence.
-They do not substitute for radio/USB/board hardware qualification.
+## Remaining approval and environment gates
 
-Local evidence distinguishes protocol statement coverage from branch coverage.
-Uncovered exception/control-flow branches remain reported; no custom coverage
-exclusions were introduced to improve the result. Python/ARM64 and hosted CI
-gates must be reported by actual execution, not by the prepared workflow matrix.
+- Human review of the complete local diff, proposed patch series and evidence.
+- Commit creation and publication require separate explicit owner approval.
+- Hosted Python/ARM64 GitHub Actions have not run for this uncommitted candidate.
+- Physical Raspberry Pi/ESP32 qualification is BLOCKED because no hardware is
+  available; the owner has deferred it to the hardware milestone. No new physical
+  test or hardware performance claim is made.
+- The historical2026-11-05 physical run recorded power flags0x50005. It remains
+  historical functional evidence only, not power-clean performance qualification.
+- Eight-hour,24-hour and72-hour campaigns are deferred to future hardware/LTS
+  milestones; they do not block this proportionate V8.1 software review.
+
+Five actual Espressif SDK configurations compiled in the prior verified
+candidate. Native actual-sketch ASan/UBSan host shims passed across five
+profiles. These are software/build evidence, not physical USB, radio, power,
+thermal, watchdog or target-memory qualification.
+
+Local coverage evidence distinguishes protocol statement coverage from branches.
+The independent timid-tracer run exercised145/145 protocol lines and62/62
+protocol branches. No custom exclusions or weakened assertions were introduced.
+Other uncovered application/control-flow paths remain visible in the qualification
+artifacts; coverage percentages alone do not establish correctness.
+
+The dashboard is intended for a trusted local/LAN environment. It has no TLS or
+authentication and is not qualified for public Internet exposure.
+
+Do not publish a new release or create commits, tags or packages automatically.
