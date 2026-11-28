@@ -40,9 +40,11 @@ def main(argv=None):
         p.error('repeats=1..30, seconds=1..600, rate=0..2000')
     folder=a.out/('benchmark_'+datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S_%fZ'));folder.mkdir(parents=True)
     schedule=list(itertools.product(range(1,a.repeats+1),a.profiles,a.output_modes));random.Random(2026).shuffle(schedule)
-    report=dict(kind='REPEATED_SERIAL_PROFILE_COMPARISON',created_utc=datetime.now(timezone.utc).isoformat(),
+    runs = []
+    groups = {}
+    report: dict[str, object] = dict(kind='REPEATED_SERIAL_PROFILE_COMPARISON',created_utc=datetime.now(timezone.utc).isoformat(),
                 config={k:str(v) if isinstance(v,Path) else v for k,v in vars(a).items()},
-                physical_measurements_present=False,runs=[],groups={},
+                physical_measurements_present=False,runs=runs,groups=groups,
                 warning='No winner is inferred from baud rate. Failed/unqualified runs remain visible. Native CDC baud labels are not USB speed.')
     def save():(folder/'comparison.json').write_text(json.dumps(report,indent=2,allow_nan=False))
     save()
@@ -61,20 +63,20 @@ def main(argv=None):
                 except subprocess.TimeoutExpired:code=124
             data=json.loads((run_dir/'summary.json').read_text()) if (run_dir/'summary.json').exists() else dict(eligible=False,reasons=['Missing summary'])
             row=dict(repeat=repeat,profile=profile,output=output,command=cmd,returncode=code,folder=run_dir.name,result=data)
-            report['runs'].append(row)
-            report['physical_measurements_present'] |= data.get('physical_measurements_present',False)
+            runs.append(row)
+            report['physical_measurements_present'] = bool(report['physical_measurements_present']) or bool(data.get('physical_measurements_present',False))
             save()
     except KeyboardInterrupt:
         report['interrupted']=True;save();return 1
     for profile,output in itertools.product(a.profiles,a.output_modes):
-        qualified=[r['result'] for r in report['runs'] if r['profile']==profile and r['output']==output and r['returncode']==0 and r['result']['eligible']]
-        report['groups'][profile+'/'+output]=dict(qualified_runs=len(qualified),expected_runs=a.repeats,
+        qualified=[r['result'] for r in runs if r['profile']==profile and r['output']==output and r['returncode']==0 and r['result']['eligible']]
+        groups[profile+'/'+output]=dict(qualified_runs=len(qualified),expected_runs=a.repeats,
             p50_us=run_statistics([r['stages']['latency_us']['p50'] for r in qualified]),
             p95_us=run_statistics([r['stages']['latency_us']['p95'] for r in qualified]),
             p99_us=run_statistics([r['stages']['latency_us']['p99'] for r in qualified]),
             throughput=run_statistics([r['throughput'] for r in qualified]))
     save();print('Saved:',folder/'comparison.json')
-    return 0 if all(g['qualified_runs']==a.repeats for g in report['groups'].values()) else 1
+    return 0 if all(g['qualified_runs']==a.repeats for g in groups.values()) else 1
 
 
 if __name__=='__main__':raise SystemExit(main())

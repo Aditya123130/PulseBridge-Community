@@ -16,17 +16,12 @@ ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT));sys.path.insert(0,str(ROOT/'pi'))
 from app import arguments
 from engine import State, percentile
+from measurements import summarize
 from protocol import VERSION, PROFILES
 from transport import SerialWorker, health_loop
-from terminal.trace import TraceRecorder
+from recording import TraceRecorder
 
 STAGES=('latency_us','write_us','wait_us','read_us','poll_wait_us','validate_us','analysis_us','host_us')
-
-
-def summarize(values):
-    data=sorted(values)
-    return dict(n=len(data),avg=sum(data)/len(data) if data else None,min=data[0] if data else None,
-                max=data[-1] if data else None,p50=percentile(data,.5),p95=percentile(data,.95),p99=percentile(data,.99))
 
 
 def analyze_trace(path):

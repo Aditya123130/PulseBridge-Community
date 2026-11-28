@@ -11,10 +11,28 @@ import tempfile
 import threading
 import time
 import serial
-from app import arguments
-from engine import State, Lines, PacketError
-from protocol import RECOVERY_SECONDS, parse_stats
-from transport import SerialWorker, choose_port, ports, open_connection
+if __package__:
+    from .app import arguments
+else:
+    from app import arguments
+if __package__:
+    from .engine import State, Lines, PacketError
+else:
+    from engine import State, Lines, PacketError
+if __package__:
+    from .protocol import RECOVERY_SECONDS, parse_stats
+else:
+    from protocol import RECOVERY_SECONDS, parse_stats
+if __package__:
+    from .transport import SerialWorker, choose_port, ports, open_connection
+else:
+    from transport import SerialWorker, choose_port, ports, open_connection
+
+
+if __package__:
+    from .version import __version__
+else:
+    from version import __version__
 
 
 def main(argv=None):
@@ -30,7 +48,7 @@ def main(argv=None):
     options=['--protocol',a.protocol,'--profile',a.profile,'--quiet','--log','off','--timeout','.5']
     if a.baud is not None:options+=['--baud',str(a.baud)]
     args=arguments(options);args.board_profile=a.board_profile
-    print('PulseBridge 7 USB doctor | Python',sys.version.split()[0],'| pySerial',serial.VERSION)
+    print('PulseBridge Community', __version__, 'USB doctor | Python',sys.version.split()[0],'| pySerial',serial.VERSION)
     print('Groups:',', '.join(grp.getgrgid(g).gr_name for g in os.getgroups()))
     print('Ports:',json.dumps(ports(),indent=2))
     try:
