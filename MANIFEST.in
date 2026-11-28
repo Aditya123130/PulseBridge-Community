@@ -1,0 +1,8 @@
+include *.md *.cff *.json *.sh requirements.txt LICENSE
+recursive-include firmware *.ino *.h
+recursive-include pi/static *.html *.js *.css
+recursive-include tests *.py *.cpp *.h
+recursive-include tools *.py
+recursive-include docs *.md *.txt *.json *.jpeg
+recursive-include .github *.yml *.md
+global-exclude __pycache__ *.py[cod]

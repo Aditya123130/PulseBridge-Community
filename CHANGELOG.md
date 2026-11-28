@@ -1,11 +1,24 @@
 # Changelog
 
-## Unreleased
+## 8.1.0 Community — local candidate, not published
+
+- Restore standalone Community benchmark tools and bounded raw trace recording.
+- Add installable package and explicit hardware/simulator CLI.
+- Correct resource cleanup, simulator contract and snapshot isolation.
+- Label rolling versus full-run statistics; preserve Protocol 3 wire compatibility.
+
+## 8.0.1 Community — corrective changes included in 8.1.0 candidate
+
+- Preserve the incomplete original tag and prepare complete source artifacts.
+- Correct software version/banner metadata and historical validation wording.
+- Corrective scope is not a separately published or independently built release.
+
+## Historical unreleased notes
 
 - Documentation and source tree are aligned with the focused Community Edition.
 - Added the complete public ESP32 firmware, Linux/Raspberry Pi host code, tests, tools, USB setup guidance, and GitHub Actions verification.
 - Community verification passes on the current `main` branch.
-- Physical ESP32/Raspberry Pi qualification remains pending and is not claimed.
+- The archived 2026-11-05 run supports functional physical validation; power-qualified performance and validation of this new candidate remain pending.
 
 ## v8.0.0-community — 2026-11-05
 
