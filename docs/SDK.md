@@ -3,8 +3,8 @@
 The synchronous SDK adds a lifecycle owner around the existing Protocol 3
 acquisition worker. It does not start a dashboard or install process signal
 handlers. The supported runtime is Linux, CPython 3.10 through 3.14. PTY
-simulation is software evidence; physical ESP32/Raspberry Pi qualification and
-ARM64 runtime qualification remain deferred.
+simulation is software evidence. Hosted ARM64 CPython 3.12 is qualified; physical
+ESP32/Raspberry Pi qualification and other ARM64 Python minors remain deferred.
 
 ## Install and start
 
@@ -203,5 +203,6 @@ system packages or alter repository Git state.
 Protocol 3 wire behavior and existing CLI commands are preserved. The SDK adds
 synchronous pull acquisition; asynchronous APIs, dynamic plugin loading,
 advanced replay/dashboard, network backends, FPGA/DMA and performance campaigns
-remain outside V8.2. Physical Raspberry Pi/ESP32, ARM64 runtime, extended soak
-and broader LTS/2.0 qualification remain separate, explicitly unverified gates.
+remain outside V8.2. Hosted ARM64 CPython 3.12 qualification is software evidence.
+Physical Raspberry Pi/ESP32, other ARM64 Python minors, extended soak and broader
+LTS/2.0 qualification remain separate, explicitly unverified gates.
