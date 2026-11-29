@@ -61,6 +61,8 @@ class RecordingTelemetry(TypedDict):
     pending: int
     error: str | None
     cleanup_error: str | None
+    shutdown_error: str | None
+    writer_alive: bool
     closed: bool
     capacity: int
     max_record_bytes: int

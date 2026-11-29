@@ -81,3 +81,31 @@ mean/min/max, with explicit population labels.
 The small modules remain directly runnable and support package-relative imports.
 The package CLI selects simulation explicitly and preserves legacy source-script
 entry points. No private workstation modules are runtime dependencies.
+
+
+### Recorder shutdown diagnostics
+
+TraceRecorder.add() reports bounded queue admission, not an eventual-write or
+persistent-storage guarantee. close() stops admission and waits at most five
+seconds for the writer, including file cleanup. It returns None even when that
+wait expires; callers must inspect telemetry. closed means admission is closed,
+not that writing or cleanup completed. writer_alive identifies unfinished writer
+ownership. Repeated close calls can wait again; only the writer closes its file.
+
+error preserves the first write/flush or file-cleanup failure; when neither
+exists it falls back to shutdown_error. shutdown_error independently retains the
+first observed close deadline (pending drain versus cleanup with no pending
+records). cleanup_error preserves a raised file-close failure. A later concrete
+write failure can therefore replace the generic deadline in error without
+erasing shutdown_error. Diagnostic strings are local exception text and may
+contain operating-system details; they are not sanitized for public export.
+
+After a deadline the existing policy can discard previously admitted records.
+An in-flight write may still complete. written counts full write+flush returns;
+dropped aggregates admission rejection, write failure and accepted rows discarded
+after an error/deadline. pending includes unfinished queue tasks and in-flight
+work; zero pending does not imply cleanup completed or that records succeeded.
+Counts can change while writer_alive is true; telemetry is not a new atomic
+terminal record-disposition contract. The benchmark continues to reject any
+trace loss, pending records or error. No fsync or power-loss durability is
+promised. Stronger capture accounting, completion and recovery remain future work.

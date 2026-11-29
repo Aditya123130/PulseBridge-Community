@@ -25,6 +25,7 @@ class TraceRecorder:
         self._written = self._dropped = 0
         self._error: str | None = None
         self._cleanup_error: str | None = None
+        self._shutdown_error: str | None = None
         self._thread = threading.Thread(target=self._consume, name="raw-trace-writer", daemon=True)
         try:
             self._thread.start()
@@ -58,7 +59,7 @@ class TraceRecorder:
                 except queue.Empty:
                     continue
                 try:
-                    if self._error is None:
+                    if self._error is None and self._shutdown_error is None:
                         self._write(data)
                         with self._lock:
                             self._written += 1
@@ -87,11 +88,17 @@ class TraceRecorder:
         self._thread.join(5)
         if self._thread.is_alive():
             with self._lock:
-                self._error = "Trace writer did not drain within 5 seconds"
+                if self._shutdown_error is None:
+                    self._shutdown_error = (
+                        "Trace writer did not drain within 5 seconds"
+                        if self._queue.unfinished_tasks else
+                        "Trace writer cleanup did not finish within 5 seconds"
+                    )
 
     def telemetry(self) -> RecordingTelemetry:
         with self._lock:
             return RecordingTelemetry(written=self._written, dropped=self._dropped,
-                        pending=self._queue.unfinished_tasks, error=self._error,
+                        pending=self._queue.unfinished_tasks, error=self._error if self._error is not None else self._shutdown_error,
                         cleanup_error=self._cleanup_error,
+                        shutdown_error=self._shutdown_error, writer_alive=self._thread.is_alive(),
                         closed=self._closed, capacity=self._queue.maxsize, max_record_bytes=8192)
