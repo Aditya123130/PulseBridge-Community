@@ -77,6 +77,7 @@ class _ExportOwner:
         self.directory = directory
         self.name = name
         self.fd: int | None = None
+        self.anchor: int | None = None
         self.identity: tuple[int, int] | None = None
         self.remove = True
 
@@ -89,12 +90,8 @@ class _ExportOwner:
                 self.identity = (info.st_dev, info.st_ino)
             except OSError:
                 return False
-        if self.fd is not None:
-            fd, self.fd = self.fd, None
-            try:
-                os.close(fd)
-            except OSError:
-                failed = True
+        # Validate/remove the path while a descriptor still pins its inode.
+        # Closing the last reference first permits device/inode ABA reuse.
         if self.remove and self.identity is not None and self.directory is not None:
             try:
                 info = os.stat(self.name, dir_fd=self.directory, follow_symlinks=False)
@@ -103,6 +100,19 @@ class _ExportOwner:
                 self.identity = None
             except FileNotFoundError:
                 self.identity = None
+            except OSError:
+                # Keep the identity reference and directory for a safe retry.
+                return False
+        if self.fd is not None:
+            fd, self.fd = self.fd, None
+            try:
+                os.close(fd)
+            except OSError:
+                failed = True
+        if self.anchor is not None:
+            anchor, self.anchor = self.anchor, None
+            try:
+                os.close(anchor)
             except OSError:
                 failed = True
         if not failed and self.directory is not None:
@@ -149,6 +159,9 @@ def write_export(destination, content, *, sources=(), cancel_event=None, durable
         final = os.stat(owner.name, dir_fd=owner.directory, follow_symlinks=False)
         if (final.st_dev, final.st_ino) != owner.identity or final.st_size != len(content):
             raise ResearchError('destination_changed')
+        # Pin identity across close validation; a pathname's inode may otherwise
+        # be recycled immediately after the last descriptor is closed.
+        owner.anchor = os.dup(owner.fd)
         # Raw descriptor writes have no Python userspace flush buffer.
         fd, owner.fd = owner.fd, None
         os.close(fd)

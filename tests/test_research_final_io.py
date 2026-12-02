@@ -36,6 +36,126 @@ class FinalIOBoundaries(unittest.TestCase):
             with patch('pi.exports.os.close',close),self.assertRaises(ResearchError):write_export(target,b'original')
             self.assertEqual(target.read_bytes(),b'replacement')
 
+    def test_reused_inode_after_close_cannot_accept_or_remove_replacement(self):
+        # Model legal inode reuse only after the last reference is closed.
+        # WSL and hosted Linux use different inode-allocation behavior.
+        for replacement in (b'changed!', b'longer replacement'):
+            with self.subTest(replacement=replacement), tempfile.TemporaryDirectory() as d:
+                target = Path(d) / 'output'
+                real_close, real_stat, real_fstat = os.close, os.stat, os.fstat
+                changed, previous, pinned = [], [], []
+
+                def close(fd):
+                    try:
+                        linked = os.readlink('/proc/self/fd/' + str(fd)) == str(target)
+                        info = real_fstat(fd)
+                    except OSError:
+                        linked = False
+                    real_close(fd)
+                    if linked and not changed:
+                        previous.append((info.st_dev, info.st_ino))
+                        changed.append(True)
+                        target.unlink()
+                        target.write_bytes(replacement)
+                        references = []
+                        for entry in Path('/proc/self/fd').iterdir():
+                            try:
+                                value = real_fstat(int(entry.name))
+                                references.append((value.st_dev, value.st_ino))
+                            except OSError:
+                                pass
+                        pinned.append(previous[0] in references)
+
+                def reused_stat(path, *args, **kwargs):
+                    info = real_stat(path, *args, **kwargs)
+                    if changed and not pinned[0] and str(path) == 'output':
+                        values = list(info)
+                        values[1], values[2] = previous[0][1], previous[0][0]
+                        return os.stat_result(values)
+                    return info
+
+                with patch('pi.exports.os.close', close), patch('pi.exports.os.stat', reused_stat):
+                    with self.assertRaises(ResearchError):
+                        write_export(target, b'original')
+                self.assertEqual(target.read_bytes(), replacement)
+                self.assertTrue(pinned[0], 'identity must remain live across close validation')
+
+    def test_identity_anchor_allocation_failure_cleans_owned_output(self):
+        before = len(list(Path('/proc/self/fd').iterdir()))
+        with tempfile.TemporaryDirectory() as d:
+            target = Path(d) / 'output'
+            with patch('pi.exports.os.dup', side_effect=OSError('descriptor limit')):
+                with self.assertRaises(ResearchError):
+                    write_export(target, b'original')
+            self.assertFalse(target.exists())
+        self.assertEqual(len(list(Path('/proc/self/fd').iterdir())), before)
+
+    def test_identity_anchor_close_error_retires_descriptor_once(self):
+        real_dup, real_close = os.dup, os.close
+        anchors, closed = [], []
+
+        def duplicate(fd):
+            value = real_dup(fd)
+            anchors.append(value)
+            return value
+
+        def close(fd):
+            real_close(fd)
+            if fd in anchors:
+                closed.append(fd)
+                raise OSError('close reported after release')
+
+        with tempfile.TemporaryDirectory() as d:
+            target = Path(d) / 'output'
+            with patch('pi.exports.os.dup', duplicate), patch('pi.exports.os.close', close):
+                with self.assertRaises(ResearchError):
+                    write_export(target, b'original')
+            self.assertEqual(target.read_bytes(), b'original')
+            self.assertEqual(closed, anchors)
+            for fd in anchors:
+                with self.assertRaises(OSError):
+                    os.fstat(fd)
+
+    def test_cleanup_unlink_retry_retains_identity_and_preserves_replacement(self):
+        from threading import Event
+        for replace in (False, True):
+            with self.subTest(replace=replace), tempfile.TemporaryDirectory() as d:
+                target = Path(d) / 'output'
+                event = Event()
+                real_close, real_dup = os.close, os.dup
+                anchors = []
+
+                def duplicate(fd):
+                    value = real_dup(fd)
+                    anchors.append(value)
+                    return value
+
+                def close(fd):
+                    try:
+                        linked = os.readlink('/proc/self/fd/' + str(fd)) == str(target)
+                    except OSError:
+                        linked = False
+                    real_close(fd)
+                    if linked and fd not in anchors:
+                        event.set()
+
+                with patch('pi.exports.os.dup', duplicate), patch('pi.exports.os.close', close), \
+                        patch('pi.exports.os.unlink', side_effect=PermissionError('busy')):
+                    with self.assertRaises(ResearchError) as error:
+                        write_export(target, b'original', cancel_event=event)
+                self.assertIsNotNone(error.exception.owner)
+                os.fstat(anchors[0])
+                if replace:
+                    target.unlink()
+                    target.write_bytes(b'replacement')
+                self.assertTrue(error.exception.owner.close())
+                if replace:
+                    self.assertEqual(target.read_bytes(), b'replacement')
+                else:
+                    self.assertFalse(target.exists())
+                with self.assertRaises(OSError):
+                    os.fstat(anchors[0])
+
     def test_snapshot_short_write_rejects_without_publishing_selected_output(self):
         with tempfile.TemporaryDirectory() as d:
             root=Path(d);source=capture(root/'source',(1,2));original=source.read_bytes();real=Path.open

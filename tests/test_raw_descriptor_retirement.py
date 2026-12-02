@@ -27,12 +27,14 @@ class RawDescriptorRetirementTests(unittest.TestCase):
                 owner.fd = descriptor
                 info = os.fstat(descriptor)
                 owner.identity = (info.st_dev, info.st_ino)
+            elif kind == 'export_anchor':
+                owner.anchor = descriptor
             else:
                 owner.directory = descriptor
         return owner, descriptor
 
     def test_owner_retry_preserves_unrelated_reused_descriptor(self):
-        kinds = ('directory', 'snapshot_raw_fd', 'snapshot_directory', 'export_fd', 'export_directory')
+        kinds = ('directory', 'snapshot_raw_fd', 'snapshot_directory', 'export_fd', 'export_anchor', 'export_directory')
         for kind in kinds:
             with self.subTest(kind=kind), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
@@ -70,7 +72,7 @@ class RawDescriptorRetirementTests(unittest.TestCase):
                             pass
 
     def test_released_descriptor_without_reuse_does_not_remain_pending(self):
-        kinds = ('directory', 'snapshot_raw_fd', 'snapshot_directory', 'export_fd', 'export_directory')
+        kinds = ('directory', 'snapshot_raw_fd', 'snapshot_directory', 'export_fd', 'export_anchor', 'export_directory')
         for kind in kinds:
             with self.subTest(kind=kind), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
