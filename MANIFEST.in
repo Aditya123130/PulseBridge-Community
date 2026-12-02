@@ -7,3 +7,4 @@ recursive-include examples *.py
 recursive-include docs *.md *.txt *.json *.jpeg
 recursive-include .github *.yml *.md
 global-exclude __pycache__ *.py[cod]
+include tests/fixtures/capture-v1-golden.jsonl

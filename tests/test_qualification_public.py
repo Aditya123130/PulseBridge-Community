@@ -116,4 +116,4 @@ class PublicCLIQualification(unittest.TestCase):
                 with self.assertRaises(SystemExit) as caught:
                     runpy.run_module("pi.cli", run_name="__main__")
         self.assertEqual(caught.exception.code, 0)
-        self.assertEqual(output.getvalue().strip(), "PulseBridge Community 8.2.0")
+        self.assertEqual(output.getvalue().strip(), "PulseBridge Community 8.3.0")

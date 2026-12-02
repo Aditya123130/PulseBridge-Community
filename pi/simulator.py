@@ -20,6 +20,7 @@ class ProtocolSimulator:
         if board_profile not in range(1, 6):
             raise ValueError("board_profile must be 1..5")
         self.closed = False
+        self._master_retired = self._slave_retired = False
         self.stop=stop;self.board=board_profile;self.master,self.slave=pty.openpty();tty.setraw(self.slave)
         os.set_blocking(self.master, False)
         self.active=False;self.binary=False;self.nonce=0;self.seq=0;self.rng=42;self.counts=[0]*6
@@ -113,6 +114,18 @@ class ProtocolSimulator:
             self.thread.join(1)
             if self.thread.is_alive():
                 raise TimeoutError("Simulator did not stop")
-        os.close(self.master)
-        os.close(self.slave)
+        error = None
+        for name in ('master', 'slave'):
+            retired = '_' + name + '_retired'
+            if not getattr(self, retired):
+                # Linux releases a raw descriptor even when close reports EIO.
+                # Keep public integer attributes, but never retry their numbers.
+                setattr(self, retired, True)
+                try:
+                    os.close(getattr(self, name))
+                except OSError as failure:
+                    if error is None:
+                        error = failure
         self.closed = True
+        if error is not None:
+            raise error

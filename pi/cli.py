@@ -10,10 +10,13 @@ from .version import __version__
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--version", action="version", version="PulseBridge Community " + __version__)
-    parser.add_argument("command", choices=["run", "doctor", "simulate", "benchmark", "config", "devices"])
+    parser.add_argument("command", choices=["run", "doctor", "simulate", "benchmark", "config", "devices", "metrics", "events", "capture", "replay", "fault", "diagnostics", "compare", "evidence", "studio"])
     parser.add_argument("options", nargs=argparse.REMAINDER)
     args = parser.parse_args(argv)
     remaining = args.options
+    if args.command in ("metrics", "events", "capture", "replay", "fault", "diagnostics", "compare", "evidence", "studio"):
+        from .research_cli import main as research
+        return research(args.command, remaining)
     if args.command == "config":
         return configuration_command(remaining)
     if args.command == "devices":

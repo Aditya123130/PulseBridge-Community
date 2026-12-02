@@ -1,5 +1,15 @@
 # Changelog
 
+## 8.3.0 Community — local release candidate (not published)
+
+- Add immutable observability and bounded structured events.
+- Add decoded capture validation/recovery, logical replay, seeded supported faults and diagnostics.
+- Add population-aware comparison, integrity-verifiable JSON evidence and explicit selected export.
+- Extend the existing CLI and authenticated loopback Studio.
+- Correct cleanup ownership, raw descriptor retirement and source-fixture packaging.
+- Local qualification precedes version curation; current hosted ARM64, target builds and physical hardware remain separate gates.
+- No physical latency improvement, power-loss durability, LTS or Community 2.0 qualification is claimed.
+
 ## 8.2.0 Community — release candidate
 
 - Add a synchronous public Python SDK over the existing acquisition engine.

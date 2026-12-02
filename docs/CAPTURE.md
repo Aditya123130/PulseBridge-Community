@@ -1,0 +1,156 @@
+# Local decoded-session capture (V8.3 Phase 2 candidate)
+
+This unreleased local API preserves Protocol 3 and the existing synchronous SDK.
+It records decoded samples and a capture-start lifecycle fact. It does not record
+raw transport boundaries, every observation event, or hardware timing. It is not
+a replay engine, remote ingestion service or durable replacement for TraceRecorder.
+
+```python
+from pathlib import Path
+from pulsebridge import Client, ClientConfig, CaptureConfig, CaptureReader
+
+with Client(ClientConfig(backend="simulator", profile="fast")) as client:
+    capture = client.start_capture(Path("new-session.jsonl"),
+                                   config=CaptureConfig(fsync=True))
+    sample = client.read_sample(timeout=2)
+    status = capture.stop(timeout=5)
+    if status.writer_alive or not status.complete:
+        raise RuntimeError("Capture is incomplete; retain its status and file")
+
+summary = CaptureReader("new-session.jsonl").verify()
+```
+
+## Ownership and admission
+
+Each capture owns a new UUID, one Client session UUID and acquisition generation.
+Only one writer may remain active per Client. Replacement is prohibited while an
+old writer is alive. Handles never retarget on restart. An open Client is required
+for `start_capture`; stopped handles remain usable for status/wait operations.
+
+Capture sees newly published samples; it does not consume the application queue
+or retroactively copy samples already queued before attachment. Its fixed internal
+bounded admission precedes application visibility. Lock order is Client -> buffer
+-> capture where nested; capture never acquires Client/State/buffer locks. No file
+IO, thread join, external logger or arbitrary callback executes in admission.
+Fixed-schema validation and an exact encoded-size walk are bounded CPU work,
+not zero overhead. JSON encoding and hash chaining occur only in the writer.
+Admission also closes before the uint64 offer counter would become unrepresentable;
+attempts beyond that closed boundary do not enter the offered population.
+
+Stopping closes admission atomically. Stale-generation and post-closure attempts
+are outside the offer population and cannot change terminal counts. Cancellation
+discards queued admitted records; an already in-flight write may finish. Writer
+failure or pressure stops capture visibly without stopping live acquisition.
+
+At each coherent `status()` boundary:
+
+```text
+offered = admitted + rejected
+admitted = written + failed + discarded + pending
+pending includes queued and in-flight records
+```
+
+The start lifecycle record belongs to this population; header/footer do not.
+Rejected records were never admitted. Failed records have a write failure;
+discarded records were admitted but abandoned under cancellation/failure. A partial
+line is not written. A full write can still fail later flush/sync/cleanup. No
+rejection/discard/failure can yield a complete capture. Successful terminal status
+requires no live writer, zero pending and successful finalization/cleanup.
+
+`stop(timeout=5, cancel=False)` drains normally; `cancel=True` requests discard.
+`wait(timeout=None)` explicitly permits unbounded consumer waiting. Finite waits
+never terminate a blocked filesystem call. A timeout reports a live owner and
+separate drain/cleanup diagnostics, not successful completion. Repeated stop is
+idempotent once terminal. Primary write/flush/sync failure, timeout and close error
+are separate sanitized finite codes; private exception strings are not serialized.
+Client close cancels capture and prohibits restart while resources remain active.
+
+## Resource limits
+
+| CaptureConfig field | Default | Valid range |
+|---|---:|---|
+| max_pending_records | 1024 | integer 1..65536 |
+| max_pending_bytes | 8 MiB | integer 1..256 MiB |
+| max_record_bytes | 64 KiB | integer 256..65536 |
+| max_file_bytes | 256 MiB | integer 1..1 TiB; start additionally requires record bound + 32768-byte control reserve |
+| max_duration_s | 3600 | finite positive, at most 86400 |
+| flush_records | 64 | integer 1..65536 |
+| flush_interval_s | 0.05 | finite positive, at most 60 |
+| fsync | false | boolean |
+
+Queue count and byte limits include an in-flight record. Encoded reservation sizes
+are conservative logical limits, not exact Python heap/RSS bounds. Queue, record,
+file and duration exhaustion use visible fail-stop, never silent drop or indefinite
+backpressure. File reservation includes bounded header/footer space. Retained
+payloads are copied flat typed primitives, with at most 16 fields and 4096 UTF-8
+bytes per string. There is no raw RX capture, arbitrary metadata or user callback.
+
+ReaderLimits defaults are 1 GiB file, 64 KiB line, 16 KiB header, 4096-byte strings,
+depth 8 and 128 keys/array entries. All are positive integers, configurable up to
+1 TiB, 64 KiB, 16 KiB, 4096, 32 and 1024 respectively. Declared file/line limits
+also apply. Parsing bounds a line before decode, nesting before JSON recursion,
+integer token length before conversion, and rejects duplicate keys/nonfinite data.
+Public immutable record construction permits the reader's maximum depth 32 and
+1024 keys/array items; the reader still enforces its selected, usually lower limits
+before construction. Unsupported mutable objects, cycles and non-mapping payload
+roots are rejected rather than retained in a nominally immutable public value.
+Streaming records do not require whole-file arrays. Consumers should iterate to
+exhaustion or call verify before relying on whole-file completion/integrity.
+
+## JSONL version 1
+
+Each UTF-8 line is `{ "data": BODY, "sha256": HEX }`, canonicalized with sorted
+keys, compact separators and ASCII escapes, then newline. Hash is SHA-256 of the
+previous hexadecimal hash as ASCII, newline, and canonical BODY. Initial previous
+hash is 64 zeroes. This detects accidental edits/order changes, not malicious
+rewriting with recomputed hashes. Golden tests pin bytes and hashing.
+
+The header declares `pulsebridge.capture`, integer version 1, decoded mode, capture
+and session UUIDs, positive generation, units, finite file/record limits and the
+requested durability flag. Data records carry contiguous positive `seq`, monotonic
+host `logical_ns`, matching identities, kind and bounded payload. Logical admission
+order is not physical occurrence order across threads.
+It also declares Protocol 3, the actual package software version and the host
+monotonic admission clock domain. The configuration digest is explicitly null and
+device provenance explicitly unavailable; neither is invented from sample labels.
+Per-sample source kind remains the actual SDK connection classification.
+
+Samples retain SDK identity fields and host timestamp nanoseconds. Movement is a
+signed integer in millionths of a percent (`movement_micro_pct`); latency is rounded
+nanoseconds (`latency_ns`). Rounding to scaled integers is explicit quantization,
+not lossless reconstruction of arbitrary floating-point values. uint32 wire fields
+are checked; other numeric fields are bounded integers. Future browser consumers
+must preserve Python's exact integers rather than convert uint64 to JS Number.
+No current browser capture ingestion is implemented.
+
+The footer declares coherent terminal counts, cancellation and data completeness.
+Missing or loss-declaring footer is incomplete. File verification cannot prove
+successful subsequent fsync or close: only the external owner status observes
+those outcomes. `synced` means the requested descriptor fsync call succeeded;
+there is no directory fsync or universal power-loss guarantee. File close alone
+does not imply durability. Flush interval is a batching target subject to scheduler
+and filesystem delays, not a hard real-time bound.
+
+Strict readers reject invalid header, version, types, bounds, identities, sequence,
+hashes, footer counts, unknown required kinds, missing completion and trailing
+content. They do not silently repair malformed values. `legacy=True` explicitly
+reads bounded legacy TraceRecorder JSON dictionaries with finite floats, no invented
+identity, unverified integrity and no completion claim; the legacy writer is unchanged.
+
+## Recovery and local security
+
+`recover_capture(source, destination=None, limits=ReaderLimits())` reports a bounded
+validated prefix, last sequence, byte boundary, reason, source SHA-256 and missing
+completion evidence. It stops at the first unverified line and never scans forward
+to invent continuity. An optional destination is exclusively created and receives
+header/data only, with no completion footer; the report never labels recovery as
+an original complete recording. Source is not modified.
+
+Paths are explicit trusted-local paths, with no sandbox-root claim. Parent
+directories and filesystem providers must be trusted; final output symlinks and
+existing files are refused using exclusive creation, with mode 0600 subject to OS
+support. No remote file serving, archive decompression or record-controlled commands
+exist. Files and row strings may contain research data; choose paths accordingly.
+Concurrent hostile source mutation is not authenticated by a hash chain. Physical
+storage, power-loss, ARM64, extended endurance and hosted qualification require
+their separately documented evidence. This candidate is not yet release-qualified.

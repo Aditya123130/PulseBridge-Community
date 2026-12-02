@@ -1,0 +1,178 @@
+"""Immutable capture limits, accounting and validated reader results."""
+from collections.abc import Mapping
+from dataclasses import dataclass
+import math
+from types import MappingProxyType
+
+from .errors import PulseBridgeError
+
+
+class CaptureError(PulseBridgeError):
+    """A capture operation could not be completed."""
+
+
+class CaptureCancelledError(CaptureError):
+    """Cooperative input validation was cancelled between bounded operations."""
+
+
+class CaptureFormatError(CaptureError, ValueError):
+    """Capture input violates its bounded format contract."""
+
+
+class CaptureIncompleteError(CaptureFormatError):
+    """The input lacks verified termination evidence."""
+
+
+class CaptureLimitError(CaptureFormatError):
+    """An explicit capture or reader resource limit was exceeded."""
+
+
+def _integer(name, value, lower, upper):
+    if type(value) is not int or not lower <= value <= upper:
+        raise ValueError(f"{name} must be an integer in {lower}..{upper}")
+
+
+def _duration(name, value, upper):
+    if type(value) not in (int, float) or not math.isfinite(value) or not 0 < value <= upper:
+        raise ValueError(f"{name} must be positive, finite and at most {upper}")
+
+
+@dataclass(frozen=True, slots=True)
+class CaptureConfig:
+    max_pending_records: int = 1024
+    max_pending_bytes: int = 8 * 1024 * 1024
+    max_record_bytes: int = 65536
+    max_file_bytes: int = 256 * 1024 * 1024
+    max_duration_s: float = 3600
+    flush_records: int = 64
+    flush_interval_s: float = .05
+    fsync: bool = False
+
+    def __post_init__(self):
+        for name, lower, upper in (
+            ('max_pending_records', 1, 65536),
+            ('max_pending_bytes', 1, 1 << 28),
+            ('max_record_bytes', 256, 65536),
+            ('max_file_bytes', 1, 1 << 40),
+            ('flush_records', 1, 65536),
+        ):
+            _integer(name, getattr(self, name), lower, upper)
+        _duration('max_duration_s', self.max_duration_s, 86400)
+        _duration('flush_interval_s', self.flush_interval_s, 60)
+        if type(self.fsync) is not bool:
+            raise ValueError('fsync must be boolean')
+
+
+@dataclass(frozen=True, slots=True)
+class ReaderLimits:
+    max_file_bytes: int = 1 << 30
+    max_record_bytes: int = 65536
+    max_metadata_bytes: int = 16384
+    max_string_bytes: int = 4096
+    max_depth: int = 8
+    max_keys: int = 128
+
+    def __post_init__(self):
+        for name, upper in (
+            ('max_file_bytes', 1 << 40), ('max_record_bytes', 65536),
+            ('max_metadata_bytes', 16384), ('max_string_bytes', 4096),
+            ('max_depth', 32), ('max_keys', 1024),
+        ):
+            _integer(name, getattr(self, name), 1, upper)
+
+
+def _freeze(value, depth=0):
+    # Public records must own finite bounded primitive trees, not retain arbitrary
+    # mutable objects. A depth cap also rejects cycles without recursive overflow.
+    if depth > 32:
+        raise ValueError('record nesting exceeds bound or contains a cycle')
+    if value is None or type(value) is bool:
+        return value
+    if type(value) is str:
+        if len(value.encode('utf-8')) > 4096:
+            raise ValueError('record string exceeds bound')
+        return value
+    if type(value) is int:
+        if not -(1 << 63) <= value < 1 << 64:
+            raise ValueError('record integer exceeds bound')
+        return value
+    if type(value) is float:
+        if not math.isfinite(value):
+            raise ValueError('record number must be finite')
+        return value
+    if isinstance(value, Mapping):
+        if len(value) > 1024 or any(type(k) is not str for k in value):
+            raise ValueError('record map exceeds bound or has non-string keys')
+        return MappingProxyType({_freeze(k, depth + 1): _freeze(v, depth + 1)
+                                 for k, v in value.items()})
+    if type(value) in (tuple, list):
+        if len(value) > 1024:
+            raise ValueError('record array exceeds bound')
+        return tuple(_freeze(v, depth + 1) for v in value)
+    raise TypeError('record values must be bounded primitives')
+
+
+@dataclass(frozen=True, slots=True)
+class CaptureRecord:
+    seq: int
+    logical_ns: int | None
+    kind: str
+    payload: Mapping[str, object]
+    capture_id: str | None
+    session_id: str | None
+    generation: int | None
+
+    def __post_init__(self):
+        if not isinstance(self.payload, Mapping):
+            raise TypeError('record payload must be a mapping')
+        object.__setattr__(self, 'payload', _freeze(self.payload))
+
+
+@dataclass(frozen=True, slots=True)
+class CaptureStatus:
+    capture_id: str
+    session_id: str
+    generation: int
+    state: str
+    offered: int
+    admitted: int
+    rejected: int
+    written: int
+    failed: int
+    discarded: int
+    pending: int
+    pending_bytes: int
+    high_water_records: int
+    high_water_bytes: int
+    writer_alive: bool
+    complete: bool
+    synced: bool
+    primary_error: str | None
+    shutdown_error: str | None
+    cleanup_error: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class CaptureSummary:
+    capture_id: str | None
+    session_id: str | None
+    generation: int | None
+    records: int
+    complete: bool
+    integrity_verified: bool
+    legacy: bool
+    bytes_read: int
+    last_sequence: int
+
+
+@dataclass(frozen=True, slots=True)
+class RecoveryReport:
+    records: int
+    last_sequence: int
+    validated_bytes: int
+    reason: str
+    missing_completion: bool
+    source_sha256: str
+    destination: str | None
+    complete: bool = False
+    integrity_verified: bool = True

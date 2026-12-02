@@ -5,12 +5,17 @@ from pathlib import Path
 import tempfile
 import threading
 import time
-from typing import Callable, Iterator
+import uuid
+from typing import Callable, Iterator, TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .capture import CaptureHandle
 
 from .adapters import Transport, SerialTransport, SimulatorTransport
 from .config import ClientConfig
 from .errors import ConnectionError, InvalidStateError, SampleTimeout, ShutdownError
 from .sdk_models import Sample, DeviceInfo, SessionStatus, Metrics, DiagnosticResult
+from .observability import ObservationStore, QueueObservation, ObservabilitySnapshot, EventSubscription
 
 
 def _duration(value: float) -> float:
@@ -21,7 +26,7 @@ def _duration(value: float) -> float:
 
 class SampleBuffer:
     """Drop new samples on saturation; preserve queued order and count loss."""
-    def __init__(self, capacity: int, generation: int = 0):
+    def __init__(self, capacity: int, generation: int = 0, observations=None):
         if type(capacity) is not int or not 1 <= capacity <= 65536:
             raise ValueError("sample capacity must be an integer in 1..65536")
         self._capacity = capacity
@@ -32,6 +37,9 @@ class SampleBuffer:
         self.delivered = 0
         self.discarded = 0
         self._generation = generation
+        self._observations = observations
+        self._high_water = self._offered = 0
+        self._capture: CaptureHandle | None = None
 
     def publish(self, state, row, histories, source_kind):
         # Consistent lock order: buffer Condition -> State.lock.
@@ -40,6 +48,13 @@ class SampleBuffer:
             if self._closed:
                 return
             state.add(row, histories)
+            if self._observations is not None:
+                self._observations.increment("samples_accepted")
+            capture = self._capture
+            if capture is not None:
+                # Fixed internal bounded admission only: no IO, joins or user callbacks.
+                # Lock order is buffer -> capture; capture never acquires buffer.
+                capture._offer_sample(row, source_kind, self._generation)
             self.push(row, source_kind)
 
     def snapshot(self, state):
@@ -54,14 +69,24 @@ class SampleBuffer:
         with self._condition:
             if self._closed:
                 return
+            self._offered += 1
             if len(self._rows) == self._capacity:
                 self.dropped += 1
+                if self._observations is not None:
+                    # One transition event per generation; sample loss is a counter,
+                    # not an unbounded per-frame event stream.
+                    if self.dropped == 1:
+                        self._observations.event("queue_overflow", component="session",
+                                                 severity="warning", reason="overflow")
             else:
                 detached = row.copy()
                 detached["_generation"] = self._generation
                 if source_kind is not None:
                     detached["_source_kind"] = source_kind
+                if self._observations is not None:
+                    detached["_queued_ns"] = time.monotonic_ns()
                 self._rows.append(detached)
+                self._high_water = max(self._high_water, len(self._rows))
                 self._condition.notify()
 
     def get(self, timeout: float):
@@ -75,7 +100,19 @@ class SampleBuffer:
                     raise SampleTimeout("No sample before deadline")
                 self._condition.wait(remaining)
             self.delivered += 1
-            return self._rows.popleft()
+            row = self._rows.popleft()
+            if self._observations is not None:
+                self._observations.increment("samples_delivered")
+                self._observations.timing("queue_residence", time.monotonic_ns() - row["_queued_ns"])
+            return row
+
+    def observation(self, state):
+        """Coherent sample dispositions; the separate transport snapshot may lag."""
+        with self._condition:
+            metrics = self.snapshot(state)
+            queue = QueueObservation(self._capacity, len(self._rows), self._high_water,
+                                     self._offered, self.delivered, self.dropped, self.discarded)
+            return metrics, queue
 
     def close(self):
         with self._condition:
@@ -107,6 +144,8 @@ class Client:
         self._factory = transport_factory
         self._lock = threading.Lock()
         self._close_gate = threading.Lock()
+        self._capture_gate = threading.Lock()
+        self._capture: CaptureHandle | None = None
         self._phase = "closed"
         self._generation = 0
         self._worker = None
@@ -118,13 +157,14 @@ class Client:
         self._startup_done.set()
         self._failure = None
         self._cleanup_errors = []
+        self._observations = ObservationStore(str(uuid.uuid4()), 0)
 
     def _alive(self):
         worker = self._worker
-        return worker is not None and (
+        return (self._capture is not None and self._capture.status().writer_alive) or (worker is not None and (
             worker.is_alive() or
             (worker.output_thread is not None and worker.output_thread.is_alive()) or
-            bool(worker.pending_cleanup) or not worker.outputs_closed)
+            bool(worker.pending_cleanup) or not worker.outputs_closed))
 
     def open(self, timeout: float = 5) -> "Client":
         _duration(timeout)
@@ -136,6 +176,9 @@ class Client:
             self._state = None
             self._buffer = None
             self._generation += 1
+            self._observations.close()
+            self._observations = observations = ObservationStore(str(uuid.uuid4()), self._generation)
+            observations.event("session_starting", reason="opening")
             self._failure = None
             self._cleanup_errors = []
             self._stop = stop = threading.Event()
@@ -160,8 +203,9 @@ class Client:
                 run_dir=Path(directory.name))
             assert config.rate is not None
             state = State(config.rate, config.threshold)
-            buffer = SampleBuffer(self._capacity, generation)
+            buffer = SampleBuffer(self._capacity, generation, observations)
             worker = SerialWorker(state, args, stop)
+            worker.observations = observations
             with self._lock:
                 self._state, self._buffer, self._worker = state, buffer, worker
             worker.sample_buffer = buffer
@@ -199,6 +243,7 @@ class Client:
             if (self._generation == generation and self._worker is worker
                     and self._phase == "opening" and not stop.is_set()):
                 self._phase = "open"
+                observations.event("session_active", reason="negotiated")
                 return self
         self._close_generation(generation)
         raise ConnectionError("Startup cancelled")
@@ -228,8 +273,12 @@ class Client:
             if self._generation != generation:
                 return
             if self._phase == "closed" and not self._alive():
+                self._observations.close()
                 return
+            was_closing = self._phase == "closing"
             self._phase = "closing"
+            if not was_closing:
+                self._observations.event("session_stopping", reason="cancelled")
             self._stop.set()
             worker = self._worker
         if worker is not None and threading.current_thread() in (worker, worker.output_thread):
@@ -240,6 +289,16 @@ class Client:
             with self._lock:
                 if generation != self._generation or self._phase == "closed":
                     return
+            if not self._capture_gate.acquire(timeout=max(0, deadline - time.monotonic())):
+                raise ShutdownError("Capture startup is still in progress")
+            try:
+                capture = self._capture
+                if capture is not None:
+                    result = capture.stop(timeout=max(0, deadline - time.monotonic()), cancel=True)
+                    if result.writer_alive:
+                        raise ShutdownError("Capture writer remains active; restart prohibited")
+            finally:
+                self._capture_gate.release()
             if not self._startup_done.wait(max(0, deadline - time.monotonic())):
                 raise ShutdownError("Startup extension has not returned")
             worker = self._worker
@@ -282,6 +341,8 @@ class Client:
                     raise ShutdownError("Output directory cleanup incomplete") from error
             with self._lock:
                 self._phase = "closed"
+                self._observations.event("session_stopped", reason="closed")
+                self._observations.close()
         finally:
             self._close_gate.release()
 
@@ -338,6 +399,94 @@ class Client:
         if state is None or buffer is None:
             return Metrics(0, 0, 0, 0, 0, 0)
         return buffer.snapshot(state)
+
+    def observability(self) -> ObservabilitySnapshot:
+        """Detached generation snapshot; sample counters cohere, transport timing may skew.
+
+        A concurrent restart may return the captured old generation, never a mixture
+        of its counters and a replacement's sample state. No observer callbacks run.
+        """
+        with self._lock:
+            observations, phase = self._observations, self._phase
+            state, buffer, worker = self._state, self._buffer, self._worker
+            failure = self._failure
+        if state is None or buffer is None:
+            metrics = Metrics(0, 0, 0, 0, 0, 0)
+            queue = QueueObservation(self._capacity, 0, 0, 0, 0, 0, 0)
+            source = "custom" if self._factory else (
+                "software_fixture" if self.config.backend == "simulator" else "physical_usb")
+        else:
+            metrics, queue = buffer.observation(state)
+            source = (worker.observed_source_kind if worker is not None else None) or (
+                "custom" if self._factory else "software_fixture" if self.config.backend == "simulator" else "physical_usb")
+        alive = worker is not None and worker.is_alive()
+        connected = bool(worker is not None and alive and worker.ready.is_set())
+        link, age_ns, timeouts = "UNKNOWN", None, 0
+        if state is not None:
+            with state.lock:
+                link = state.link if state.link in ("DISCONNECTED", "CONNECTING", "CONNECTED", "NO VALID DATA", "HARDWARE DISCONNECTED") else "UNKNOWN"
+                age_ns = max(0, int((time.monotonic() - state.last_mono) * 1_000_000_000)) if state.last_mono is not None else None
+                stale = state.stale_seconds
+                timeouts = state.errors.get("timeouts", 0)
+        else:
+            stale = 0
+        if failure is not None or (worker is not None and worker.failure is not None):
+            health = "failed"
+        elif phase != "open":
+            health = {"closed": "stopped", "opening": "starting", "closing": "stopping"}[phase]
+        elif not connected:
+            health = "reconnecting"
+        elif link == "NO VALID DATA" or (age_ns is not None and age_ns > stale * 1_000_000_000):
+            health = "degraded"
+        else:
+            health = "active"
+        return observations.snapshot(lifecycle=phase, source_kind=source,
+                                     metrics=metrics, queue=queue, health=health,
+                                     health_evidence={"connected": connected, "worker_alive": alive,
+                                                      "last_activity_age_ns": age_ns, "link": link,
+                                                      "timeouts": timeouts})
+
+    def start_capture(self, path, *, config=None):
+        """Start one bounded decoded capture without consuming application samples.
+
+        A trusted-local filesystem path is explicit and exclusively created.
+        Failure to capture never becomes a transport failure. A live old writer
+        must terminate before replacement or acquisition restart.
+        """
+        from .capture import CaptureHandle
+        with self._capture_gate:
+            with self._lock:
+                if self._phase != "open":
+                    raise InvalidStateError("Capture requires an open session")
+                if self._capture is not None and self._capture.status().writer_alive:
+                    raise InvalidStateError("Previous capture writer remains active")
+                generation = self._generation
+                session_id = self._observations._session_id
+                buffer = self._buffer
+            capture = CaptureHandle(path, session_id=session_id, generation=generation, config=config)
+            with self._lock:
+                stale = self._phase != "open" or self._generation != generation
+                # Retain ownership even if close overtook filesystem startup.
+                # A timed-out cleanup must still prohibit restart.
+                self._capture = capture
+                if not stale:
+                    assert buffer is not None
+                    with buffer._condition:
+                        buffer._capture = capture
+            if stale:
+                capture.stop(cancel=True)
+                raise InvalidStateError("Session stopped during capture startup")
+            return capture
+
+    def events(self, *, capacity: int = 256) -> EventSubscription:
+        """Subscribe to bounded recent history and future events of this generation.
+
+        Pull delivery never invokes user code in acquisition. Close the returned
+        subscription to release its bounded slot; restart does not reattach it.
+        """
+        with self._lock:
+            observations = self._observations
+        return observations.subscribe(capacity)
 
     def diagnostics(self) -> DiagnosticResult:
         status = self.status

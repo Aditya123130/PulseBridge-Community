@@ -6,7 +6,7 @@ cancellation; Python cannot forcibly terminate a noncompliant extension.
 import select
 import threading
 import time
-from typing import Protocol, runtime_checkable
+from typing import Callable, Protocol, runtime_checkable
 
 
 @runtime_checkable
@@ -23,7 +23,8 @@ class Transport(Protocol):
     def close(self) -> None: ...
 
 
-def write_all(link: Transport, data: bytes, timeout: float, stop: threading.Event) -> int:
+def write_all(link: Transport, data: bytes, timeout: float, stop: threading.Event, *,
+              _observe_write: Callable[[int], None] | None = None) -> int:
     """Complete a bounded write or raise; never silently truncate a frame."""
     deadline = time.monotonic() + timeout
     offset = 0
@@ -36,6 +37,8 @@ def write_all(link: Transport, data: bytes, timeout: float, stop: threading.Even
         count = link.write(data[offset:], remaining, stop)
         if type(count) is not int or not 0 < count <= len(data) - offset:
             raise OSError("Transport write made invalid progress")
+        if _observe_write is not None:
+            _observe_write(count)
         offset += count
     return offset
 

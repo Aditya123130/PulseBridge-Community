@@ -1,4 +1,4 @@
-# PulseBridge Community 8.2.0 (release candidate)
+# PulseBridge Community 8.3.0 (local release candidate)
 
 PulseBridge V8 Community Edition is a focused open-source research toolkit for ESP32-to-Linux USB-serial communication, Protocol 3 framing, CRC-16 validation, deterministic synthetic market-data movement generation, host-side rolling analysis, latency instrumentation, and reproducible protocol testing.
 
@@ -38,10 +38,13 @@ The published `v8.0.0-community` tag records the initial public release point, w
 
 ## Current candidate validation
 
-This frozen 8.2.0 candidate adds the public synchronous Python SDK and retains
-Protocol 3 compatibility. Software qualification is recorded against the exact
-candidate revision; merge and publication require separate human authorization.
-Physical hardware and extended endurance qualification remain deferred.
+This local 8.3.0 candidate adds observability, bounded decoded capture and recovery,
+logical replay, seeded faults, diagnostics, experiment comparison, evidence export
+and a unified CLI with an authenticated local Studio. Protocol 3 remains unchanged.
+The frozen Phase 7 software qualification precedes version curation; the curated
+candidate requires its own exact-source checks. It is not publicly released.
+Hosted ARM64 and target compilation for V8.3 remain unqualified; physical hardware
+and extended endurance qualification are separate and require explicit scope approval.
 
 Run the Community suite rather than quoting historical workstation totals:
 
