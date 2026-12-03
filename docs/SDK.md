@@ -206,3 +206,18 @@ advanced replay/dashboard, network backends, FPGA/DMA and performance campaigns
 remain outside V8.2. Hosted ARM64 CPython 3.12 qualification is software evidence.
 Physical Raspberry Pi/ESP32, other ARM64 Python minors, extended soak and broader
 LTS/2.0 qualification remain separate, explicitly unverified gates.
+
+
+## Phase 1 observability development candidate
+
+The additive Client.observability() and bounded Client.events() APIs are described
+in [OBSERVABILITY.md](OBSERVABILITY.md). Existing metrics and lifecycle APIs remain
+unchanged. The following V8.3 modules extend this foundation with decoded capture,
+logical replay and research workflows; consult their contracts and exact-source
+local qualification evidence. Publication and external qualification are separate.
+
+## Local V8.3 research candidate
+
+The additive research candidate is documented in [RESEARCH.md](RESEARCH.md).
+Its comparison, capture inspection/export, evidence verification and unified CLI
+use the existing SDK and preserve Protocol3. It is not a published8.3 release.

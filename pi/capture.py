@@ -1,0 +1,334 @@
+"""Generation-owned bounded capture. Only the writer performs file IO."""
+from collections import deque
+import math
+import os
+from pathlib import Path
+import threading
+import time
+import uuid
+
+from .capture_models import CaptureConfig, CaptureStatus, CaptureFormatError
+from .capture_format import ZERO_HASH, encode_line, make_header, _payload
+
+_COUNTER_MAX = (1 << 64) - 1
+
+
+def _string_size(text):
+    # Exact ensure_ascii=True JSON length without serializing or hashing. Fixed
+    # schemas bound every string before this scan. Supplementary codepoints are
+    # encoded as two six-byte surrogate escapes by the writer's JSON codec.
+    # Ordinary keys, UUIDs and symbols need no escaping. C-level scans
+    # avoid a Python iteration for every byte while retaining the exact
+    # fallback for controls, quotes, backslashes and Unicode.
+    if text.isascii() and text.isprintable() and '"' not in text and '\\' not in text:
+        return len(text) + 2
+    size = 2
+    for char in text:
+        code = ord(char)
+        if char in '"\\\b\f\n\r\t':
+            size += 2
+        elif 32 <= code <= 126:
+            size += 1
+        else:
+            size += 6 if code <= 65535 else 12
+    return size
+
+
+def _object_size(values):
+    return 2 + max(0, len(values) - 1) + sum(
+        _string_size(key) + 1 + (
+            _object_size(value) if type(value) is dict else
+            len(str(value)) if type(value) is int else _string_size(value))
+        for key, value in values.items())
+
+
+def _record_size(body):
+    return len(b'{"data":') + _object_size(body) + len(b',"sha256":"') + 64 + len(b'"}\n')
+
+
+def _bounded_payload(payload):
+    if type(payload) is not dict or len(payload) > 16:
+        return False
+    for key, value in payload.items():
+        if type(key) is not str or len(key) > 64 or type(value) not in (int, str, bool):
+            return False
+        if type(value) is str:
+            if len(value) > 4096:
+                return False
+            try:
+                if len(value.encode('utf-8')) > 4096:
+                    return False
+            except UnicodeError:
+                return False
+        if type(value) is int and not -(1 << 63) <= value < 1 << 64:
+            return False
+    return True
+
+
+def _open_output(path):
+    """Explicit trusted-local path; never overwrite or follow a final symlink."""
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0)
+    fd = os.open(path, flags, 0o600)
+    try:
+        return os.fdopen(fd, 'wb')
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def _timeout(value):
+    if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
+        raise ValueError('timeout must be nonnegative and finite')
+    return value
+
+
+class CaptureHandle:
+    """One capture identity never retargets a replacement generation.
+
+    IO extensions are trusted cooperative local code. A deadline cannot kill a
+    blocked filesystem call; it preserves writer ownership and returns stopping.
+    Pending includes the in-flight encoded line. Rejected/closed offers never
+    enter the admitted population. Queue pressure fails capture, not acquisition.
+    """
+    def __init__(self, path, *, session_id, generation, config=None):
+        self.config = config if config is not None else CaptureConfig()
+        if not isinstance(self.config, CaptureConfig):
+            raise TypeError('config must be CaptureConfig')
+        if self.config.max_file_bytes < 32768 + self.config.max_record_bytes:
+            raise ValueError('file budget must include one record and control reserve')
+        if type(generation) is not int or not 1 <= generation < 1 << 64:
+            raise ValueError('generation must be positive uint64')
+        if str(uuid.UUID(session_id)) != session_id:
+            raise ValueError('session_id must be canonical UUID')
+        self.capture_id = str(uuid.uuid4())
+        self.session_id, self.generation = session_id, generation
+        self.path = Path(path)
+        self._condition = threading.Condition()
+        self._queue = deque()
+        self._offered = self._admitted = self._rejected = 0
+        self._written = self._failed = self._discarded = 0
+        self._pending = self._pending_bytes = 0
+        self._high_records = self._high_bytes = 0
+        self._closed = self._cancelled = self._terminated = False
+        self._complete = self._synced = False
+        self._primary = self._shutdown = self._cleanup = None
+        self._origin = time.monotonic_ns()
+        self._last_logical = 0
+        self._previous = ZERO_HASH
+        self._reserved = 0
+        self._file = _open_output(self.path)
+        self._thread = threading.Thread(target=self._consume, name='pulsebridge-capture', daemon=True)
+        try:
+            self._offer(generation, 'lifecycle', {'state': 'active'})
+            self._thread.start()
+        except BaseException:
+            self._file.close()
+            raise
+
+    def _fail_locked(self, code):
+        if self._primary is None:
+            self._primary = code
+        self._closed = True
+        self._condition.notify_all()
+
+    def _offer(self, generation, kind, payload):
+        # Inputs come from fixed internal schemas. Serialization is bounded by
+        # shape checks below; arbitrary application mappings are not accepted.
+        with self._condition:
+            if generation != self.generation or self._closed:
+                return False
+            if self._offered == _COUNTER_MAX:
+                # Close the population before an unrepresentable offer enters it.
+                self._fail_locked('counter_limit')
+                return False
+            self._offered += 1
+            logical = max(self._last_logical, time.monotonic_ns() - self._origin)
+            if logical >= 1 << 64 or self._offered >= 1 << 64:
+                self._rejected += 1
+                self._fail_locked('counter_limit')
+                return False
+            if logical > self.config.max_duration_s * 1e9:
+                self._rejected += 1
+                self._fail_locked('duration_limit')
+                return False
+            if not _bounded_payload(payload):
+                self._rejected += 1
+                self._fail_locked('invalid_record')
+                return False
+            body = dict(kind=kind, seq=self._admitted + 1, logical_ns=logical,
+                        capture_id=self.capture_id, session_id=self.session_id,
+                        generation=self.generation, payload=payload.copy())
+            try:
+                _payload(body)
+            except CaptureFormatError:
+                self._rejected += 1
+                self._fail_locked('invalid_record')
+                return False
+            # Reserve encoded size before ownership transfer. Hash is fixed-size,
+            # so the writer can later chain the immutable body without growth.
+            size = _record_size(body)
+            reserve = 32768  # finite header/footer reserve, separate from data
+            if size > self.config.max_record_bytes:
+                code = 'record_limit'
+            elif self._pending >= self.config.max_pending_records:
+                code = 'queue_limit'
+            elif self._pending_bytes + size > self.config.max_pending_bytes:
+                code = 'byte_limit'
+            elif self._reserved + size + reserve > self.config.max_file_bytes:
+                code = 'file_limit'
+            else:
+                self._admitted += 1
+                self._pending += 1
+                self._pending_bytes += size
+                self._reserved += size
+                self._high_records = max(self._high_records, self._pending)
+                self._high_bytes = max(self._high_bytes, self._pending_bytes)
+                self._last_logical = logical
+                self._queue.append((body, size))
+                self._condition.notify()
+                return True
+            self._rejected += 1
+            self._fail_locked(code)
+            return False
+
+    def _offer_sample(self, row, source_kind, generation):
+        fields = ('index', 'request_id', 'sequence', 'boot_id', 'symbol', 'source',
+                  'request_started_ns', 'received_ns', 'classified_ns', 'nonce')
+        try:
+            payload = {k: row[k] for k in fields}
+            payload.update(source_kind=source_kind,
+                           movement_micro_pct=round(row['movement_pct'] * 1_000_000),
+                           latency_ns=round(row['latency_us'] * 1000))
+        except (KeyError, TypeError, ValueError, OverflowError):
+            payload = {'invalid': None}
+        return self._offer(generation, 'sample', payload)
+
+    def _line(self, body):
+        line, digest = encode_line(body, self._previous)
+        if len(line) > self.config.max_record_bytes:
+            raise ValueError('encoded line exceeds configured bound')
+        offset = 0
+        while offset < len(line):
+            count = self._file.write(line[offset:])
+            if type(count) is not int or not 0 < count <= len(line) - offset:
+                raise OSError('invalid write progress')
+            offset += count
+        self._previous = digest
+
+    def _discard_locked(self):
+        while self._queue:
+            _, size = self._queue.popleft()
+            self._pending -= 1
+            self._pending_bytes -= size
+            self._discarded += 1
+
+    def _consume(self):
+        stage = 'write_failed'
+        footer_ok = False
+        try:
+            self._line(make_header(self.capture_id, self.session_id, self.generation, self.config))
+            since_flush = 0
+            last_flush = time.monotonic()
+            while True:
+                with self._condition:
+                    if self._cancelled or self._primary is not None:
+                        self._discard_locked()
+                    if not self._queue:
+                        if self._closed:
+                            break
+                        remaining = self.config.max_duration_s - (time.monotonic_ns() - self._origin) / 1e9
+                        if remaining <= 0:
+                            self._fail_locked('duration_limit')
+                            continue
+                        self._condition.wait(min(self.config.flush_interval_s, remaining))
+                        item = None
+                    else:
+                        item = self._queue.popleft()
+                if item is not None:
+                    body, size = item
+                    try:
+                        stage = 'write_failed'
+                        self._line(body)
+                    except Exception:
+                        with self._condition:
+                            self._pending -= 1
+                            self._pending_bytes -= size
+                            self._failed += 1
+                        raise
+                    with self._condition:
+                        self._pending -= 1
+                        self._pending_bytes -= size
+                        self._written += 1
+                    since_flush += 1
+                if since_flush and (since_flush >= self.config.flush_records or
+                                    time.monotonic() - last_flush >= self.config.flush_interval_s):
+                    stage = 'flush_failed'
+                    self._file.flush()
+                    last_flush, since_flush = time.monotonic(), 0
+            with self._condition:
+                body = dict(kind='footer', capture_id=self.capture_id, session_id=self.session_id,
+                            generation=self.generation, offered=self._offered, admitted=self._admitted,
+                            rejected=self._rejected, written=self._written, failed=self._failed,
+                            discarded=self._discarded, pending=self._pending,
+                            complete=not (self._primary or self._cancelled or self._rejected or self._discarded or self._failed),
+                            cancelled=self._cancelled)
+            stage = 'write_failed'
+            self._line(body)
+            stage = 'flush_failed'
+            self._file.flush()
+            if self.config.fsync:
+                stage = 'sync_failed'
+                os.fsync(self._file.fileno())
+                self._synced = True
+            footer_ok = body['complete']
+        except Exception:
+            with self._condition:
+                self._fail_locked(stage)
+                self._discard_locked()
+        finally:
+            with self._condition:
+                self._closed = True
+            try:
+                self._file.close()
+            except Exception:
+                with self._condition:
+                    self._cleanup = 'close_failed'
+            with self._condition:
+                self._terminated = True
+                self._complete = bool(footer_ok and not self._primary and not self._cleanup and not self._shutdown)
+                self._condition.notify_all()
+
+    def status(self):
+        with self._condition:
+            alive = self._thread.is_alive()
+            state = ('recording' if not self._closed else 'stopping' if alive else
+                     'failed' if self._primary or self._cleanup else
+                     'cancelled' if self._cancelled else 'complete' if self._complete else 'incomplete')
+            return CaptureStatus(self.capture_id, self.session_id, self.generation, state,
+                                 self._offered, self._admitted, self._rejected, self._written,
+                                 self._failed, self._discarded, self._pending, self._pending_bytes,
+                                 self._high_records, self._high_bytes, alive,
+                                 bool(self._complete and not alive), self._synced,
+                                 self._primary, self._shutdown, self._cleanup)
+
+    def stop(self, *, timeout: float = 5, cancel=False):
+        _timeout(timeout)
+        if type(cancel) is not bool:
+            raise ValueError('cancel must be boolean')
+        with self._condition:
+            if not self._terminated:
+                self._closed = True
+                self._cancelled = self._cancelled or cancel
+                self._condition.notify_all()
+        return self.wait(timeout=timeout)
+
+    def wait(self, *, timeout=None):
+        if timeout is not None:
+            _timeout(timeout)
+        if threading.current_thread() is self._thread:
+            raise RuntimeError('writer cannot join itself')
+        self._thread.join(timeout)
+        with self._condition:
+            if self._thread.is_alive() and self._shutdown is None:
+                self._shutdown = 'drain_timeout' if self._pending else 'cleanup_timeout'
+        return self.status()

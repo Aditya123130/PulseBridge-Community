@@ -19,6 +19,7 @@ from typing import Callable, TYPE_CHECKING
 if TYPE_CHECKING:
     from .adapters import Transport
     from .session import SampleBuffer
+    from .observability import ObservationStore
 
 import serial
 from serial.tools import list_ports
@@ -30,6 +31,10 @@ if __package__:
     from .protocol import BASE_BAUD, MAX_READ, IDLE_SECONDS, RECOVERY_SECONDS, handshake, parse_ack
 else:
     from protocol import BASE_BAUD, MAX_READ, IDLE_SECONDS, RECOVERY_SECONDS, handshake, parse_ack
+
+
+class _ResponseTimeouts(serial.SerialException):
+    """A timeout recovery trigger, not an additional transport IO failure."""
 
 
 class EvidenceHandler(RotatingFileHandler):
@@ -92,6 +97,8 @@ class SerialWorker(threading.Thread):
         self.state, self.args, self.stop = state, args, stop
         self.adapter_factory: Callable[[], Transport] | None = None
         self.sample_buffer: SampleBuffer | None = None
+        self.observations: ObservationStore | None = None
+        self.observed_source_kind: str | None = None
         self.ready = threading.Event()
         self.failure = None
         self.cleanup_errors = []
@@ -150,16 +157,32 @@ class SerialWorker(threading.Thread):
             self.state.event_sink = self.enqueue_event
 
     def enqueue_event(self, kind, message, count=1, printing=False):
+        observations = self.observations
+        if observations is not None:
+            metric = {"timeouts": "timeouts", "crc_errors": "integrity_failures",
+                      "format_errors": "decode_failures", "stale_replies": "stale_replies"}.get(kind)
+            if metric:
+                observations.increment(metric, count)
         try:
             self.event_queue.put_nowait(dict(t_ns=time.perf_counter_ns(), kind=kind,
                                             message=str(message)[:1000], count=count, printing=printing))
         except queue.Full:
             self.state.event_dropped += 1
 
+    def _observe_transport_failure(self, *, timeout=False):
+        if self.observations is not None:
+            if not timeout:
+                self.observations.increment("transport_failures")
+            self.observations.event("transport_failure", component="transport",
+                                   severity="warning", reason="timeout" if timeout else "io_error")
+
     def _write(self, connection, data):
         if self._adapter(connection):
             return self._adapter_write(connection, data, self.args.timeout, self.stop)
-        return connection.write(data)
+        count = connection.write(data)
+        if self.observations is not None and type(count) is int and 0 <= count <= len(data):
+            self.observations.increment("bytes_tx", count)
+        return count
 
     def _adapter(self, connection):
         # Runtime Protocol checks before Python 3.12 consult __getattr__,
@@ -178,7 +201,12 @@ class SerialWorker(threading.Thread):
             from .adapters import write_all
         else:
             from adapters import write_all
-        return write_all(connection, data, timeout, stop)
+        progress = None if self.observations is None else self._observe_write
+        return write_all(connection, data, timeout, stop, _observe_write=progress)
+
+    def _observe_write(self, count):
+        assert self.observations is not None
+        self.observations.increment("bytes_tx", count)
 
     def _read(self, connection, timeout):
         if self._adapter(connection):
@@ -187,6 +215,9 @@ class SerialWorker(threading.Thread):
             self._last_read_duration_ns = time.perf_counter_ns() - read_started
             if not isinstance(chunk, bytes) or len(chunk) > MAX_READ:
                 raise OSError("Transport returned invalid read data")
+            if self.observations is not None:
+                self.observations.increment("bytes_rx", len(chunk))
+                self.observations.timing("read", self._last_read_duration_ns)
             return chunk
         self._last_read_duration_ns = 0
         if not select.select([connection.fileno()], [], [], timeout)[0]:
@@ -196,6 +227,9 @@ class SerialWorker(threading.Thread):
         self._last_read_duration_ns = time.perf_counter_ns() - read_started
         if not chunk:
             raise serial.SerialException("Serial endpoint closed")
+        if self.observations is not None:
+            self.observations.increment("bytes_rx", len(chunk))
+            self.observations.timing("read", self._last_read_duration_ns)
         return chunk
 
     def _configure(self, connection, baud):
@@ -224,6 +258,8 @@ class SerialWorker(threading.Thread):
         wire = handshake(self.nonce, self.binary, self.args.baud, getattr(self.args, 'device_seed', 0))
         if self._write(connection, wire) != len(wire):
             raise serial.SerialException('Incomplete handshake write')
+        if self.observations is not None:
+            self.observations.increment('frames_tx')
         deadline = time.monotonic() + 1.0
         lines = Lines()
         while time.monotonic() < deadline and not self.stop.is_set():
@@ -274,9 +310,13 @@ class SerialWorker(threading.Thread):
         wire = (self.wire.binary_request if self.binary else self.wire.request_packet)(self.nonce, self.request_id)
         with self.state.lock:
             self.state.requests += 1
+        if self.observations is not None:
+            self.observations.increment("requests")
         start_ns = time.perf_counter_ns()  # BEFORE write; includes both transport legs.
         if self._write(connection, wire) != len(wire):
             raise serial.SerialException("Incomplete serial write")
+        if self.observations is not None:
+            self.observations.increment("frames_tx")
         written_ns = time.perf_counter_ns()
         deadline = time.monotonic() + self.args.timeout
         read_total_ns = 0
@@ -289,6 +329,7 @@ class SerialWorker(threading.Thread):
             read_total_ns += self._last_read_duration_ns
             if not chunk:
                 continue
+            parser_started_ns = time.perf_counter_ns() if self.observations is not None else 0
             if self.binary:
                 packets, errors = self.frames.feed(chunk)
                 for kind, count in errors.items(): self.state.error(kind, "Binary framing/CRC rejection", count)
@@ -300,6 +341,8 @@ class SerialWorker(threading.Thread):
                     if line.startswith(b"#"): continue
                     try: packets.append(self.wire.parse_response(line))
                     except PacketError as exc: self.state.error(exc.kind, str(exc))
+            if self.observations is not None:
+                self.observations.timing("parser", time.perf_counter_ns() - parser_started_ns)
             for packet in packets:
                 if packet["nonce"] != self.nonce or packet["request_id"] != self.request_id:
                     self.state.error("stale_replies", "Discarded response for a different request")
@@ -310,18 +353,26 @@ class SerialWorker(threading.Thread):
                 if self.boot == packet["boot_id"] and self.sequence is not None:
                     difference = (packet["sequence"] - self.sequence) & 0xFFFFFFFF
                     if difference == 0 or difference >= 0x80000000:
+                        if difference == 0 and self.observations is not None:
+                            self.observations.increment("duplicate_frames")
                         self.state.error("duplicate_sequences", "Duplicate/out-of-order sequence rejected")
                         continue
                     if difference > 1:
                         with self.state.lock:
                             self.state.sequence_gaps += difference - 1
+                        if self.observations is not None:
+                            self.observations.increment("sequence_gaps", difference - 1)
                 elif self.boot is not None and self.boot != packet["boot_id"]:
                     with self.state.lock:
                         self.state.resets += 1
                 self.boot, self.sequence = packet["boot_id"], packet["sequence"]
+                if self.observations is not None:
+                    self.observations.increment("frames_valid")
                 score_start = time.perf_counter_ns()
                 analysis = self.analyzer.process(packet["symbol"], packet["movement_pct"])
                 finish_ns = time.perf_counter_ns()
+                if self.observations is not None:
+                    self.observations.timing("request_classification", finish_ns - start_ns)
                 packet.update(analysis)
                 packet["latency_us"] = (finish_ns - start_ns) / 1000
                 packet["analysis_us"] = (finish_ns - score_start) / 1000
@@ -385,6 +436,8 @@ class SerialWorker(threading.Thread):
             if self.failure is None:
                 self.failure = error
             self.stop.set()
+            if self.observations is not None:
+                self.observations.event("worker_failure", component="transport", severity="error", reason="fatal")
         finally:
             try:
                 self.close_outputs()
@@ -452,12 +505,21 @@ class SerialWorker(threading.Thread):
     def run(self):
         self.output_thread = threading.Thread(target=self.consume_output, daemon=True, name="output-writer")
         retry_delay=1.0
+        attempts = 0
         try:
             self.output_thread.start()
             while not self.stop.is_set():
                 connection = None
                 port = None
+                attempt_source_kind = "physical_usb"
                 try:
+                    if self.observations is not None:
+                        self.observations.increment("connection_attempts")
+                        self.observations.event("transport_opening", component="transport", reason="opening")
+                        if attempts:
+                            self.observations.increment("reconnect_attempts")
+                            self.observations.event("reconnect_started", component="transport", reason="reconnecting")
+                    attempts += 1
                     if self.adapter_factory is None:
                         port = choose_port(self.args.port)
                         self.state.status("CONNECTING", "Opening serial port; waiting for ESP32 boot", port)
@@ -467,6 +529,9 @@ class SerialWorker(threading.Thread):
                         if not self._adapter(connection):
                             raise TypeError("Transport does not implement the required contract")
                         self.state.connection_kind = connection.source_kind
+                        source = self.state.connection_kind
+                        attempt_source_kind = source if type(source) is str and source in (
+                            "physical_usb", "software_fixture", "custom") else "unknown"
                         connection.open(self.stop)
                         self._configure(connection, self.base_baud)
                     # A disconnected ESP32 may still be at the last negotiated speed.
@@ -480,13 +545,19 @@ class SerialWorker(threading.Thread):
                     self.negotiate(connection)
                     if self.stop.is_set():
                         break
-                    self.ready.set()
                     details = ([p for p in ports() if p["device"] == os.path.realpath(port)]
                                if port is not None else [])
                     if details:
                         self.state.serial_description = details[0]["description"]
                     with self.state.lock:
                         self.state.connections += 1
+                    if self.observations is not None:
+                        self.observations.increment("connections")
+                        self.observations.event("transport_opened", component="transport", reason="negotiated")
+                        if attempts > 1:
+                            self.observations.event("reconnect_completed", component="transport", reason="negotiated")
+                    self.observed_source_kind = attempt_source_kind
+                    self.ready.set()
                     failures = 0
                     while not self.stop.is_set():
                         cycle = time.monotonic()
@@ -500,7 +571,7 @@ class SerialWorker(threading.Thread):
                             self.state.status("NO VALID DATA", "No matching CRC-valid response; retrying", port)
                             self.notice("[LINK] NO VALID DATA — check firmware, baud rate, and USB cable")
                             if failures >= 3:
-                                raise serial.SerialException("Three consecutive response timeouts")
+                                raise _ResponseTimeouts("Three consecutive response timeouts")
                         else:
                             failures = 0
                             retry_delay=1.0
@@ -514,7 +585,16 @@ class SerialWorker(threading.Thread):
                         if rate > 0: self.stop.wait(max(0, cycle + 1 / rate - time.monotonic()))
                 except (OSError, serial.SerialException, ValueError) as exc:
                     # Missing ports aren't counted as a fresh packet error on each scan.
+                    was_ready = self.ready.is_set()
                     self.ready.clear()
+                    if not self.stop.is_set():
+                        if isinstance(exc, (OSError, serial.SerialException)):
+                            self._observe_transport_failure(timeout=isinstance(exc, _ResponseTimeouts))
+                        elif self.observations is not None:
+                            self.observations.event("operation_failure", component="transport",
+                                                    severity="warning", reason="invalid_data")
+                        if self.observations is not None and was_ready:
+                            self.observations.increment('disconnections')
                     self.cleanup_errors.extend(getattr(exc, "cleanup_errors", ()))
                     self.pending_cleanup.extend(getattr(exc, "pending_cleanup", ()))
                     if self.pending_cleanup:
@@ -548,6 +628,8 @@ class SerialWorker(threading.Thread):
         except Exception as exc:
             if self.failure is None:
                 self.failure = exc
+            if self.observations is not None:
+                self.observations.event("worker_failure", component="transport", severity="error", reason="fatal")
             self.state.error("io_errors", "Receiver stopped: " + repr(exc))
             self.state.status("HARDWARE DISCONNECTED", "Receiver stopped: " + repr(exc))
             self.notice("[FATAL] Receiver stopped; restart after fixing: " + repr(exc))
