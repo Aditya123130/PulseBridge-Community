@@ -4,8 +4,8 @@ V8.3.0 Community is the published baseline at commit
 `caabe2dfe6fe3c25a79cbf2826d19b0b5cc07194`, tree
 `7d213d3ed2868ff23552fba64cd93bac9dc7fe0c`.
 V8.4 is **unpublished** performance engineering, not a new runtime API release.
-The development package still identifies itself as 8.3.0; release version curation
-requires a separate approved source change.
+The isolated integration candidate identifies as **8.4.0.dev1**; the frozen Q and
+E1 inputs remain 8.3.0. This is a development version, not a released V8.4 package.
 
 ## Separate V8.4 source states
 
@@ -26,13 +26,21 @@ scenarios, eight semantic mutation detections, 21 browser checks and ten install
 research commands. These are software-only, source-scoped results, not evidence
 of physical performance, full hosted compatibility or universal correctness.
 
+## Isolated integration candidate
+
+Campaign08 combines E1 with reviewed documentation and the owner-selected
+8.4.0.dev1 identity. Its distinct source manifest and fresh software results are
+recorded in the external integration evidence. Historical Q/E1 results above
+remain separate; integration approval is not acceptance or publication.
+
 ## What remains unresolved
 
 - No suitable controlled native Linux measurement host is established.
 - Capture throughput acceptance and disabled-path non-inferiority are inconclusive.
 - The no-fault 20% proposed screen remains a separate owner decision; the recorded
   16.03% improvement is not 20% and is not historical framework-overhead recovery.
-- E1 architecture promotion is unauthorized. The proposed 72-trial comparison has
+- Option C isolated E1 integration is authorized; production promotion is not.
+  The proposed 72-trial comparison has
   not been approved or executed.
 - Changed Python requires fresh hosted ARM64 and applicable Actions/CodeQL evidence.
   Historical V8.3 qualification cannot be relabeled as changed-source qualification.

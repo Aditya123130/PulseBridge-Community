@@ -123,6 +123,8 @@ consume those explicit populations. `pi/studio_broker.py` and `pi/studio_http.py
 provide the authenticated loopback Studio; the legacy dashboard is a separate,
 unauthenticated service with its existing trust limitations.
 
-The frozen V8.4 snapshot experiment is not promoted into this baseline. Its private
-immutable handoff is described as an experiment in [status](docs/V84_STATUS.md),
-not as a new public model or a zero-copy guarantee.
+This isolated V8.4 integration candidate uses the correctness-qualified E1 private
+immutable handoff under Option C authorization. Frozen Q and E1 inputs remain
+unchanged. Integration is not production promotion, controlled performance
+acceptance or publication; see [status](docs/V84_STATUS.md). The handoff is not
+a new public model or a zero-copy guarantee.

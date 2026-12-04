@@ -15,7 +15,7 @@ class CommandPaths(unittest.TestCase):
             with self.assertRaises(SystemExit) as stopped:
                 cli.main(["--version"])
         self.assertEqual(stopped.exception.code, 0)
-        self.assertIn("8.3.0", output.getvalue())
+        self.assertIn("8.4.0.dev1", output.getvalue())
         with patch("pi.app.main", return_value=7) as application:
             self.assertEqual(cli.main(["run", "--list-ports"]), 7)
             application.assert_called_once_with(["--list-ports"])

@@ -3,8 +3,8 @@
 Studio is an opt-in local interface over the existing synchronous SDK. It preserves
 the legacy dashboard and CLI; it adds no runtime dependency, firmware/protocol
 change, external service, trading or automatic remediation.
-The published V8.3 baseline includes this interface. The development package still
-reports 8.3.0; unpublished V8.4 status is separate and is not Community LTS qualification.
+The published V8.3 baseline includes this interface. The isolated integration package
+reports 8.4.0.dev1; unpublished V8.4 status is separate and is not Community LTS qualification.
 See [version-specific status](V84_STATUS.md).
 
 ## Start and trust boundary

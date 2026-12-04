@@ -1,10 +1,16 @@
 # Changelog
 
+## 8.4.0.dev1 — Unpublished integration candidate
+
+- Integrates the locally correctness-qualified immutable-snapshot experiment in an isolated candidate.
+- Synchronizes documentation and package identity; controlled performance and fresh hosted qualification remain pending.
+- No publication, production promotion or physical hardware qualification is claimed.
+
 ## Unreleased V8.4 — performance engineering
 
 - Preserve Protocol 3, public SDK/CLI contracts, capture format and strict readers.
 - Reduce selected repeated sizing, validation and immutable diagnostic projection work.
-- Keep the snapshot handoff experiment separate; promotion is not authorized.
+- Integrate the snapshot handoff only in the isolated Option C candidate; production promotion is not authorized.
 - Local software qualification is source-specific. Controlled performance acceptance,
   fresh hosted qualification and release approval remain unresolved.
 - See [version-specific status](docs/V84_STATUS.md). No V8.4 release is declared.
