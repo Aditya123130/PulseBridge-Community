@@ -1,5 +1,6 @@
 """Generation-owned bounded capture. Only the writer performs file IO."""
 from collections import deque
+from ._sample_snapshot import _SampleSnapshot, _CapturePayload, _RAW_FIELDS, _CAPTURE_KEYS
 import math
 import os
 from pathlib import Path
@@ -45,7 +46,7 @@ _KEY_SIZES = {key: len(key) + 2 for key in (
 def _object_size(values):
     return 2 + max(0, len(values) - 1) + sum(
         (_KEY_SIZES.get(key) or _string_size(key)) + 1 + (
-            _object_size(value) if type(value) is dict else
+            _object_size(value) if type(value) in (dict, _CapturePayload) else
             len(str(value)) if type(value) is int else _string_size(value))
         for key, value in values.items())
 
@@ -104,6 +105,34 @@ def _sample_payload_valid(payload):
     return (type(movement) is int and -(1 << 63) <= movement < 1 << 63 and
             payload['source_kind'] in ('physical_usb', 'software_fixture', 'custom') and
             payload['request_started_ns'] <= payload['received_ns'] <= payload['classified_ns'])
+
+
+def _snapshot_from_row(row, source_kind, generation):
+    """Detach exact immutable primitives; unsupported rows retain the mapping path.
+
+    Public Sample validation still occurs on consumption, not in this factory.
+    Capture validity is a separate schema and must never reject application data.
+    """
+    try:
+        values = tuple(row[key] for key in _RAW_FIELDS)
+        strings = (3, 4, 6)
+        integers = (0, 1, 2, 8, 9, 10, 11)
+        if (any(type(values[i]) is not str for i in strings) or
+                any(type(values[i]) is not int for i in integers) or
+                any(type(values[i]) not in (int, float) or not math.isfinite(values[i])
+                    for i in (5, 7)) or type(source_kind) is not str or
+                type(generation) is not int):
+            return None
+        payload: dict[str, object] = dict(zip(_CAPTURE_KEYS[:10],
+                           (values[i] for i in (0, 1, 2, 3, 4, 6, 8, 9, 10, 11))))
+        payload.update(source_kind=source_kind,
+                       movement_micro_pct=round(values[5] * 1_000_000),
+                       latency_ns=round(values[7] * 1000))
+        return _SampleSnapshot(values + (source_kind, generation),
+                               tuple(payload[key] for key in _CAPTURE_KEYS),
+                               _sample_payload_valid(payload))
+    except (KeyError, TypeError, ValueError, OverflowError, MemoryError):
+        return None
 
 
 def _open_output(path):
@@ -193,13 +222,17 @@ class CaptureHandle:
                 self._fail_locked('duration_limit')
                 return False
             sample = kind == 'sample'
-            if not (_sample_payload_valid(payload) if sample else _bounded_payload(payload)):
+            snapshot = payload.snapshot if sample and type(payload) is _CapturePayload else None
+            valid = (snapshot.capture_valid if snapshot is not None else
+                     _sample_payload_valid(payload) if sample else _bounded_payload(payload))
+            if not valid:
                 self._rejected += 1
                 self._fail_locked('invalid_record')
                 return False
             body = dict(kind=kind, seq=self._admitted + 1, logical_ns=logical,
                         capture_id=self.capture_id, session_id=self.session_id,
-                        generation=self.generation, payload=payload.copy())
+                        generation=self.generation,
+                        payload=payload if isinstance(payload, _CapturePayload) else payload.copy())
             if not sample:
                 try:
                     _payload(body)
@@ -235,6 +268,14 @@ class CaptureHandle:
             return False
 
     def _offer_sample(self, row, source_kind, generation):
+        if type(row) is _SampleSnapshot:
+            if row.generation != generation:
+                return False
+            try:
+                payload = _CapturePayload(row)
+            except MemoryError:
+                payload = dict(zip(_CAPTURE_KEYS, row.capture_values))
+            return self._offer(row.generation, 'sample', payload)
         fields = ('index', 'request_id', 'sequence', 'boot_id', 'symbol', 'source',
                   'request_started_ns', 'received_ns', 'classified_ns', 'nonce')
         try:
@@ -247,6 +288,8 @@ class CaptureHandle:
         return self._offer(generation, 'sample', payload)
 
     def _line(self, body):
+        if type(body.get('payload')) is _CapturePayload:
+            body = dict(body, payload=body['payload'].to_dict())
         line, digest = encode_line(body, self._previous)
         if len(line) > self.config.max_record_bytes:
             raise ValueError('encoded line exceeds configured bound')
