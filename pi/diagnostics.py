@@ -1,10 +1,16 @@
 """Synchronous bounded comparison owner. No workers, IO, clocks or user callbacks."""
 from collections import OrderedDict
-from dataclasses import asdict, replace
+from dataclasses import fields, replace
 import threading
 from .diagnostic_models import (DiagnosticConfig,DiagnosticObservation,DiagnosticFinding,
                                 DiagnosticSnapshot,digest,integer)
 from .diagnostic_rules import CATALOG, COUNTERS, FAULT_SOURCE, condition
+
+
+# Finding fields contain only validated immutable scalars and tuples. A direct
+# projection preserves JSON/fingerprint bytes without recursively copying each
+# retained value on every evaluation. No observation or finding is cached here.
+_FINDING_FIELDS = tuple(field.name for field in fields(DiagnosticFinding))
 
 
 class DiagnosticEngine:
@@ -121,6 +127,6 @@ class DiagnosticEngine:
 
     def _snapshot_locked(self):
         findings=tuple(self._findings.values())
-        fingerprint=digest({'config':self.config.to_dict(),'findings':[asdict(value) for value in findings]})
+        fingerprint=digest({'config':self.config.to_dict(),'findings':[{name:getattr(value,name) for name in _FINDING_FIELDS} for value in findings]})
         return DiagnosticSnapshot(findings,**self._counts,retained=len(findings),sources=len(self._sources),
                                   high_water_findings=self._high_water,fingerprint=fingerprint)
