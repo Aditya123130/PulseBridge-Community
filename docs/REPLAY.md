@@ -1,11 +1,11 @@
-# Deterministic decoded replay (development)
+# Deterministic decoded replay
 
 Replay contract version 1 reads complete decoded capture schema 1 files. It does
 not replay UART bytes, drive the Protocol 3 parser, rerun an analysis algorithm,
-or reproduce physical timing. Package version remains unchanged during V8.3
-development. Capture is opt-in; its known local overhead remains about30.8293%
-throughput reduction and49.3303% completion CPU increase. Broader capture
-optimization is deferred to V8.4.
+or reproduce physical timing. This contract is delivered in V8.3; unpublished V8.4
+performance work is tracked in [status](V84_STATUS.md). Historical capture overhead
+figures refer to their original software workloads, not a current device benchmark
+or a universal overhead bound.
 
 ```python
 from pulsebridge import ReplaySession, ReplaySource

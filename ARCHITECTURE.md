@@ -61,7 +61,7 @@ This Community Edition is not the full PulseBridge V8 workstation and does not e
 See `BENCHMARK_METHODOLOGY.md`, `HARDWARE_VALIDATION_CHECKLIST.md`, and `PROTOCOL_SPEC.md` before publishing performance claims.
 
 
-## Community quality candidate
+## Package version and raw recorder
 
 `pi/version.py` is the authoritative software version, separate from wire
 protocol VERSION=3. Packaging reads it directly. `tools/check_versions.py`
@@ -108,4 +108,21 @@ work; zero pending does not imply cleanup completed or that records succeeded.
 Counts can change while writer_alive is true; telemetry is not a new atomic
 terminal record-disposition contract. The benchmark continues to reject any
 trace loss, pending records or error. No fsync or power-loss durability is
-promised. Stronger capture accounting, completion and recovery remain future work.
+promised. This paragraph describes the raw TraceRecorder contract only.
+Decoded CaptureHandle separately provides explicit admission/disposition accounting,
+validated completion and recovery; see [capture](docs/CAPTURE.md).
+
+## SDK and research ownership
+
+`pi/session.py` owns synchronous Client generations and application sample handoff;
+`pi/adapters.py` supplies serial, explicit simulator and trusted custom transports.
+`pi/capture.py` owns an independent decoded capture queue and writer.
+`pi/replay_source.py`, `pi/replay.py` and the fault modules implement validated,
+deterministic logical processing. Diagnostic, comparison and evidence modules
+consume those explicit populations. `pi/studio_broker.py` and `pi/studio_http.py`
+provide the authenticated loopback Studio; the legacy dashboard is a separate,
+unauthenticated service with its existing trust limitations.
+
+The frozen V8.4 snapshot experiment is not promoted into this baseline. Its private
+immutable handoff is described as an experiment in [status](docs/V84_STATUS.md),
+not as a new public model or a zero-copy guarantee.

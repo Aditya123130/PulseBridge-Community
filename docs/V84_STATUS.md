@@ -1,0 +1,56 @@
+# Version-specific qualification status
+
+V8.3.0 Community is the published baseline at commit
+`caabe2dfe6fe3c25a79cbf2826d19b0b5cc07194`, tree
+`7d213d3ed2868ff23552fba64cd93bac9dc7fe0c`.
+V8.4 is **unpublished** performance engineering, not a new runtime API release.
+The development package still identifies itself as 8.3.0; release version curation
+requires a separate approved source change.
+
+## Separate V8.4 source states
+
+| State | Mode-aware tree | Qualification |
+|---|---|---|
+| Qualified pre-snapshot baseline | `c4dea67d5ec3ea2b24f0510170210bd2207bc806` | 884 tests on each Python 3.10–3.14; 4,420 passes |
+| Isolated E1 snapshot experiment | `c4a06f73f8acc2371165ea49eea112e555c52c47` | 909 tests on each Python 3.10–3.14; 4,545 passes |
+
+These are frozen virtual tree identifiers, not newly published commits. Historical
+normalized identifiers `7830527ff7d7df4709a249ff9d5dd9ce9cccaf3e` and
+`b135444c9fdaf9c3bbaaf65931cf2f795086efc6` use the documented older mode convention.
+The inherited executable test mode is preserved; provenance closure does not
+promote the experiment or authorize publication.
+
+Local suites reported zero failures, errors or skips and passed the independent
+98% statement / 95% pure branch gates. E1 also has eleven deterministic differential
+scenarios, eight semantic mutation detections, 21 browser checks and ten installed
+research commands. These are software-only, source-scoped results, not evidence
+of physical performance, full hosted compatibility or universal correctness.
+
+## What remains unresolved
+
+- No suitable controlled native Linux measurement host is established.
+- Capture throughput acceptance and disabled-path non-inferiority are inconclusive.
+- The no-fault 20% proposed screen remains a separate owner decision; the recorded
+  16.03% improvement is not 20% and is not historical framework-overhead recovery.
+- E1 architecture promotion is unauthorized. The proposed 72-trial comparison has
+  not been approved or executed.
+- Changed Python requires fresh hosted ARM64 and applicable Actions/CodeQL evidence.
+  Historical V8.3 qualification cannot be relabeled as changed-source qualification.
+- Physical Raspberry Pi/ESP32 qualification is unavailable. Historical hardware
+  records remain historical; their power/throttling limitations are preserved.
+- Extended endurance, physical benchmarking and power-loss durability are not established.
+
+E1 shares private immutable primitive values between independent application and
+capture owners. Bounded fixture observations show fewer enriched-row copies and
+smaller retained owner graphs, not zero-copy operation, lower total RSS or proven
+throughput improvement. Public Sample validation, strict readers, format bytes,
+independent accounting and the one-record in-flight cancellation contract remain.
+
+The raw TraceRecorder, decoded capture, replay and evidence exporters have different
+completion and durability semantics. Read their individual guides. Custom transport
+cancellation is cooperative; general OOM resilience is not guaranteed. Studio assumes
+trusted local filesystem providers; integrity hashes do not authenticate an author.
+
+V8.4 unconditional acceptance and publication remain **NO-GO**. Writer batching is
+deferred. V8.5 implementation has not started. Documentation synchronization is not
+an acceptance waiver or a release declaration.

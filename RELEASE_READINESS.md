@@ -1,6 +1,10 @@
-# Local Community release readiness
+# Community release readiness
 
-## Decision: ready for human software release-candidate review; no publication approval
+Current version-specific decisions are in [V8.4 status](docs/V84_STATUS.md).
+The following report is preserved as **historical V8.1 local qualification**;
+its test counts, security findings and approval state do not describe V8.4.
+
+## Historical V8.1 decision: ready for human software candidate review
 
 The 8.0.1 corrective scope is included in the 8.1.0 local candidate. These are
 not two independently tagged or published artifacts. The original

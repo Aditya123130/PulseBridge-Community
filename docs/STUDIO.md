@@ -1,10 +1,11 @@
-# PulseBridge Studio — local V8.3 development interface
+# PulseBridge Studio — local research interface
 
 Studio is an opt-in local interface over the existing synchronous SDK. It preserves
 the legacy dashboard and CLI; it adds no runtime dependency, firmware/protocol
 change, external service, trading or automatic remediation.
-The curated local package carries version8.3.0; this is not a
-published V8.3 release or Community LTS qualification.
+The published V8.3 baseline includes this interface. The development package still
+reports 8.3.0; unpublished V8.4 status is separate and is not Community LTS qualification.
+See [version-specific status](V84_STATUS.md).
 
 ## Start and trust boundary
 
@@ -176,11 +177,11 @@ Local regression, real Chromium interactions, negative security tests, semantic
 mutation probes and30minute campaign evidence are reported separately. No physical
 Raspberry Pi/ESP32, integrated hosted, ARM64 or8/24/72hour qualification is inferred.
 Firefox/WebKit are qualified only if actually executed. This is not a full WCAG
-certification. V8.2PR16 remains on HOLD for unverified Dependabot inspection;
-pip-audit/Bandit/CodeQL cannot substitute for that owner inspection.
+certification. Current dependency-alert status requires separate exact-source evidence; local
+pip-audit/Bandit/CodeQL results do not establish inaccessible alert clearance.
 
-Staging, commits, hosted qualification, tags, releases, repository settings and
-V8.4implementation remain outside this campaign's authorization.
+The unpublished V8.4 experiment has separate local correctness evidence; no architecture
+promotion, controlled performance acceptance or publication approval is implied.
 
 ## Phase7 research closure extension
 

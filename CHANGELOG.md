@@ -1,16 +1,25 @@
 # Changelog
 
-## 8.3.0 Community — local release candidate (not published)
+## Unreleased V8.4 — performance engineering
+
+- Preserve Protocol 3, public SDK/CLI contracts, capture format and strict readers.
+- Reduce selected repeated sizing, validation and immutable diagnostic projection work.
+- Keep the snapshot handoff experiment separate; promotion is not authorized.
+- Local software qualification is source-specific. Controlled performance acceptance,
+  fresh hosted qualification and release approval remain unresolved.
+- See [version-specific status](docs/V84_STATUS.md). No V8.4 release is declared.
+
+## 8.3.0 Community — published baseline
 
 - Add immutable observability and bounded structured events.
 - Add decoded capture validation/recovery, logical replay, seeded supported faults and diagnostics.
 - Add population-aware comparison, integrity-verifiable JSON evidence and explicit selected export.
 - Extend the existing CLI and authenticated loopback Studio.
 - Correct cleanup ownership, raw descriptor retirement and source-fixture packaging.
-- Local qualification precedes version curation; current hosted ARM64, target builds and physical hardware remain separate gates.
+- Historical V8.3 hosted ARM64 and target compilation evidence applies to its exact source; changed V8.4 Python requires fresh hosted qualification. Physical hardware remains separately scoped.
 - No physical latency improvement, power-loss durability, LTS or Community 2.0 qualification is claimed.
 
-## 8.2.0 Community — release candidate
+## 8.2.0 Community — published
 
 - Add a synchronous public Python SDK over the existing acquisition engine.
 - Support serial, explicit PTY simulation and trusted custom byte transports.
@@ -26,7 +35,7 @@
 - Correct resource cleanup, simulator contract and snapshot isolation.
 - Label rolling versus full-run statistics; preserve Protocol 3 wire compatibility.
 
-## 8.0.1 Community — corrective changes included in 8.1.0 candidate
+## 8.0.1 Community — corrective changes included in 8.1.0
 
 - Preserve the incomplete original tag and prepare complete source artifacts.
 - Correct software version/banner metadata and historical validation wording.
@@ -36,7 +45,7 @@
 
 - Documentation and source tree are aligned with the focused Community Edition.
 - Added the complete public ESP32 firmware, Linux/Raspberry Pi host code, tests, tools, USB setup guidance, and GitHub Actions verification.
-- Community verification passes on the current `main` branch.
+- Historical Community verification results are retained with their source identities; this note is not a live `main` CI assertion.
 - The archived 2026-11-05 run supports functional physical validation; power-qualified performance and validation of this new candidate remain pending.
 
 ## v8.0.0-community — 2026-11-05
@@ -47,4 +56,4 @@
 - Added public-facing review documentation and release audit.
 - No functional improvements or performance gains were claimed.
 
-> **Release-history note:** the `v8.0.0-community` tag was created before the complete public source tree and subsequent documentation-alignment commits were added to the repository. The tag is intentionally left unchanged to preserve immutable release history. Use the current `main` branch for the complete Community Edition source until a later corrective release is published.
+> **Release-history note:** the `v8.0.0-community` tag was created before the complete public source tree and subsequent documentation-alignment commits were added to the repository. The tag is intentionally left unchanged to preserve immutable release history. Use an explicitly identified published release or reviewed source revision; later releases do not move that historical tag.
