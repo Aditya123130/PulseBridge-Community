@@ -34,9 +34,17 @@ def _string_size(text):
     return size
 
 
+# Fixed ASCII schema keys have a constant encoded size. This finite table is
+# independent of producer data; unknown keys retain the general escaping path.
+_KEY_SIZES = {key: len(key) + 2 for key in (
+    'kind seq logical_ns capture_id session_id generation payload state index '
+    'request_id sequence boot_id symbol movement_micro_pct source source_kind '
+    'latency_ns request_started_ns received_ns classified_ns nonce').split()}
+
+
 def _object_size(values):
     return 2 + max(0, len(values) - 1) + sum(
-        _string_size(key) + 1 + (
+        (_KEY_SIZES.get(key) or _string_size(key)) + 1 + (
             _object_size(value) if type(value) is dict else
             len(str(value)) if type(value) is int else _string_size(value))
         for key, value in values.items())
@@ -63,6 +71,39 @@ def _bounded_payload(payload):
         if type(value) is int and not -(1 << 63) <= value < 1 << 64:
             return False
     return True
+
+
+_SAMPLE_KEYS = frozenset(
+    'index request_id sequence boot_id symbol movement_micro_pct source source_kind '
+    'latency_ns request_started_ns received_ns classified_ns nonce'.split())
+
+
+def _sample_payload_valid(payload):
+    """The exact bounded sample schema, validated once before ownership transfer."""
+    if (type(payload) is not dict or len(payload) != 13 or
+            any(type(key) is not str for key in payload) or payload.keys() != _SAMPLE_KEYS):
+        return False
+    for key in ('boot_id', 'symbol', 'source', 'source_kind'):
+        value = payload[key]
+        if type(value) is not str or len(value) > 4096:
+            return False
+        try:
+            if len(value.encode('utf-8')) > 4096:
+                return False
+        except UnicodeError:
+            return False
+    for key in ('index', 'latency_ns', 'request_started_ns', 'received_ns', 'classified_ns'):
+        value = payload[key]
+        if type(value) is not int or not 0 <= value < 1 << 64:
+            return False
+    for key in ('request_id', 'sequence', 'nonce'):
+        value = payload[key]
+        if type(value) is not int or not 0 <= value < 1 << 32:
+            return False
+    movement = payload['movement_micro_pct']
+    return (type(movement) is int and -(1 << 63) <= movement < 1 << 63 and
+            payload['source_kind'] in ('physical_usb', 'software_fixture', 'custom') and
+            payload['request_started_ns'] <= payload['received_ns'] <= payload['classified_ns'])
 
 
 def _open_output(path):
@@ -151,19 +192,21 @@ class CaptureHandle:
                 self._rejected += 1
                 self._fail_locked('duration_limit')
                 return False
-            if not _bounded_payload(payload):
+            sample = kind == 'sample'
+            if not (_sample_payload_valid(payload) if sample else _bounded_payload(payload)):
                 self._rejected += 1
                 self._fail_locked('invalid_record')
                 return False
             body = dict(kind=kind, seq=self._admitted + 1, logical_ns=logical,
                         capture_id=self.capture_id, session_id=self.session_id,
                         generation=self.generation, payload=payload.copy())
-            try:
-                _payload(body)
-            except CaptureFormatError:
-                self._rejected += 1
-                self._fail_locked('invalid_record')
-                return False
+            if not sample:
+                try:
+                    _payload(body)
+                except CaptureFormatError:
+                    self._rejected += 1
+                    self._fail_locked('invalid_record')
+                    return False
             # Reserve encoded size before ownership transfer. Hash is fixed-size,
             # so the writer can later chain the immutable body without growth.
             size = _record_size(body)
