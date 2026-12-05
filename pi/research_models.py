@@ -63,13 +63,26 @@ def canonical_json(value: Any, *, max_bytes: int=MAX_JSON_BYTES) -> bytes:
         else:
             if type(item) not in (str, int, float, bool, type(None)):
                 raise ResearchError('unsupported_value')
-            if type(item) is str and (len(item) > 65536 or any(0xD800 <= ord(char) <= 0xDFFF for char in item)):
+            if type(item) is str and (len(item) > 65536 or (not item.isascii() and any(0xD800 <= ord(char) <= 0xDFFF for char in item))):
                 raise ResearchError('invalid_text')
             if type(item) is int and abs(item) > MAX_COUNTER:
                 raise ResearchError('integer_limit')
             if type(item) is float and not math.isfinite(item):
                 raise ResearchError('nonfinite_value')
-            remaining -= len(json.dumps(item, ensure_ascii=True, allow_nan=False).encode('ascii'))
+            # Primitive lengths are exact; avoid constructing a JSONEncoder for
+            # every key, counter and flag before serializing the complete value.
+            if type(item) is str:
+                size = len(json.encoder.encode_basestring_ascii(item))
+            elif type(item) is int:
+                size = len(str(item))
+            elif type(item) is bool:
+                size = 4 if item else 5
+            elif item is None:
+                size = 4
+            else:
+                # Preserve the standard JSON float representation, including -0.0.
+                size = len(json.dumps(item, ensure_ascii=True, allow_nan=False))
+            remaining -= size
         if remaining < 0:
             raise ResearchError('encoded_byte_limit')
 

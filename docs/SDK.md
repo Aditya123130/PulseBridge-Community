@@ -216,8 +216,9 @@ unchanged. The following V8.3 modules extend this foundation with decoded captur
 logical replay and research workflows; consult their contracts and exact-source
 local qualification evidence. Publication and external qualification are separate.
 
-## Local V8.3 research candidate
+## Delivered V8.3 research workflows
 
 The additive research candidate is documented in [RESEARCH.md](RESEARCH.md).
 Its comparison, capture inspection/export, evidence verification and unified CLI
-use the existing SDK and preserve Protocol3. It is not a published8.3 release.
+use the existing SDK and preserve Protocol3. These workflows are in the published
+V8.3 baseline; changed V8.4 source requires its own qualification. See [status](V84_STATUS.md).

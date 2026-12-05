@@ -14,6 +14,7 @@ if TYPE_CHECKING:
 from .adapters import Transport, SerialTransport, SimulatorTransport
 from .config import ClientConfig
 from .errors import ConnectionError, InvalidStateError, SampleTimeout, ShutdownError
+from ._sample_snapshot import _SampleSnapshot, _QueuedSample
 from .sdk_models import Sample, DeviceInfo, SessionStatus, Metrics, DiagnosticResult
 from .observability import ObservationStore, QueueObservation, ObservabilitySnapshot, EventSubscription
 
@@ -54,6 +55,13 @@ class SampleBuffer:
             if capture is not None:
                 # Fixed internal bounded admission only: no IO, joins or user callbacks.
                 # Lock order is buffer -> capture; capture never acquires buffer.
+                from .capture import _snapshot_from_row
+                try:
+                    snapshot = _snapshot_from_row(row, source_kind, self._generation)
+                except MemoryError:
+                    snapshot = None
+                if snapshot is not None:
+                    row = snapshot
                 capture._offer_sample(row, source_kind, self._generation)
             self.push(row, source_kind)
 
@@ -79,12 +87,16 @@ class SampleBuffer:
                         self._observations.event("queue_overflow", component="session",
                                                  severity="warning", reason="overflow")
             else:
-                detached = row.copy()
-                detached["_generation"] = self._generation
-                if source_kind is not None:
-                    detached["_source_kind"] = source_kind
-                if self._observations is not None:
-                    detached["_queued_ns"] = time.monotonic_ns()
+                if type(row) is _SampleSnapshot:
+                    detached = _QueuedSample(row, time.monotonic_ns()
+                                             if self._observations is not None else None)
+                else:
+                    detached = row.copy()
+                    detached["_generation"] = self._generation
+                    if source_kind is not None:
+                        detached["_source_kind"] = source_kind
+                    if self._observations is not None:
+                        detached["_queued_ns"] = time.monotonic_ns()
                 self._rows.append(detached)
                 self._high_water = max(self._high_water, len(self._rows))
                 self._condition.notify()

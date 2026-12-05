@@ -71,7 +71,7 @@ def research(out):
                       'origin=pulsebridge.__file__,version=pulsebridge.__version__)))'], out)
     origin = json.loads(origin)
     location = Path(origin['origin']).resolve()
-    if location == ROOT or ROOT in location.parents or origin['version'] != '8.3.0':
+    if location == ROOT or ROOT in location.parents or origin['version'] != '8.4.0.dev1':
         raise ValueError('incorrect installed package origin or version')
     commands = [
         ['--version'],

@@ -19,7 +19,11 @@ def build(root, output):
     root, output = Path(root).resolve(), Path(output).resolve()
     if output == root:
         raise ValueError("Release output must not be the source root")
-    version = re.search(r'__version__ = "([0-9.]+)"', (root / "pi/version.py").read_text()).group(1)
+    match = re.search(r'^__version__ = "([0-9]+(?:\.[0-9]+)*(?:\.dev[0-9]+)?)"$',
+                      (root / "pi/version.py").read_text(), re.MULTILINE)
+    if match is None:
+        raise ValueError("Unsupported software version in pi/version.py")
+    version = match.group(1)
     files = []
     for path in sorted(root.rglob("*")):
         relative = path.relative_to(root)

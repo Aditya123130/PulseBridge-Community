@@ -1,6 +1,8 @@
-# Local decoded-session capture (V8.3 Phase 2 candidate)
+# Decoded-session capture
 
-This unreleased local API preserves Protocol 3 and the existing synchronous SDK.
+This API is present in the published V8.3 baseline and preserves Protocol 3 and the
+existing synchronous SDK. Unpublished V8.4 changes and the separate snapshot
+experiment retain their own qualification gates; see [status](V84_STATUS.md).
 It records decoded samples and a capture-start lifecycle fact. It does not record
 raw transport boundaries, every observation event, or hardware timing. It is not
 a replay engine, remote ingestion service or durable replacement for TraceRecorder.
@@ -153,4 +155,5 @@ support. No remote file serving, archive decompression or record-controlled comm
 exist. Files and row strings may contain research data; choose paths accordingly.
 Concurrent hostile source mutation is not authenticated by a hash chain. Physical
 storage, power-loss, ARM64, extended endurance and hosted qualification require
-their separately documented evidence. This candidate is not yet release-qualified.
+their separately documented evidence. Published V8.3 evidence does not establish
+release qualification for the changed V8.4 source.

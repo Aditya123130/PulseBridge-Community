@@ -222,12 +222,21 @@ class CaptureCatalog:
                 raise
             raise StudioError("capture_unavailable", 503) from None
 
-    def _sweep(self, all_copies):
+    def _sweep(self, *, closing):
         with self._lock:
+            if closing:
+                self._closed = True
+                if self._fd is not None:
+                    self._root_pending = self._fd
+                    self._fd = None
+            # A close claims completed copies at the admission boundary.
+            # Copies still in flight retain ownership even if they finish
+            # before the filesystem cleanup below has completed.
+            inflight_at_close = closing and any(owner.busy for owner in self._owners)
             owners = [
                 owner
                 for owner in self._owners
-                if not owner.busy and (all_copies or owner.failed)
+                if not owner.busy and (closing or owner.failed)
             ]
             for owner in owners:
                 owner.busy = True
@@ -255,22 +264,16 @@ class CaptureCatalog:
                 failed
                 or self._root_pending is not None
                 or self._root_busy
-                or any(
-                    owner.failed or (all_copies and owner.busy)
-                    for owner in self._owners
-                )
+                or inflight_at_close
+                or any(owner.failed for owner in self._owners)
             )
         if incomplete:
             raise StudioError("capture_cleanup_pending", 503)
 
     def sweep(self):
         """Retry failed cleanup; healthy returned copies remain caller-owned."""
-        self._sweep(False)
+        self._sweep(closing=False)
 
     def close(self):
-        with self._lock:
-            self._closed = True
-            if self._fd is not None:
-                self._root_pending = self._fd
-                self._fd = None
-        self._sweep(True)
+        """Stop admission and reclaim copies completed at the close boundary."""
+        self._sweep(closing=True)
