@@ -1,4 +1,5 @@
-include *.md *.cff *.json *.sh requirements.txt LICENSE
+include *.md *.cff *.sh requirements.txt LICENSE
+include AUDIT_RESULTS.json CURATION_MANIFEST.json pyrightconfig.json
 recursive-include firmware *.ino *.h
 recursive-include pi/static *.html *.js *.css
 recursive-include tests *.py *.cpp *.h

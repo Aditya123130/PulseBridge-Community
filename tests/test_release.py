@@ -1,6 +1,10 @@
 """Deterministic source artifact completeness and sensitive-file exclusion."""
 import importlib.util
 from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tarfile
 import tempfile
 import unittest
 import zipfile
@@ -32,6 +36,41 @@ class ReleaseTests(unittest.TestCase):
                 self.assertTrue(any(name.endswith("tests/test_protocol_v3.py") for name in names))
                 self.assertFalse(any("/.git/" in name or "__pycache__" in name for name in names))
             self.assertTrue((out / "a" / "manifest.json").is_file())
+
+    def test_sdist_excludes_generated_root_json(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            workspace = Path(tmp)
+            source = workspace / "source"
+            shutil.copytree(ROOT, source, ignore=shutil.ignore_patterns(
+                ".git", ".coverage*", "coverage.json", "build", "dist",
+                "*.egg-info", "__pycache__", ".ruff_cache", ".hypothesis",
+            ))
+            generated = ("coverage.json", "benchmark-smoke.json")
+            for name in generated:
+                (source / name).write_text('{"generated": true}', encoding="utf-8")
+            dist = workspace / "dist"
+            proc = subprocess.run(
+                [sys.executable, "-m", "build", "--sdist", "--outdir", str(dist)],
+                cwd=source, capture_output=True, text=True, timeout=120,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            with tarfile.open(next(dist.glob("*.tar.gz"))) as archive:
+                members = {
+                    member.name.split("/", 1)[1]: member
+                    for member in archive.getmembers() if member.isfile()
+                }
+                self.assertTrue(set(generated).isdisjoint(members))
+                for name in (
+                    "AUDIT_RESULTS.json", "CURATION_MANIFEST.json", "pyrightconfig.json",
+                    "docs/hardware-validation/2026-11-05/summary.json",
+                    "tests/fixtures/capture-v1-golden.jsonl", "LICENSE",
+                    "firmware/PulseBridgeESP32/PulseBridgeESP32.ino",
+                    "pi/static/app.js",
+                ):
+                    with self.subTest(name=name):
+                        self.assertEqual(archive.extractfile(members[name]).read(),
+                                         (source / name).read_bytes())
+            self.assertTrue(all((source / name).is_file() for name in generated))
 
 
 class DevelopmentVersionTests(unittest.TestCase):
