@@ -67,6 +67,26 @@ class ImmutableSnapshotTests(unittest.TestCase):
             with self.subTest(key=key, value=type(value)):
                 self.assertIsNone(factory(self.row(**{key: value}), 'custom', 1))
 
+    def test_snapshot_validates_immutable_values_directly(self):
+        factory = self.factory()
+        cases = (
+            (self.row(symbol="漢😀"), "custom", True),
+            (self.row(nonce=(1 << 32) - 1), "custom", True),
+            (self.row(nonce=1 << 32), "custom", False),
+            (self.row(source="é" * 2049), "custom", False),
+            (self.row(request_started_ns=(1 << 64) - 1, received_ns=0), "custom", False),
+            (self.row(), "unsupported", False),
+        )
+        for row, source_kind, valid in cases:
+            with self.subTest(source_kind=source_kind, valid=valid):
+                with patch.object(capture, '_sample_payload_valid',
+                                  side_effect=AssertionError('temporary mapping validation')):
+                    snapshot = factory(row, source_kind, 1)
+                self.assertIsNotNone(snapshot)
+                self.assertIs(snapshot.capture_valid, valid)
+                self.assertIs(capture._sample_payload_valid(
+                    capture._CapturePayload(snapshot).to_dict()), valid)
+
     def test_exact_file_bytes_match_original_dictionary_path(self):
         factory = self.factory()
         with tempfile.TemporaryDirectory() as root, patch.object(capture.uuid, 'uuid4', return_value=uuid.UUID(int=2)), patch.object(capture.time, 'monotonic_ns', return_value=1000):

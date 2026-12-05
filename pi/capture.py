@@ -84,8 +84,13 @@ def _sample_payload_valid(payload):
     if (type(payload) is not dict or len(payload) != 13 or
             any(type(key) is not str for key in payload) or payload.keys() != _SAMPLE_KEYS):
         return False
-    for key in ('boot_id', 'symbol', 'source', 'source_kind'):
-        value = payload[key]
+    return _capture_values_valid(tuple(payload[key] for key in _CAPTURE_KEYS))
+
+
+def _capture_values_valid(values):
+    (index, request, sequence, boot_id, symbol, source, started, received,
+     classified, nonce, source_kind, movement, latency) = values
+    for value in (boot_id, symbol, source, source_kind):
         if type(value) is not str or len(value) > 4096:
             return False
         try:
@@ -93,19 +98,15 @@ def _sample_payload_valid(payload):
                 return False
         except UnicodeError:
             return False
-    for key in ('index', 'latency_ns', 'request_started_ns', 'received_ns', 'classified_ns'):
-        value = payload[key]
+    for value in (index, latency, started, received, classified):
         if type(value) is not int or not 0 <= value < 1 << 64:
             return False
-    for key in ('request_id', 'sequence', 'nonce'):
-        value = payload[key]
+    for value in (request, sequence, nonce):
         if type(value) is not int or not 0 <= value < 1 << 32:
             return False
-    movement = payload['movement_micro_pct']
     return (type(movement) is int and -(1 << 63) <= movement < 1 << 63 and
-            payload['source_kind'] in ('physical_usb', 'software_fixture', 'custom') and
-            payload['request_started_ns'] <= payload['received_ns'] <= payload['classified_ns'])
-
+            source_kind in ('physical_usb', 'software_fixture', 'custom') and
+            started <= received <= classified)
 
 def _snapshot_from_row(row, source_kind, generation):
     """Detach exact immutable primitives; unsupported rows retain the mapping path.
@@ -123,14 +124,13 @@ def _snapshot_from_row(row, source_kind, generation):
                     for i in (5, 7)) or type(source_kind) is not str or
                 type(generation) is not int):
             return None
-        payload: dict[str, object] = dict(zip(_CAPTURE_KEYS[:10],
-                           (values[i] for i in (0, 1, 2, 3, 4, 6, 8, 9, 10, 11))))
-        payload.update(source_kind=source_kind,
-                       movement_micro_pct=round(values[5] * 1_000_000),
-                       latency_ns=round(values[7] * 1000))
-        return _SampleSnapshot(values + (source_kind, generation),
-                               tuple(payload[key] for key in _CAPTURE_KEYS),
-                               _sample_payload_valid(payload))
+        (index, request, sequence, boot_id, symbol, movement, source, latency,
+         started, received, classified, nonce) = values
+        capture_values = (index, request, sequence, boot_id, symbol, source,
+                          started, received, classified, nonce, source_kind,
+                          round(movement * 1_000_000), round(latency * 1000))
+        return _SampleSnapshot(values + (source_kind, generation), capture_values,
+                               _capture_values_valid(capture_values))
     except (KeyError, TypeError, ValueError, OverflowError, MemoryError):
         return None
 
