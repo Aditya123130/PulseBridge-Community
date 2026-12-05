@@ -117,6 +117,11 @@ of root close/reuse. Source identity is checked before/after copy; source/target
 descriptors close before successful ownership transfer. Cleanup failures retain
 resources and reject further work when bounds are exhausted. Catalog sweep retries
 failed cleanup without closing a healthy returned snapshot still owned by SDK work.
+Explicit catalog close stops admission and claims completed copies at the same
+lock boundary. A copy already in flight can finish using its duplicated
+directory descriptor. That close reports pending cleanup and leaves the copy
+to its holder. A later explicit close may reclaim completed copies. The broker
+retires its snapshot holders before closing the catalog.
 
 Each replay uses ReplayConfig(max_records10000,pending32records/1MiB) and32MiB
 reader input limit. Campaigns additionally cap source/affected10000, outputs50000,
