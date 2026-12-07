@@ -180,7 +180,7 @@ class CaptureHandle:
         self._pending = self._pending_bytes = 0
         self._high_records = self._high_bytes = 0
         self._closed = self._cancelled = self._terminated = False
-        self._complete = self._synced = False
+        self._finalized_cleanly = self._synced = False
         self._primary = self._shutdown = self._cleanup = None
         self._origin = time.monotonic_ns()
         self._last_logical = 0
@@ -381,20 +381,24 @@ class CaptureHandle:
                     self._cleanup = 'close_failed'
             with self._condition:
                 self._terminated = True
-                self._complete = bool(footer_ok and not self._primary and not self._cleanup and not self._shutdown)
+                self._finalized_cleanly = bool(footer_ok and not self._primary and not self._cleanup)
                 self._condition.notify_all()
 
     def status(self):
         with self._condition:
             alive = self._thread.is_alive()
+            # A finite join can publish a timeout after the writer has
+            # finished cleanup but before its thread exits.
+            complete = (not alive and self._finalized_cleanly and not self._cancelled
+                        and self._shutdown is None)
             state = ('recording' if not self._closed else 'stopping' if alive else
                      'failed' if self._primary or self._cleanup else
-                     'cancelled' if self._cancelled else 'complete' if self._complete else 'incomplete')
+                     'cancelled' if self._cancelled else 'complete' if complete else 'incomplete')
             return CaptureStatus(self.capture_id, self.session_id, self.generation, state,
                                  self._offered, self._admitted, self._rejected, self._written,
                                  self._failed, self._discarded, self._pending, self._pending_bytes,
                                  self._high_records, self._high_bytes, alive,
-                                 bool(self._complete and not alive), self._synced,
+                                 complete, self._synced,
                                  self._primary, self._shutdown, self._cleanup)
 
     def stop(self, *, timeout: float = 5, cancel=False):
