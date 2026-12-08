@@ -1,7 +1,8 @@
-# Phase 1 observability (local development candidate)
+# Immutable observability and structured events
 
-This is implemented Phase 1 software, not a V8.3 release. Capture, replay,
-fault injection, diagnostic rules and new dashboard controls remain planned.
+Observability is delivered in the published V8.3 baseline, alongside decoded capture,
+logical replay, supported faults, diagnostics and the separate Studio interface.
+Unpublished V8.4 qualification is source-specific; see [status](V84_STATUS.md).
 Protocol 3 and existing `Client.metrics()`/`Client.diagnostics()` are unchanged.
 No physical hardware qualification is claimed.
 

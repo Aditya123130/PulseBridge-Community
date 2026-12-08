@@ -31,9 +31,13 @@ def _identity(info):
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
+def _canonical_body(body):
+    return json.dumps(body, sort_keys=True, separators=(',', ':'), ensure_ascii=True,
+                      allow_nan=False).encode('utf-8')
+
+
 def encode_line(body, previous):
-    canonical = json.dumps(body, sort_keys=True, separators=(',', ':'), ensure_ascii=True,
-                           allow_nan=False).encode('utf-8')
+    canonical = _canonical_body(body)
     digest = hashlib.sha256(previous.encode('ascii') + b'\n' + canonical).hexdigest()
     # Sorted envelope keys and a hexadecimal digest have fixed JSON syntax.
     # Reuse the exact canonical bytes already hashed instead of traversing and

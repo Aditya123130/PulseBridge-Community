@@ -237,44 +237,161 @@ class StudioStorageOwnershipTests(unittest.TestCase):
         import threading
 
         entered = threading.Event()
-        release = threading.Event()
+        release_open = threading.Event()
+        copying = threading.Event()
+        release_copy = threading.Event()
         closing = threading.Event()
-        closed = threading.Event()
         original = os.open
+        open_file = Path.open
 
         def opening(*args, **kwargs):
             if kwargs.get("dir_fd") is not None:
                 entered.set()
-                if not release.wait(2):
-                    raise AssertionError("open barrier timeout")
+                if not release_open.wait(5):
+                    raise AssertionError("open gate timed out")
             return original(*args, **kwargs)
+
+        def open_target(path, mode="r", *args, **kwargs):
+            if mode == "xb":
+                copying.set()
+                if not release_copy.wait(5):
+                    raise AssertionError("copy gate timed out")
+            return open_file(path, mode, *args, **kwargs)
 
         def close_catalog():
             closing.set()
-            try:
+            with self.assertRaises(StudioError) as error:
                 self.catalog.close()
-            except StudioError as error:
-                self.assertEqual(error.code, "capture_cleanup_pending")
-            finally:
-                closed.set()
+            self.assertEqual(error.exception.code, "capture_cleanup_pending")
 
         with (
             ThreadPoolExecutor(max_workers=2) as pool,
             patch("pi.studio_storage.os.open", opening),
+            patch.object(Path, "open", open_target),
         ):
-            snapshot = pool.submit(self.catalog.snapshot, self.key)
+            pending = pool.submit(self.catalog.snapshot, self.key)
             try:
-                self.assertTrue(entered.wait(2))
+                self.assertTrue(entered.wait(5))
                 close = pool.submit(close_catalog)
-                self.assertTrue(closing.wait(2))
-                self.assertFalse(closed.wait(0.05))
+                self.assertTrue(closing.wait(5))
+                self.assertFalse(close.done())
+                release_open.set()
+                self.assertTrue(copying.wait(5))
+                close.result(5)
             finally:
-                release.set()
-            item = snapshot.result(2)
-            close.result(2)
+                release_open.set()
+                release_copy.set()
+            item = pending.result(5)
+        self.addCleanup(item.close)
         self.assertEqual(item.path.read_bytes(), b"original")
         item.close()
         self.catalog.close()
+
+    def test_close_after_handoff_reclaims_completed_snapshots(self):
+        items = [self.catalog.snapshot(self.key) for _ in range(4)]
+        self.catalog.close()
+        self.catalog.close()
+        with self.assertRaises(StudioError) as error:
+            self.catalog.snapshot(self.key)
+        self.assertEqual(error.exception.code, "catalog_closed")
+        for item in items:
+            self.assertFalse(item.path.parent.exists())
+            item.close()
+        self.assertEqual(self.catalog.pending_cleanup, 0)
+
+    def test_close_claim_does_not_follow_an_inflight_copy_into_handoff(self):
+        from concurrent.futures import ThreadPoolExecutor
+        import threading
+
+        fd_count = len(os.listdir("/proc/self/fd"))
+        copying = threading.Event()
+        release_copy = threading.Event()
+        close_unlocked = threading.Event()
+        release_close = threading.Event()
+        open_file = Path.open
+        lock = self.catalog._lock
+
+        def open_target(path, mode="r", *args, **kwargs):
+            if mode == "xb":
+                copying.set()
+                if not release_copy.wait(5):
+                    raise AssertionError("copy gate timed out")
+            return open_file(path, mode, *args, **kwargs)
+
+        class AdmissionGate:
+            def __enter__(self):
+                return lock.__enter__()
+
+            def __exit__(self, *args):
+                lock.__exit__(*args)
+                if threading.current_thread().name.startswith("catalog-close"):
+                    if not close_unlocked.is_set():
+                        close_unlocked.set()
+                        if not release_close.wait(5):
+                            raise AssertionError("close gate timed out")
+
+        with (
+            ThreadPoolExecutor(max_workers=1) as copies,
+            ThreadPoolExecutor(max_workers=1, thread_name_prefix="catalog-close") as closes,
+            patch.object(Path, "open", open_target),
+            patch.object(self.catalog, "_lock", AdmissionGate()),
+        ):
+            pending = copies.submit(self.catalog.snapshot, self.key)
+            try:
+                self.assertTrue(copying.wait(5))
+                closing = closes.submit(self.catalog.close)
+                self.assertTrue(close_unlocked.wait(5))
+                release_copy.set()
+                item = pending.result(5)
+                self.addCleanup(item.close)
+            finally:
+                release_copy.set()
+                release_close.set()
+            with self.assertRaises(StudioError) as error:
+                closing.result(5)
+            self.assertEqual(error.exception.code, "capture_cleanup_pending")
+        self.assertEqual(item.path.read_bytes(), b"original")
+        item.close()
+        self.assertFalse(item.path.parent.exists())
+        self.catalog.close()
+        self.assertEqual(self.catalog.pending_cleanup, 0)
+        self.assertEqual(len(os.listdir("/proc/self/fd")), fd_count - 1)
+
+    def test_snapshot_disposal_is_claimed_once_during_catalog_sweep(self):
+        from concurrent.futures import ThreadPoolExecutor
+        import threading
+
+        item = self.catalog.snapshot(self.key)
+        self.addCleanup(item.close)
+        entered = threading.Event()
+        release = threading.Event()
+        cleanup = item._temporary.cleanup
+
+        def dispose():
+            entered.set()
+            if not release.wait(5):
+                raise AssertionError("cleanup gate timed out")
+            cleanup()
+
+        with ThreadPoolExecutor(max_workers=1) as pool, patch.object(
+            item._temporary, "cleanup", side_effect=dispose
+        ) as mocked:
+            closing = pool.submit(item.close)
+            try:
+                self.assertTrue(entered.wait(5))
+                self.catalog.sweep()
+                with self.assertRaises(StudioError) as error:
+                    self.catalog.close()
+                self.assertEqual(error.exception.code, "capture_cleanup_pending")
+                with self.assertRaises(StudioError):
+                    item.close()
+            finally:
+                release.set()
+            closing.result(5)
+            mocked.assert_called_once_with()
+        self.assertFalse(item.path.parent.exists())
+        self.catalog.close()
+        self.assertEqual(self.catalog.pending_cleanup, 0)
 
     def test_target_close_failure_keeps_descriptor_owned_until_sweep(self):
         original = Path.open

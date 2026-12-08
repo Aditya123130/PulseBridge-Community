@@ -1,10 +1,11 @@
-# Controlled decoded fault campaigns (development)
+# Controlled decoded fault campaigns
 
 Fault contract and algorithm version1 are explicitly opt-in local reliability
 experiments on complete, strictly validated decoded capture schema1. They do not
 touch live acquisition, rewrite source integrity metadata, or simulate physical
 USB/UART/electrical failures. Every FaultEvent is derived experimental data.
-Package version remains the existing development baseline.
+This delivered V8.3 contract remains unchanged by the unpublished V8.4 work;
+see [version-specific status](V84_STATUS.md).
 
 ```python
 from pulsebridge import FaultCampaign, FaultSession, ReplaySource
@@ -157,10 +158,11 @@ check equations at coherent status boundaries and independent literal oracles.
 
 ## Qualification boundaries
 
-Physical devices, integrated hosted CI and ARM64 remain unqualified. Imported
+Physical devices remain unqualified. Changed V8.4 source requires fresh integrated
+hosted CI and ARM64 evidence; historical V8.3 results remain historical. Imported
 data is bounded but SHA-256 is not authentication against malicious authorship or
 a privileged filesystem. No remote attack simulation, network disruption or new
-transport is provided. V8.2 PR16 remains on HOLD pending Dependabot inspection.
-Runtime dependency audit does not clear that separate gate. Known capture
-overhead30.8293% throughput/+49.3303% completionCPU remains a development limitation;
-substantial capture optimization stays deferred toV8.4.
+transport is provided. Current dependency-alert clearance needs separate evidence;
+a runtime dependency audit cannot establish inaccessible alert status. Historical
+capture-overhead figures remain specific to their recorded source and workload;
+V8.4 controlled performance acceptance is unresolved.

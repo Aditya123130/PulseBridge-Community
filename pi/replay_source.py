@@ -5,7 +5,7 @@ from pathlib import Path
 import tempfile
 from dataclasses import dataclass
 from typing import cast
-from .capture_format import CaptureReader, _open_input, _identity, encode_line, ZERO_HASH
+from .capture_format import CaptureReader, _open_input, _identity, _canonical_body
 from .capture_models import CaptureCancelledError
 from .replay_models import ReplayConfig, ReplayError, ReplayProvenance
 
@@ -14,7 +14,9 @@ def record_bytes(record):
     body = dict(kind=record.kind, seq=record.seq, logical_ns=record.logical_ns,
                 capture_id=record.capture_id, session_id=record.session_id,
                 generation=record.generation, payload=dict(record.payload))
-    return len(encode_line(body, ZERO_HASH)[0])
+    # Queue accounting needs the exact envelope size, not an unused digest.
+    # The hash and envelope punctuation have fixed ASCII lengths.
+    return len(_canonical_body(body)) + len(b'{"data":,"sha256":""}\n') + 64
 
 
 @dataclass(frozen=True, slots=True)

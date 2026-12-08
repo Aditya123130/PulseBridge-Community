@@ -20,7 +20,7 @@ class DistributionTests(unittest.TestCase):
 
     def test_version_source_and_visible_metadata_agree(self):
         from version import __version__
-        self.assertEqual(__version__, "8.3.0")
+        self.assertEqual(__version__, "8.4.0.dev1")
         for name in ("README.md", "CHANGELOG.md", "CITATION.cff"):
             self.assertIn(__version__, (ROOT / name).read_text())
         self.assertIn("version", (ROOT / "pyproject.toml").read_text())
@@ -36,7 +36,7 @@ class DistributionTests(unittest.TestCase):
         result = subprocess.run([sys.executable, "-m", "pi.cli", "--version"],
                                 cwd=ROOT, capture_output=True, text=True, timeout=5)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("8.3.0", result.stdout)
+        self.assertIn("8.4.0.dev1", result.stdout)
 
     def test_no_git_executable_still_produces_hashed_measurements(self):
         from unittest.mock import patch
