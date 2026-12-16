@@ -401,12 +401,21 @@ class CaptureHandle:
         _timeout(timeout)
         if type(cancel) is not bool:
             raise ValueError('cancel must be boolean')
+        self._request_stop(cancel)
+        return self.wait(timeout=timeout)
+
+    def _request_stop(self, cancel=False):
+        """Close admission without starting a caller deadline."""
         with self._condition:
             if not self._terminated:
                 self._closed = True
                 self._cancelled = self._cancelled or cancel
                 self._condition.notify_all()
-        return self.wait(timeout=timeout)
+
+    def _poll(self, timeout):
+        """Wait without declaring a shutdown failure; for owners that keep waiting."""
+        self._thread.join(timeout)
+        return self.status()
 
     def wait(self, *, timeout=None):
         if timeout is not None:

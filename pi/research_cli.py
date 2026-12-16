@@ -159,6 +159,22 @@ def _publish(args, data, *, sources=(), cancel_event=None):
     return data
 
 
+_CAPTURE_MARGIN_S = 5.0
+_CAPTURE_MAXIMUM_S = 86400.0
+
+
+def _capture_window(seconds):
+    """Return (acquisition seconds, capture duration limit).
+
+    The capture clock starts before the command's own deadline. With equal values
+    the limit always expired first, so a planned end looked like a failure. The
+    limit stays a backstop behind the planned stop. Only requests within the
+    margin of the SDK maximum acquire for slightly less than requested.
+    """
+    window = min(seconds, _CAPTURE_MAXIMUM_S - _CAPTURE_MARGIN_S)
+    return window, window + _CAPTURE_MARGIN_S
+
+
 def _acquire(args, recording, cancelled, *, event_mode=False):
     from . import Client, ClientConfig, CaptureConfig, SampleTimeout, ShutdownError
     overrides = {key: getattr(args, key) for key in
@@ -174,14 +190,16 @@ def _acquire(args, recording, cancelled, *, event_mode=False):
     interrupted = False
     failure = None
     count = 0
+    seconds = args.seconds
     try:
         client.open(timeout=min(args.timeout, 5))
         if event_mode:
             subscription = client.events(capacity=16)
         if recording:
+            seconds, limit = _capture_window(args.seconds)
             handle = client.start_capture(args.output, config=CaptureConfig(max_file_bytes=args.max_bytes,
-                                                                          max_duration_s=args.seconds))
-        deadline = time.monotonic() + args.seconds
+                                                                          max_duration_s=limit))
+        deadline = time.monotonic() + seconds
         while time.monotonic() < deadline and (args.samples is None or count < args.samples):
             if cancelled.is_set():
                 interrupted = True
@@ -218,7 +236,11 @@ def _acquire(args, recording, cancelled, *, event_mode=False):
         if handle is not None:
             while True:
                 try:
-                    status = handle.stop(timeout=.5, cancel=interrupted or failure is not None)
+                    # Polling keeps ownership until the writer ends. SDK stop()
+                    # would record the first elapsed poll as a permanent
+                    # shutdown failure, although this loop never gives up.
+                    handle._request_stop(interrupted or failure is not None)
+                    status = handle._poll(.5)
                     if not status.writer_alive:
                         break
                     print('cleanup_pending: capture writer remains owned', file=sys.stderr)
