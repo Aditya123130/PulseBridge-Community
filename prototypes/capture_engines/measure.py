@@ -5,6 +5,7 @@ client: the real Client and simulator, unpaced, with and without capture.
 offer:  acquisition-thread cost of one record at a fixed pace.
 """
 import argparse
+from functools import partial
 import json
 import os
 from pathlib import Path
@@ -29,10 +30,14 @@ REFERENCE = capture.CaptureHandle
 
 
 def engines():
-    result = {'python': REFERENCE, 'python-optimized': OptimizedCaptureHandle}
+    # /1 wakes the writer for every record, /16 in batches. Compare like with like.
+    result = {'python': REFERENCE}
+    for wake in (1, 16):
+        result[f'python-optimized/{wake}'] = partial(OptimizedCaptureHandle, wake_records=wake)
     for path in filter(None, os.environ.get('PB_ENGINE_LIBS', '').split(':')):
         library = Library(path)
-        result[library.name] = lambda *a, _l=library, **k: NativeCaptureHandle(_l, *a, **k)
+        for wake in (1, 16):
+            result[f'{library.name}/{wake}'] = partial(NativeCaptureHandle, library, wake_records=wake)
     return result
 
 

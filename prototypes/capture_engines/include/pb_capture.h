@@ -48,6 +48,9 @@ typedef struct {
     uint64_t max_duration_ns;
     uint64_t flush_records;
     uint64_t flush_interval_ns;
+    /* 1 wakes the writer for every record. A larger value lets that many queue
+     * first, for at most half a flush interval, so a cancel can discard more. */
+    uint64_t wake_records;
     uint64_t generation;
     const char *capture_id;  /* exactly 36 canonical UUID characters */
     const char *session_id;  /* exactly 36 canonical UUID characters */

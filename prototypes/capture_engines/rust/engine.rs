@@ -56,6 +56,7 @@ pub struct PbConfig {
     max_duration_ns: u64,
     flush_records: u64,
     flush_interval_ns: u64,
+    wake_records: u64,
     generation: u64,
     capture_id: *const c_char,
     session_id: *const c_char,
@@ -122,6 +123,7 @@ struct Config {
     max_duration: Duration,
     flush_records: u64,
     flush_interval: Duration,
+    wake_records: u64,
     generation: u64,
     capture_id: String,
     session_id: String,
@@ -147,6 +149,7 @@ struct State {
     s: PbStatus,
     incoming: Batch,
     last_logical: u64,
+    first_queued: u64,
     reserved: u64,
     waiting: bool,
 }
@@ -301,6 +304,14 @@ impl State {
         self.incoming.clear();
     }
 
+    /// Half-full limits also count, so a small queue cannot fill while waiting.
+    fn batch_ready(&self, config: &Config) -> bool {
+        let queued = self.incoming.sizes.len() as u64;
+        queued >= config.wake_records
+            || queued * 2 >= config.max_pending_records
+            || self.s.pending_bytes * 2 >= config.max_pending_bytes
+    }
+
     fn stopped_early(&self) -> bool {
         self.s.cancelled != 0 || self.s.primary_error != 0
     }
@@ -386,7 +397,10 @@ impl Shared {
         state.s.high_water_records = state.s.high_water_records.max(state.s.pending);
         state.s.high_water_bytes = state.s.high_water_bytes.max(state.s.pending_bytes);
         state.last_logical = logical;
-        if state.waiting {
+        if state.incoming.sizes.len() == 1 {
+            state.first_queued = logical;
+        }
+        if state.waiting && state.batch_ready(config) {
             self.wake.notify_one();
         }
         true
@@ -403,6 +417,7 @@ struct Writer {
     previous: [u8; 64],
     since_flush: u64,
     oldest: Instant,
+    batch_first: Instant,
     os_writes: u64,
     bytes_written: u64,
 }
@@ -475,21 +490,26 @@ impl Writer {
     /// Waits for work. Returns false once admission is closed and nothing is left.
     fn take_batch(&mut self) -> bool {
         let shared = Arc::clone(&self.shared);
-        let limit = shared.origin + shared.config.max_duration;
+        let config = &shared.config;
+        let limit = shared.origin + config.max_duration;
+        let hold = if config.wake_records == 1 { Duration::ZERO } else { config.flush_interval / 2 };
         let mut guard = lock(&shared.state);
         loop {
             let state = &mut *guard;
             if state.stopped_early() {
                 state.discard_incoming();
             }
-            if !state.incoming.sizes.is_empty() {
+            let now = Instant::now();
+            let queued = !state.incoming.sizes.is_empty();
+            let first = shared.origin + Duration::from_nanos(state.first_queued);
+            if queued && (state.s.closed != 0 || state.batch_ready(config) || now >= first + hold) {
+                self.batch_first = first;
                 std::mem::swap(&mut state.incoming, &mut self.batch);
                 return true;
             }
             if state.s.closed != 0 {
                 return false;
             }
-            let now = Instant::now();
             if now >= limit {
                 shared.fail(state, DURATION_LIMIT);
                 continue;
@@ -497,8 +517,14 @@ impl Writer {
             if self.flush_due() {
                 return true;
             }
-            let until =
-                if self.since_flush == 0 { limit } else { limit.min(self.oldest + shared.config.flush_interval) };
+            let mut until = limit;
+            if self.since_flush != 0 {
+                until = until.min(self.oldest + config.flush_interval);
+            }
+            // Below the threshold nobody wakes the writer, so it looks by itself.
+            if config.wake_records != 1 {
+                until = until.min(if queued { first } else { now } + hold);
+            }
             state.waiting = true;
             state.s.writer_waits += 1;
             guard = shared
@@ -537,8 +563,9 @@ impl Writer {
                     }
                     state.s.written += 1;
                 }
+                // Time spent queued counts towards the flush deadline.
                 if self.since_flush == 0 {
-                    self.oldest = Instant::now();
+                    self.oldest = if i == 0 { self.batch_first } else { Instant::now() };
                 }
                 self.since_flush += 1;
                 if self.flush_due() && self.flush().is_err() {
@@ -639,6 +666,7 @@ unsafe fn read_config(c: &PbConfig) -> Option<(Config, Vec<u8>)> {
         && (256..=65536).contains(&c.max_record_bytes)
         && c.max_file_bytes >= CONTROL_RESERVE + c.max_record_bytes
         && c.flush_records != 0
+        && c.wake_records != 0
         && (1..HORIZON).contains(&c.flush_interval_ns)
         && (1..HORIZON).contains(&c.max_duration_ns);
     if !acceptable {
@@ -655,6 +683,7 @@ unsafe fn read_config(c: &PbConfig) -> Option<(Config, Vec<u8>)> {
         max_duration: Duration::from_nanos(c.max_duration_ns),
         flush_records: c.flush_records,
         flush_interval: Duration::from_nanos(c.flush_interval_ns),
+        wake_records: c.wake_records,
         generation: c.generation,
         capture_id: identity(c.capture_id)?,
         session_id: identity(c.session_id)?,
@@ -684,6 +713,7 @@ fn start(config: Config, header: Vec<u8>, fd: c_int) -> io::Result<PbEngine> {
         previous: [b'0'; 64],
         since_flush: 0,
         oldest: origin,
+        batch_first: origin,
         os_writes: 0,
         bytes_written: 0,
     };

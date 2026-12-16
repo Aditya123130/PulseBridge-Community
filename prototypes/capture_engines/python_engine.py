@@ -1,11 +1,11 @@
 """Optimized pure-Python capture candidate.
 
 Same file format, limits and accounting as pi.capture.CaptureHandle. Differences:
-records are encoded once at admission, and the writer drains in batches.
+records are encoded once at admission, and the writer can drain in batches.
 
-Timing difference that needs owner approval before production use: the writer is
-not woken for every record. `written` can lag admission by up to one flush
-interval, and a cancel or failure can discard the records of that interval.
+With wake_records above 1 the writer is not woken for every record. `written` can
+then lag admission by up to one flush interval, and a cancel or failure can
+discard more queued records. That needs owner approval before production use.
 """
 import hashlib
 import json
@@ -17,7 +17,6 @@ from pi.capture import CaptureHandle, _bounded_payload, _snapshot_from_row
 from pi.capture_format import CaptureFormatError, _canonical_body, _payload, make_header
 from pi._sample_snapshot import _SampleSnapshot
 
-WAKE_RECORDS = 16
 _ENVELOPE = len(b'{"data":') + len(b',"sha256":"') + 64 + len(b'"}\n')
 _RESERVE = 32768
 
@@ -30,6 +29,11 @@ def _text(value):
 
 class OptimizedCaptureHandle(CaptureHandle):
     engine_name = 'python-optimized'
+    _first_queued = _batch_first = None
+
+    def __init__(self, path, *, wake_records=1, **options):
+        self.wake_records = wake_records  # Set first: the base class starts the writer.
+        super().__init__(path, **options)
 
     def _offer(self, generation, kind, payload):
         # Only the constructor's lifecycle record uses this general path.
@@ -115,11 +119,17 @@ class OptimizedCaptureHandle(CaptureHandle):
         self._high_bytes = max(self._high_bytes, self._pending_bytes)
         self._last_logical = logical
         self._queue.append((body, size))
-        # Wake early enough that a small queue cannot fill while the writer sleeps.
-        if (len(self._queue) >= min(WAKE_RECORDS, config.flush_records, max(1, config.max_pending_records // 2)) or
-                self._pending_bytes * 2 >= config.max_pending_bytes):
+        if len(self._queue) == 1:
+            self._first_queued = self._origin + logical
+        if self._batch_ready():
             self._condition.notify()
         return True
+
+    def _batch_ready(self):
+        # Half-full limits also count, so a small queue cannot fill while waiting.
+        queued, config = len(self._queue), self.config
+        return (queued >= self.wake_records or queued * 2 >= config.max_pending_records or
+                self._pending_bytes * 2 >= config.max_pending_bytes)
 
     def _write_lines(self, bodies):
         """Write one batch. Returns how many complete lines were accepted."""
@@ -155,39 +165,31 @@ class OptimizedCaptureHandle(CaptureHandle):
     def _take(self, oldest):
         """Return a batch, an empty list when a flush is due, or None at the end."""
         config = self.config
+        interval = int(config.flush_interval_s * 1e9)
+        hold = 0 if self.wake_records == 1 else interval // 2
         with self._condition:
             while True:
                 if self._cancelled or self._primary is not None:
                     self._discard_locked()
                 now = time.monotonic_ns()
                 queued = self._queue
-                threshold = min(WAKE_RECORDS, config.flush_records, max(1, config.max_pending_records // 2))
-                if queued and (self._closed or len(queued) >= threshold or
-                               self._pending_bytes * 2 >= config.max_pending_bytes or
-                               (self._first_queued is not None and
-                                now - self._first_queued >= config.flush_interval_s * 5e8)):
-                    self._first_queued = None
+                if queued and (self._closed or self._batch_ready() or now >= self._first_queued + hold):
                     # Bounded, so cancellation is noticed between small writes.
-                    return [queued.popleft() for _ in range(min(len(queued), WAKE_RECORDS))]
+                    batch = [queued.popleft() for _ in range(min(len(queued), self.wake_records))]
+                    self._batch_first, self._first_queued = self._first_queued, now
+                    return batch
                 if not queued and self._closed:
                     return None
-                remaining = config.max_duration_s - (now - self._origin) / 1e9
-                if remaining <= 0 and not queued:
+                limit = self._origin + int(config.max_duration_s * 1e9)
+                if now >= limit:
                     self._fail_locked('duration_limit')
                     continue
-                if oldest is not None and now - oldest >= config.flush_interval_s * 1e9:
+                if oldest is not None and now - oldest >= interval:
                     return []
-                if queued and self._first_queued is None:
-                    self._first_queued = now
-                # Half the interval for queueing leaves the rest for flushing.
-                wait = min(config.flush_interval_s / 2, max(remaining, .001))
-                if oldest is not None:
-                    wait = min(wait, config.flush_interval_s - (now - oldest) / 1e9)
-                self._waits += 1
-                self._condition.wait(max(wait, 0))
-
-    _first_queued = None
-    _waits = 0
+                until = limit if oldest is None else min(limit, oldest + interval)
+                if hold:  # Below the threshold nobody wakes the writer, so it looks by itself.
+                    until = min(until, (self._first_queued if queued else now) + hold)
+                self._condition.wait(max(until - now, 0) / 1e9)
 
     def _consume(self):
         stage, footer_ok = 'write_failed', False
@@ -209,7 +211,7 @@ class OptimizedCaptureHandle(CaptureHandle):
                     if error is not None:
                         raise error
                     since_flush += len(batch)
-                    oldest = time.monotonic_ns() if oldest is None else oldest
+                    oldest = self._batch_first if oldest is None else oldest
                 if since_flush and (since_flush >= config.flush_records or
                                     time.monotonic_ns() - oldest >= config.flush_interval_s * 1e9):
                     stage = 'flush_failed'

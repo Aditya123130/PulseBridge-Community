@@ -48,7 +48,7 @@ def expected(value, kind):
 
 class EngineContract:
     """Mixed into one TestCase per engine."""
-    descriptor_faults = True
+    wake = {}
 
     def create(self, path, **options):
         raise NotImplementedError
@@ -194,6 +194,19 @@ class EngineContract:
             time.sleep(.005)
         self.assertEqual(self.path.read_bytes().count(b'\n'), 3)
         self.assertEqual(handle.status().state, 'recording')
+
+    def test_flush_deadline_covers_queue_time(self):
+        handle = self.make(flush_interval_s=.2)
+        time.sleep(.3)
+        delays = []
+        for i in range(5):
+            started, before = time.monotonic(), self.path.stat().st_size
+            self.assertTrue(self.offer(handle, row(i)))
+            while self.path.stat().st_size == before and time.monotonic() - started < 5:
+                time.sleep(.002)
+            delays.append(time.monotonic() - started)
+        # Generous to scheduling, yet below the 0.3 s of hold plus a full interval.
+        self.assertLess(sorted(delays)[2], .27)
 
     def test_every_small_queue_limit_makes_progress(self):
         for limit in (1, 2, 3, 4, 8):
@@ -354,9 +367,9 @@ class EngineContract:
 class PythonFaults:
     def create(self, path, *, _fd=None, **options):
         if _fd is None:
-            return self.engine(path, **options)
+            return self.engine(path, **self.wake, **options)
         with patch.object(capture, '_open_output', lambda _: os.fdopen(_fd, 'wb')):
-            return self.engine(path, **options)
+            return self.engine(path, **self.wake, **options)
 
 
 class ExistingPythonTests(PythonFaults, EngineContract, unittest.TestCase):
@@ -375,11 +388,15 @@ class OptimizedPythonTests(PythonFaults, EngineContract, unittest.TestCase):
         self.assertEqual((s.rejected, s.primary_error), (1, 'byte_limit'))
 
 
+class BatchedPythonTests(OptimizedPythonTests):
+    wake = {'wake_records': 16}
+
+
 class NativeContract(EngineContract):
     library = None
 
     def create(self, path, **options):
-        return native_engine.NativeCaptureHandle(self.library, path, **options)
+        return native_engine.NativeCaptureHandle(self.library, path, **self.wake, **options)
 
     def test_start_rejects_bad_descriptor_and_returns_ownership(self):
         read, write = os.pipe()
@@ -408,6 +425,8 @@ class NativeContract(EngineContract):
 for _library in LIBRARIES:
     _name = 'Native_' + _library.name
     globals()[_name] = type(_name, (NativeContract, unittest.TestCase), {'library': _library})
+    globals()[_name + '_batched'] = type(_name + '_batched', (NativeContract, unittest.TestCase),
+                                         {'library': _library, 'wake': {'wake_records': 16}})
 
 
 class SessionTests(unittest.TestCase):

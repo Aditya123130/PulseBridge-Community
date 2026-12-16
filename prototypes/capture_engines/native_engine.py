@@ -27,7 +27,7 @@ _SOURCES = {'physical_usb': 0, 'software_fixture': 1, 'custom': 2}
 class _Config(ctypes.Structure):
     _fields_ = [(name, c_uint64) for name in (
         'max_pending_records', 'max_pending_bytes', 'max_record_bytes', 'max_file_bytes',
-        'max_duration_ns', 'flush_records', 'flush_interval_ns', 'generation')] + [
+        'max_duration_ns', 'flush_records', 'flush_interval_ns', 'wake_records', 'generation')] + [
         ('capture_id', c_char_p), ('session_id', c_char_p), ('header_body', c_char_p),
         ('header_length', c_size_t), ('fd', c_int32), ('fsync', c_uint32)]
 
@@ -76,7 +76,7 @@ class NativeCaptureHandle:
     """One native capture. The engine is freed only with its last reference."""
     _engine = None
 
-    def __init__(self, library, path, *, session_id, generation, config=None, _fd=None):
+    def __init__(self, library, path, *, session_id, generation, config=None, wake_records=1, _fd=None):
         self.config = config if config is not None else CaptureConfig()
         if not isinstance(self.config, CaptureConfig):
             raise TypeError('config must be CaptureConfig')
@@ -100,7 +100,7 @@ class NativeCaptureHandle:
             engine = c_void_p()
             native = _Config(c.max_pending_records, c.max_pending_bytes, c.max_record_bytes, c.max_file_bytes,
                              max(1, int(c.max_duration_s * 1e9)), c.flush_records,
-                             max(1, int(c.flush_interval_s * 1e9)), generation,
+                             max(1, int(c.flush_interval_s * 1e9)), wake_records, generation,
                              self.capture_id.encode('ascii'), session_id.encode('ascii'), header, len(header),
                              fd, c.fsync)
             try:

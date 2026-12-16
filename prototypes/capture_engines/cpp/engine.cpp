@@ -293,8 +293,16 @@ private:
         high_records_ = std::max(high_records_, pending_);
         high_bytes_ = std::max(high_bytes_, pending_bytes_);
         last_logical_ = logical;
-        if (waiting_) wake_.notify_one();
+        if (incoming_.sizes.size() == 1) first_queued_ = logical;
+        if (waiting_ && batch_ready()) wake_.notify_one();
         return true;
+    }
+
+    // Half-full limits also count, so a small queue cannot fill while waiting.
+    [[nodiscard]] bool batch_ready() const noexcept {
+        const std::uint64_t queued = incoming_.sizes.size();
+        return queued >= config_.wake_records || queued * 2 >= config_.max_pending_records ||
+               pending_bytes_ * 2 >= config_.max_pending_bytes;
     }
 
     void offer_started() {
@@ -352,22 +360,28 @@ private:
     // Waits for work. Returns false once admission is closed and nothing is left.
     bool take_batch() {
         const auto limit = origin_ + nanoseconds(config_.max_duration_ns);
+        const auto hold = nanoseconds(config_.wake_records == 1 ? 0 : config_.flush_interval_ns / 2);
         std::unique_lock lock(mutex_);
         for (;;) {
             if (cancelled_ || primary_ != PB_OK) discard_locked(0);
-            if (!incoming_.sizes.empty()) {
+            const auto now = Clock::now();
+            const bool queued = !incoming_.sizes.empty();
+            const auto first = origin_ + nanoseconds(first_queued_);
+            if (queued && (closed_ || batch_ready() || now >= first + hold)) {
+                batch_first_ = first;
                 std::swap(incoming_, outgoing_);
                 return true;
             }
             if (closed_) return false;
-            const auto now = Clock::now();
             if (now >= limit) {
                 fail(PB_DURATION_LIMIT);
                 continue;
             }
             if (flush_due()) return true;
-            const auto until = since_flush_ == 0 ? limit
-                : std::min(limit, oldest_ + nanoseconds(config_.flush_interval_ns));
+            auto until = limit;
+            if (since_flush_ != 0) until = std::min(until, oldest_ + nanoseconds(config_.flush_interval_ns));
+            // Below the threshold nobody wakes the writer, so it looks by itself.
+            if (config_.wake_records != 1) until = std::min(until, (queued ? first : now) + hold);
             waiting_ = true;
             ++waits_;
             wake_.wait_until(lock, until);
@@ -400,7 +414,8 @@ private:
                         return PB_WRITE_FAILED;
                     }
                 }
-                if (since_flush_++ == 0) oldest_ = Clock::now();
+                // Time spent queued counts towards the flush deadline.
+                if (since_flush_++ == 0) oldest_ = i == 0 ? batch_first_ : Clock::now();
                 if (flush_due() && !flush()) {
                     const std::lock_guard lock(mutex_);
                     fail(PB_FLUSH_FAILED);
@@ -492,7 +507,7 @@ private:
     Batch incoming_;
     std::uint64_t offered_ = 0, admitted_ = 0, rejected_ = 0, written_ = 0, failed_ = 0, discarded_ = 0;
     std::uint64_t pending_ = 0, pending_bytes_ = 0, high_records_ = 0, high_bytes_ = 0;
-    std::uint64_t last_logical_ = 0, reserved_ = 0;
+    std::uint64_t last_logical_ = 0, first_queued_ = 0, reserved_ = 0;
     std::uint64_t waits_ = 0, flushes_ = 0, os_writes_ = 0, os_bytes_ = 0, max_flush_delay_ = 0;
     std::uint32_t primary_ = PB_OK, shutdown_ = PB_OK, cleanup_ = PB_OK;
     bool closed_ = false, cancelled_ = false, waiting_ = false, exited_ = false;
@@ -504,7 +519,7 @@ private:
     std::string line_;
     std::array<char, 64> previous_;
     std::uint64_t since_flush_ = 0;
-    Clock::time_point oldest_{};
+    Clock::time_point oldest_{}, batch_first_{};
 
     std::mutex join_mutex_;
     std::thread writer_;
@@ -518,7 +533,7 @@ bool acceptable(const pb_config* c) noexcept {
            c->header_length != 0 && c->header_length < kControlReserve / 2 && c->fd >= 0 && c->generation != 0 &&
            c->max_pending_records != 0 && c->max_pending_bytes != 0 && c->max_record_bytes >= 256 &&
            c->max_record_bytes <= 65536 && c->max_file_bytes >= kControlReserve + c->max_record_bytes &&
-           c->flush_records != 0 && c->flush_interval_ns != 0 && c->flush_interval_ns < horizon &&
+           c->flush_records != 0 && c->wake_records != 0 && c->flush_interval_ns != 0 && c->flush_interval_ns < horizon &&
            c->max_duration_ns != 0 && c->max_duration_ns < horizon;
 }
 
