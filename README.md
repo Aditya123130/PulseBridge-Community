@@ -1,8 +1,10 @@
-# PulseBridge Community 8.3.0 (local release candidate)
+# PulseBridge Community 8.3.0
 
 PulseBridge V8 Community Edition is a focused open-source research toolkit for ESP32-to-Linux USB-serial communication, Protocol 3 framing, CRC-16 validation, deterministic synthetic market-data movement generation, host-side rolling analysis, latency instrumentation, and reproducible protocol testing.
 
 > **Scope:** educational and research software. It is not an exchange-grade HFT system, not a live trading product, and does not claim trading profitability.
+
+**Latest release:** [V8.3.0](https://github.com/Aditya123130/PulseBridge-Community/releases/tag/v8.3.0-community)
 
 ## Why this Community Edition exists
 
@@ -36,15 +38,15 @@ For physical hardware, read `INSTALLATION.md`, `docs/USB_SETUP.md`, `PROTOCOL_SP
 
 The published `v8.0.0-community` tag records the initial public release point, which predates the later upload of the complete Community Edition source tree and documentation-alignment commits. The tag is intentionally preserved rather than moved after publication. For the complete current Community Edition source, use the `main` branch. See `CHANGELOG.md` for details.
 
-## Current candidate validation
+## Validation status
 
-This local 8.3.0 candidate adds observability, bounded decoded capture and recovery,
+Version 8.3.0 adds observability, bounded decoded capture and recovery,
 logical replay, seeded faults, diagnostics, experiment comparison, evidence export
 and a unified CLI with an authenticated local Studio. Protocol 3 remains unchanged.
-The frozen Phase 7 software qualification precedes version curation; the curated
-candidate requires its own exact-source checks. It is not publicly released.
-Hosted ARM64 and target compilation for V8.3 remain unqualified; physical hardware
-and extended endurance qualification are separate and require explicit scope approval.
+The [release notes](https://github.com/Aditya123130/PulseBridge-Community/releases/tag/v8.3.0-community)
+record the exact released source and its software verification. These are software
+tests: hosted ARM64 and target compilation for V8.3 remain unqualified, and V8.3
+physical hardware and extended endurance qualification have not been done.
 
 Run the Community suite rather than quoting historical workstation totals:
 
