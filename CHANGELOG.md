@@ -10,6 +10,7 @@
 
 - Fix `capture record` without `--samples` reporting its planned end as `capture_incomplete`.
 - Fix `capture record` reporting a slow but successful writer finish as a failure.
+- Remove the unused output file when a capture writer thread cannot start, so a retry can succeed.
 - Preserve Protocol 3, public SDK/CLI contracts, capture format and strict readers.
 - Reduce selected repeated sizing, validation and immutable diagnostic projection work.
 - Integrate the snapshot handoff only in the isolated Option C candidate; production promotion is not authorized.

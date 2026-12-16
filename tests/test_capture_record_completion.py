@@ -99,6 +99,14 @@ class CaptureRecordCompletionTests(unittest.TestCase):
             self.assertEqual(handle.stop(timeout=.01).shutdown_error, 'cleanup_timeout')
             self.assertFalse(handle.wait(timeout=5).complete)
 
+    def test_failed_thread_start_leaves_destination_reusable(self):
+        sid = '12345678-1234-5678-1234-567812345678'
+        with patch.object(threading.Thread, 'start', side_effect=RuntimeError('not started')):
+            with self.assertRaises(RuntimeError):
+                CaptureHandle(self.path, session_id=sid, generation=1)
+        self.assertFalse(self.path.exists())
+        self.assertTrue(CaptureHandle(self.path, session_id=sid, generation=1).stop().complete)
+
 
 if __name__ == '__main__':
     unittest.main()

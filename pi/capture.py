@@ -146,6 +146,17 @@ def _open_output(path):
         raise
 
 
+def _remove_unused_output(path, file):
+    """Remove only the exact file this constructor created and never published."""
+    try:
+        created = os.fstat(file.fileno())
+        present = os.lstat(path)
+        if (created.st_dev, created.st_ino) == (present.st_dev, present.st_ino):
+            os.unlink(path)
+    except (OSError, ValueError):
+        pass  # The startup failure stays primary; a leftover file is harmless.
+
+
 def _timeout(value):
     if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
         raise ValueError('timeout must be nonnegative and finite')
@@ -192,6 +203,9 @@ class CaptureHandle:
             self._offer(generation, 'lifecycle', {'state': 'active'})
             self._thread.start()
         except BaseException:
+            # No writer exists, so nothing was written. Leaving the exclusively
+            # created file would make every retry fail with FileExistsError.
+            _remove_unused_output(self.path, self._file)
             self._file.close()
             raise
 
