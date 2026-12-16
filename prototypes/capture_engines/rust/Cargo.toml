@@ -1,0 +1,15 @@
+[package]
+name = "pbcapture_rust"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+path = "engine.rs"
+
+[profile.release]
+opt-level = 2
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
