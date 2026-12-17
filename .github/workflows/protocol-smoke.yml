@@ -104,6 +104,8 @@ jobs:
           ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
           UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
         run: python tools/native_sanitizers.py --out native-results
+      - name: Native capture engine under sanitizers and with planted defects
+        run: python tools/capture_engine_checks.py --out native-results/capture-engine.json
   target-firmware:
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest

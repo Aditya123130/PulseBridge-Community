@@ -1,0 +1,165 @@
+#!/usr/bin/env python3
+"""Sanitizer runs and negative controls for the native capture engine.
+
+Sanitizers run the C++ fault check and the Python engine contract. Each negative
+control plants one defect in a temporary copy and requires a named test to
+notice it, so a passing suite is known to be able to fail.
+"""
+import argparse
+import json
+import os
+from pathlib import Path
+import platform
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+ROOT = Path(__file__).resolve().parents[1]
+ENGINE, ADAPTER, JSON = 'native/capture_engine.cpp', 'pi/_capture_native.py', 'native/json.h'
+NATIVE, PROGRAM = 'NativeEngineTests.', 'NativeFaultTests.test_fault_injection_program'
+
+# name, file, original text, defect, test that must fail
+DEFECTS = (
+    ('interrupted write treated as failure', ENGINE, 'ok = count < 0 && errno == EINTR;', 'ok = false;', PROGRAM),
+    ('short write treated as complete', ENGINE, 'done += static_cast<std::size_t>(count);', 'done = buffer_.size();', PROGRAM),
+    ('system error not kept', ENGINE, 'if (error == 0) error = code;', '(void)code;', PROGRAM),
+    ('failed fsync reported as synced', ENGINE, 'if (!output_.sync()) return PB_SYNC_FAILED;', '(void)output_.sync();', PROGRAM),
+    ('descriptor closed on failed start', ENGINE, '            output_.release();\n', '', PROGRAM),
+    ('engine leaked by destroy', ENGINE, '    delete engine;\n', '', PROGRAM),
+    ('writer receives host signals', ENGINE, '            const WriterSignals blocked;\n', '', PROGRAM),
+    ('writer buffers not reserved', ENGINE, '            line_.reserve(line + kEnvelope);\n', '', PROGRAM),
+    ('cancel checked only per batch', ENGINE, 'if (cancelled_ || primary_ != PB_OK) {', 'if (false) {', PROGRAM),
+    ('offer counter wraps', ENGINE, 'if (offered_ == std::numeric_limits<std::uint64_t>::max()) {', 'if (false) {', PROGRAM),
+    ('allocation failure leaves half a record', ENGINE,
+     '            incoming_.bytes.resize(before);\n            return reject(PB_BYTE_LIMIT);',
+     '            return true;', PROGRAM),
+    ('encoded surrogate accepted', JSON, ' || (point >= 0xd800 && point < 0xe000)', '', PROGRAM),
+    ('queue limit off by one', ENGINE, 'pending_ >= config_.max_pending_records', 'pending_ > config_.max_pending_records',
+     NATIVE + 'test_stalled_writer_hits_queue_limit_without_blocking_acquisition'),
+    ('file limit ignores control records', ENGINE, 'reserved_ + size + kControlReserve >', 'reserved_ + size > 4096 +',
+     NATIVE + 'test_file_budget_is_never_exceeded'),
+    ('hash chain without separator', ENGINE, '        hash.update("\\n", 1);\n', '',
+     NATIVE + 'test_complete_capture_is_canonical_and_verifies'),
+    ('writer not woken', ENGINE, '        if (waiting_) wake_.notify_one();\n', '',
+     NATIVE + 'test_flush_interval_runs_from_the_previous_flush'),
+    ('flush interval runs from the record', ENGINE, 'return last_flush_ + nanoseconds', 'return oldest_ + nanoseconds',
+     NATIVE + 'test_flush_interval_runs_from_the_previous_flush'),
+    ('stale generation admitted', ENGINE, 'generation != config_.generation || closed_', 'generation == 0 || closed_',
+     NATIVE + 'test_direct_stale_generation_is_refused'),
+    ('late cancel rewrites a finished result', ENGINE, '        if (exited_) return;\n', '',
+     NATIVE + 'test_exact_lifecycle_boundaries'),
+    ('cancelled capture called complete', ENGINE, 'primary_ == PB_OK && !cancelled_ && rejected_ == 0 && discarded_ == 0',
+     'primary_ == PB_OK && rejected_ == 0', NATIVE + 'test_cancel_accounts_for_every_record'),
+    ('join timeout not recorded', ENGINE, 'if (record && shutdown_ == PB_OK)', 'if (record && shutdown_ != PB_OK)',
+     NATIVE + 'test_broken_pipe_and_slow_reader'),
+    ('interrupted start closes the engine descriptor', ADAPTER, 'if self._engine.value is None:', 'if True:',
+     NATIVE + 'test_interrupt_after_native_start_stops_the_engine'),
+    ('dropped handle never released', ADAPTER, '    def __del__(self):', '    def unused(self):',
+     NATIVE + 'test_dropped_handle_finishes_and_releases_everything'),
+    ('truncated library is mapped', ADAPTER, 'if not _whole(Path(path)):', 'if False:',
+     'SelectionTests.test_every_unusable_library_falls_back_with_its_reason'),
+    ('struct sizes not compared', ADAPTER, '(*sizes) != 1', '(*sizes) == 2',
+     'SelectionTests.test_incompatible_libraries_are_refused'),
+    ('native failure hidden by fallback', 'pi/capture_selection.py', "        if engine == 'native':", '        if False:',
+     'SelectionTests.test_every_unusable_library_falls_back_with_its_reason'),
+)
+
+
+def tests(root, names, env=None, timeout=900):
+    command = [sys.executable, '-B', '-m', 'unittest', *('tests.test_capture_engines.' + name for name in names)]
+    return subprocess.run(command, cwd=root, env={**os.environ, **(env or {})}, capture_output=True, text=True,
+                          timeout=timeout)
+
+
+def defects(results):
+    def copy(tmp):
+        for name in ('pi', 'native', 'tests'):
+            shutil.copytree(ROOT / name, tmp / name, ignore=shutil.ignore_patterns('__pycache__', '*.so'))
+    with tempfile.TemporaryDirectory() as tmp:
+        copy(Path(tmp))
+        clean = tests(tmp, sorted({defect[4] for defect in DEFECTS}))
+    results['unchanged_source_passes'] = clean.returncode == 0
+    if clean.returncode:
+        print(clean.stderr)
+    results['defects'] = []
+    for name, file, original, defect, test in DEFECTS:
+        with tempfile.TemporaryDirectory() as tmp:
+            copy(Path(tmp))
+            path = Path(tmp, file)
+            text = path.read_text()
+            if text.count(original) != 1:
+                raise SystemExit(f'The text for "{name}" no longer occurs exactly once')
+            path.write_text(text.replace(original, defect))
+            result = tests(tmp, [test])
+        # A build error would prove nothing about the test.
+        detected = result.returncode != 0 and 'CalledProcessError' not in result.stderr
+        evidence = [line for word in ('check failed', 'Error: ', 'Fatal Python error')
+                    for line in result.stderr.splitlines() if word in line]
+        results['defects'].append(dict(defect=name, test=test, detected=detected, exit=result.returncode,
+                                       evidence=evidence[:1]))
+        print('detected' if detected else 'MISSED', '-', name, evidence[:1], flush=True)
+    return results['unchanged_source_passes'] and all(item['detected'] for item in results['defects'])
+
+
+def sanitizers(results):
+    sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
+    import capture_native_fixture as fixture
+    good, results['sanitizers'] = True, []
+    controls = {'address,undefined': ('    delete engine;\n', '    delete engine;\n    if (engine->complete_) return 1;\n'),
+                'thread': ('    void status(pb_status& out) noexcept {\n        const std::lock_guard lock(mutex_);\n',
+                           '    void status(pb_status& out) noexcept {\n')}
+    for sanitize, runtime, marker in (('address,undefined', 'libasan.so', 'heap-use-after-free'),
+                                      ('thread', 'libtsan.so', 'data race')):
+        env = dict(ASAN_OPTIONS='detect_leaks=1:halt_on_error=1', TSAN_OPTIONS='halt_on_error=1',
+                   UBSAN_OPTIONS='halt_on_error=1:print_stacktrace=1')
+        with tempfile.TemporaryDirectory() as name:
+            tmp = Path(name)
+            program = fixture.run_check(fixture.build_check(tmp / 'check', sanitize=sanitize), tmp / 'files',
+                                        {**os.environ, **env})
+            library = fixture.builder().build(tmp, sanitize=sanitize)
+            preload = subprocess.run(['g++', f'-print-file-name={runtime}'], capture_output=True, text=True,
+                                     check=True).stdout.strip()
+            # CPython itself keeps allocations until exit, so leaks are checked by the program above.
+            contract = tests(ROOT, ['NativeEngineTests'], {
+                **env, 'ASAN_OPTIONS': 'detect_leaks=0:halt_on_error=1', 'LD_PRELOAD': preload,
+                'PULSEBRIDGE_TEST_CAPTURE_LIBRARY': str(library)})
+            shutil.copytree(ROOT / 'native', tmp / 'native')
+            source = tmp / ENGINE
+            text = source.read_text()
+            assert text.count(controls[sanitize][0]) == 1
+            source.write_text(text.replace(*controls[sanitize]))
+            control = fixture.run_check(
+                fixture.build_check(tmp / 'control', sanitize=sanitize, source=tmp / 'native'), tmp / 'control-files',
+                {**os.environ, **env})
+        item = dict(sanitizer=sanitize, program_passes=program.returncode == 0, contract_passes=contract.returncode == 0,
+                    contract_summary=contract.stderr.strip().splitlines()[-3:], planted_defect=marker,
+                    planted_defect_reported=control.returncode != 0 and marker in control.stderr)
+        for result in (program, contract):
+            if result.returncode:
+                print(result.stdout[-2000:], result.stderr[-6000:])
+        results['sanitizers'].append(item)
+        print(json.dumps(item), flush=True)
+        good = good and item['program_passes'] and item['contract_passes'] and item['planted_defect_reported']
+    return good
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--out', type=Path, required=True)
+    parser.add_argument('--only', choices=('sanitizers', 'defects'))
+    args = parser.parse_args()
+    started = time.monotonic()
+    results = dict(python=platform.python_version(), platform=platform.platform(),
+                   compiler=subprocess.run(['g++', '--version'], capture_output=True, text=True,
+                                           check=True).stdout.splitlines()[0])
+    passed = [run(results) for run in (sanitizers, defects) if args.only in (None, run.__name__)]
+    results.update(passed=all(passed), seconds=round(time.monotonic() - started))
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    args.out.write_text(json.dumps(results, indent=2) + '\n')
+    raise SystemExit(not all(passed))
+
+
+if __name__ == '__main__':
+    main()

@@ -1,0 +1,213 @@
+#!/usr/bin/env python3
+"""Paired capture benchmark of the integrated engines through the public Client.
+
+Results describe one host and the simulator, not a device. Every run is a fresh
+process. A round runs each arm once in random order, and the arm "none-again"
+repeats the run without capture: its "loss" is the noise of the host itself.
+
+    run      one JSON line per run, appended to --out
+    report   distributions, paired differences and confidence intervals
+"""
+import argparse
+import json
+import os
+from pathlib import Path
+import platform
+import random
+import resource
+import statistics
+import subprocess
+import sys
+import tempfile
+import time
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+ARMS = ('none', 'none-again', 'python', 'native')
+LIMITS = (15, 10, 5)
+PERCENTILES = (50, 95, 99, 99.9)
+
+
+def percentile(values, p):
+    values = sorted(values)
+    return values[min(len(values) - 1, int(len(values) * p / 100))]
+
+
+def memory():
+    fields = dict(line.split(':', 1) for line in Path('/proc/self/status').read_text().splitlines())
+    return int(fields['VmRSS'].split()[0]), int(fields['VmHWM'].split()[0])
+
+
+def native(handle):
+    return handle.native_counters() if handle is not None and handle.engine == 'native' else {}
+
+
+def client_run(engine, samples):
+    """Unpaced acquisition: cost per sample between two observed sample indexes."""
+    from pi import CaptureReader, Client, ClientConfig
+    with tempfile.TemporaryDirectory() as directory:
+        client = Client(ClientConfig(backend='simulator', profile='fast', rate=0, warmup_rate=0, boot_wait=0))
+        try:
+            client.open()
+            path = Path(directory) / 'capture'
+            handle = client.start_capture(path, engine=engine) if engine else None
+            for _ in range(300):
+                client.read_sample(5)
+            before, first = native(handle), client.read_sample(5).index
+            usage, cpu, start = resource.getrusage(resource.RUSAGE_SELF), time.process_time(), time.perf_counter()
+            last = first
+            while last < first + samples:
+                last = client.read_sample(5).index
+            wall, cpu = time.perf_counter() - start, time.process_time() - cpu
+            after, count = resource.getrusage(resource.RUSAGE_SELF), last - first
+            rss, _ = memory()
+            result = dict(us=wall * 1e6 / count, cpu_us=cpu * 1e6 / count, rss_kib=rss,
+                          switches=(after.ru_nvcsw - usage.ru_nvcsw) / count,
+                          preempted=(after.ru_nivcsw - usage.ru_nivcsw) / count)
+            if handle:
+                counters = native(handle)
+                begin = time.perf_counter()
+                status = handle.stop(timeout=10)
+                result['stop_ms'] = (time.perf_counter() - begin) * 1e3
+                if not status.complete or CaptureReader(path).verify().records != status.written:
+                    raise RuntimeError(f'incomplete capture: {status}')
+                result.update(high_water=status.high_water_records, offered=status.offered, written=status.written,
+                              lost=status.rejected + status.failed + status.discarded)
+                if counters:
+                    result.update(wakes_per_record=(counters['writer_waits'] - before['writer_waits']) / count,
+                                  flushes=counters['flushes'],
+                                  max_flush_delay_ms=counters['max_flush_delay_ns'] / 1e6)
+            result['peak_kib'] = memory()[1]
+            return result
+        finally:
+            client.close()
+
+
+def offer_run(engine, samples):
+    """Time the acquisition thread spends per record at a steady 1,000 records a second."""
+    from pi.capture import _snapshot_from_row
+    from pi.capture_selection import open_capture
+    row = dict(index=0, request_id=1, sequence=1, boot_id='0123456789abcdef', symbol='IDLE', movement_pct=1.25,
+               source='calibrated', latency_us=123.456, request_started_ns=10, received_ns=20, classified_ns=30, nonce=7)
+    snapshot = _snapshot_from_row(row, 'software_fixture', 1)
+    with tempfile.TemporaryDirectory() as directory:
+        handle = open_capture(Path(directory) / 'c', session_id='12345678-1234-5678-1234-567812345678', generation=1,
+                              engine=engine)
+        costs, late, cpu, due = [], 0, time.process_time(), time.perf_counter_ns()
+        for _ in range(samples):
+            due += 1_000_000
+            time.sleep(max(0, due - time.perf_counter_ns()) / 1e9)
+            start = time.perf_counter_ns()
+            if not handle._offer_sample(snapshot, 'software_fixture', 1):
+                raise RuntimeError(handle.status())
+            end = time.perf_counter_ns()
+            costs.append((end - start) / 1000)
+            late += end > due + 1_000_000
+        cpu, counters, begin = time.process_time() - cpu, native(handle), time.perf_counter()
+        status = handle.stop(timeout=10)
+        result = {f'offer_p{p}_us': percentile(costs, p) for p in PERCENTILES}
+        result.update(offer_max_us=max(costs), cpu_us=cpu * 1e6 / samples, late=late,
+                      stop_ms=(time.perf_counter() - begin) * 1e3, high_water=status.high_water_records,
+                      lost=status.rejected + status.failed + status.discarded)
+        if counters:
+            result.update(wakes_per_record=counters['writer_waits'] / samples, flushes=counters['flushes'],
+                          max_flush_delay_ms=counters['max_flush_delay_ns'] / 1e6)
+        if not status.complete:
+            raise RuntimeError(status)
+        return result
+
+
+def run(args):
+    random.seed(args.seed)
+    arms = ARMS if args.mode == 'client' else ('python', 'native')
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    with args.out.open('a') as out:
+        print(json.dumps(dict(mode=args.mode, seed=args.seed, samples=args.samples, python=platform.python_version(),
+                              platform=platform.platform(), cpus=os.cpu_count(), load=os.getloadavg(),
+                              started=time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()))), file=out, flush=True)
+        for number in range(args.rounds):
+            for position, arm in enumerate(random.sample(arms, len(arms))):
+                load = os.getloadavg()[0]
+                child = subprocess.run([sys.executable, '-B', __file__, 'one', '--mode', args.mode, '--arm', arm,
+                                        '--samples', str(args.samples)], capture_output=True, text=True, timeout=300)
+                if child.returncode:
+                    raise SystemExit(child.stderr)
+                print(json.dumps(dict(round=number, position=position, arm=arm, load=load,
+                                      **json.loads(child.stdout))), file=out, flush=True)
+
+
+def interval(values, statistic=statistics.median):
+    """Percentile bootstrap over rounds, the independent unit."""
+    rng = random.Random(0)
+    draws = sorted(statistic(rng.choices(values, k=len(values))) for _ in range(4000))
+    return [round(draws[100], 2), round(draws[3899], 2)]
+
+
+def report(args):
+    sessions, rounds = [], {}
+    for path in args.files:
+        for line in path.read_text().splitlines():
+            item = json.loads(line)
+            if 'arm' in item:
+                rounds.setdefault((len(sessions), item['round']), {})[item['arm']] = item
+            else:
+                sessions.append(item)
+    rounds = [item for item in rounds.values() if len(item) == (4 if 'none' in item else 2)]
+    out = dict(sessions=sessions, rounds=len(rounds), arms={})
+    for arm in rounds[0]:
+        rows = [item[arm] for item in rounds]
+        out['arms'][arm] = {key: dict(p5=round(percentile(values, 5), 3), median=round(statistics.median(values), 3),
+                                      p95=round(percentile(values, 95), 3), max=round(max(values), 3))
+                            for key in rows[0] if key not in ('arm', 'round', 'position', 'load')
+                            for values in [[row[key] for row in rows]]}
+    if 'none' in rounds[0]:
+        out['throughput_loss_pct'] = {}
+        for arm in ('none-again', 'native', 'python'):
+            # The acceptance definition is unchanged: loss against the paired "none" run.
+            loss = [100 * (1 - item['none']['us'] / item[arm]['us']) for item in rounds]
+            out['throughput_loss_pct'][arm] = dict(
+                median=round(statistics.median(loss), 2), median_ci95=interval(loss),
+                mean=round(statistics.mean(loss), 2), stdev=round(statistics.stdev(loss), 2),
+                min=round(min(loss), 2), p90=round(percentile(loss, 90), 2), max=round(max(loss), 2),
+                rounds_over={str(limit): sum(value > limit for value in loss) for limit in LIMITS},
+                rounds=[round(value, 2) for value in loss])
+            if arm != 'none-again':
+                # CPU time excludes most waiting, so it shows the engine's own cost.
+                extra = [100 * (item[arm]['cpu_us'] / item['none']['cpu_us'] - 1) for item in rounds]
+                out['throughput_loss_pct'][arm].update(extra_cpu_pct=round(statistics.median(extra), 2),
+                                                       extra_cpu_ci95=interval(extra))
+        # Averaging both no-capture runs halves the baseline's share of the noise; secondary only.
+        out['loss_against_mean_baseline_pct'] = {}
+        for arm in ('native', 'python'):
+            loss = [100 * (1 - (item['none']['us'] + item['none-again']['us']) / 2 / item[arm]['us'])
+                    for item in rounds]
+            out['loss_against_mean_baseline_pct'][arm] = dict(
+                median=round(statistics.median(loss), 2), median_ci95=interval(loss),
+                stdev=round(statistics.stdev(loss), 2), rounds_over_15=sum(value > 15 for value in loss))
+    print(json.dumps(out, indent=1))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = parser.add_subparsers(dest='command', required=True)
+    for name in ('run', 'one'):
+        command = commands.add_parser(name)
+        command.add_argument('--mode', choices=('client', 'offer'), default='client')
+        command.add_argument('--samples', type=int, default=3000)
+        if name == 'run':
+            command.add_argument('--rounds', type=int, default=24)
+            command.add_argument('--seed', type=int, default=1)
+            command.add_argument('--out', type=Path, required=True)
+        else:
+            command.add_argument('--arm', choices=ARMS, required=True)
+    commands.add_parser('report').add_argument('files', type=Path, nargs='+')
+    args = parser.parse_args()
+    if args.command == 'one':
+        engine = None if args.arm.startswith('none') else args.arm
+        print(json.dumps((client_run if args.mode == 'client' else offer_run)(engine, args.samples)))
+    else:
+        (run if args.command == 'run' else report)(args)
+
+
+if __name__ == '__main__':
+    main()
