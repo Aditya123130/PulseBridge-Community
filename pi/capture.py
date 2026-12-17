@@ -135,12 +135,17 @@ def _snapshot_from_row(row, source_kind, generation):
         return None
 
 
+# Python 3.14 raised its default to 128 KiB, which would change when data reaches the
+# file and which step reports an error. The native engine uses the same size.
+_BUFFER_BYTES = 8192
+
+
 def _open_output(path):
     """Explicit trusted-local path; never overwrite or follow a final symlink."""
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0)
     fd = os.open(path, flags, 0o600)
     try:
-        return os.fdopen(fd, 'wb')
+        return os.fdopen(fd, 'wb', _BUFFER_BYTES)
     except BaseException:
         os.close(fd)
         raise

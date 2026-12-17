@@ -14,6 +14,8 @@
   Provisional: see [status](docs/V84_STATUS.md).
 - Fix `capture record` without `--samples` reporting its planned end as `capture_incomplete`.
 - Fix `capture record` reporting a slow but successful writer finish as a failure.
+- Keep the capture file buffer at 8 KiB on Python 3.14, whose larger default delayed
+  writes and changed which step reported an error.
 - Remove the unused output file when a capture writer thread cannot start, so a retry can succeed.
 - Preserve Protocol 3, public SDK/CLI contracts, capture format and strict readers.
 - Reduce selected repeated sizing, validation and immutable diagnostic projection work.

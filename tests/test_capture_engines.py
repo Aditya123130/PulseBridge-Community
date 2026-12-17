@@ -299,6 +299,18 @@ class EngineContract:
         self.assertEqual(threads(), before)
         self.assertEqual(len(os.listdir('/proc/self/fd')), files)
 
+    def test_unflushed_data_reaches_the_file_in_8_kib_steps(self):
+        handle = self.make(flush_records=1000, flush_interval_s=60)
+        for i in range(100):
+            self.offer(handle, row(i))
+        deadline = time.monotonic() + 10
+        while handle.status().written < 100 and time.monotonic() < deadline:
+            time.sleep(.001)
+        visible = self.path.stat().st_size
+        handle.stop(timeout=10)
+        self.assertGreater(visible, 0)
+        self.assertLess(self.path.stat().st_size - visible, 2 * 8192)
+
     # --- real operating-system faults ---
 
     def test_full_device(self):
@@ -459,7 +471,7 @@ class PythonEngineTests(EngineContract, unittest.TestCase):
     def create(self, path, *, _fd=None, **options):
         if _fd is None:
             return CaptureHandle(path, **options)
-        with patch.object(capture, '_open_output', lambda _: os.fdopen(_fd, 'wb')):
+        with patch.object(capture, '_open_output', lambda _: os.fdopen(_fd, 'wb', capture._BUFFER_BYTES)):
             return CaptureHandle(path, **options)
 
 
