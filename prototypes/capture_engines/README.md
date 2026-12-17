@@ -8,7 +8,7 @@ production capture is still `pi/capture.py`.
 | Existing Python | `pi/capture.py` | Reference behavior |
 | Optimized Python | `python_engine.py` | Tested |
 | C++20 | `cpp/` | Tested |
-| Rust | `rust/` | **Never compiled or run**: no Rust toolchain was available |
+| Rust | `rust/` | Tested with Rust 1.100.1; no thread-sanitizer run, which needs a nightly toolchain |
 
 Both native engines implement `include/pb_capture.h` and are loaded by `native_engine.py` through `ctypes`. They use
 only their standard library and Linux system calls.
@@ -27,7 +27,7 @@ g++ -std=c++20 -O2 -fPIC -pthread -Wall -Wextra -Wpedantic -Wconversion -Werror 
 PB_ENGINE_LIBS=/tmp/pb-engines/libpbcapture_cpp.so python -B prototypes/capture_engines/tests/test_engines.py
 ```
 
-Rust, once a toolchain is available (1.81 or later, so a panic cannot unwind into C):
+Rust 1.81 or later, so a panic cannot unwind into C:
 
 ```sh
 cargo build --release --manifest-path prototypes/capture_engines/rust/Cargo.toml --target-dir /tmp/pb-engines/rust
@@ -46,6 +46,6 @@ production use needs the owner's approval. Compare engines only at the same sett
 
 - Linux only.
 - An engine must not be used after `fork`; its writer thread exists only in the parent.
-- An unfinished native capture at interpreter exit is cut off without a footer. The existing engine's writer thread
-  has its own exit behavior, and the two have not been compared.
+- No engine writes a footer if the interpreter exits during a capture, so the file is visibly incomplete. How many
+  records survive differs: after a burst of 400 records, the Python engines usually left none and the native ones all.
 - Ctrl-C during a native wait is noticed within about 0.1 seconds.

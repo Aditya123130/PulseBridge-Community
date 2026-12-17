@@ -77,6 +77,8 @@ def client_mode(args):
         random.shuffle(order)
         for name in order:
             runs[name].append(client_run(table.get(name), args.samples))
+            # Keep each result, so an interrupted run is not lost.
+            print(json.dumps({name: runs[name][-1]}), file=sys.stderr, flush=True)
     base = [r['us'] for r in runs['none']]
     out = {}
     for name, rows in runs.items():
