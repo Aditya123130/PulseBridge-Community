@@ -105,10 +105,51 @@ supported Python versions on its platform, but needs a C library at least as new
 the build machine's, so build on the oldest system you intend to support. See
 [status](V84_STATUS.md) for the platforms actually tested.
 
+`CXX` selects another compiler, which must target 64-bit Linux. With a cross-compiler
+that can target an older C library, such as [Zig](https://ziglang.org), one machine can
+build for others. Name the platform yourself, because the build cannot see it:
+
+```sh
+PULSEBRIDGE_BUILD_NATIVE=1 CXX="zig c++ -Wno-unused-command-line-argument -target aarch64-linux-gnu.2.28" \
+  python -m pip wheel . --no-deps -w dist -C--build-option=--plat-name=manylinux_2_28_aarch64
+```
+
+A library for the wrong machine is refused as `load_failed`.
+
 The C interface in `native/pb_capture.h` is versioned and private to this package.
 The version and structure sizes are checked before use, and a mismatch counts as
 `incompatible`. Do not call it directly. A capture does not survive `fork`: the
 child must not use an inherited handle of either engine.
+
+### Threads and states
+
+Two threads touch a native capture. The acquisition thread admits records; one writer
+thread, owned by the engine, hashes and writes them. Any thread may ask for status,
+stop or cancel. Locks are always taken in this order:
+
+1. the session's sample buffer, which also attaches the capture;
+2. the handle's lock, which guards the one argument structure reused by every offer;
+3. the engine's lock.
+
+The writer takes only the third, never calls Python and never waits for the GIL, so a
+thread holding the GIL can safely wait for the engine's lock. The writer holds that
+lock only to take a batch and to count a record, never while hashing or writing.
+
+| From | To | When |
+|---|---|---|
+| `recording` | `stopping` | stop or cancel was asked for, or a limit or error ended admission |
+| `recording`, `stopping` | `complete` | everything admitted is written, flushed and closed, with no error |
+| `recording`, `stopping` | `cancelled` | a cancel came before the writer finished; queued records are discarded |
+| `recording`, `stopping` | `failed` | the first error is kept; later ones never replace it |
+| `stopping` | `incomplete` | a stop ran out of time and the writer finished later without another error |
+
+The last four are final. A stop that times out leaves `stopping`, and the writer keeps
+the file. A sample belongs to the capture if its offer takes the engine's lock after
+the capture was attached and before a stop does. An engine is freed only after its
+writer ended and no handle refers to it. Nothing restarts a capture; a new one needs a
+new file.
+
+See [qualification](CAPTURE_QUALIFICATION.md) for the tests and how to repeat them.
 
 ## Resource limits
 

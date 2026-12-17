@@ -12,6 +12,9 @@
   with `engine="auto" | "python" | "native"`, `capture_engines()`, `capture record --engine`
   and `capture engines`. The Python engine remains the reference and the fallback.
   Provisional: see [status](docs/V84_STATUS.md).
+- Build the native engine with Clang-based toolchains, including for ARM64 and for older
+  C libraries. ARM64 is tested only under emulation.
+- Reduce the Python work for each captured sample.
 - Fix `capture record` without `--samples` reporting its planned end as `capture_incomplete`.
 - Fix `capture record` reporting a slow but successful writer finish as a failure.
 - Keep the capture file buffer at 8 KiB on Python 3.14, whose larger default delayed
