@@ -1,0 +1,518 @@
+// Fault injection and concurrency checks for the native capture engine.
+//
+// Allocation is replaced through operator new; write, fsync, close and
+// pthread_create through the linker's --wrap option. The engine itself has no
+// test hooks. The engine source is included so one rare counter can be preset.
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cerrno>
+#include <charconv>
+#include <chrono>
+#include <condition_variable>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <iostream>
+#include <iterator>
+#include <limits>
+#include <memory>
+#include <mutex>
+#include <new>
+#include <string>
+#include <string_view>
+#include <system_error>
+#include <thread>
+#include <utility>
+#include <vector>
+
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wsubobject-linkage"  // From including a .cpp file.
+#define private public
+#include "capture_engine.cpp"
+#undef private
+#pragma GCC diagnostic pop
+
+namespace {
+
+const std::thread::id main_thread = std::this_thread::get_id();
+std::atomic<long> live{0}, writer_allocations{0}, main_allocations{0};
+long fail_allocation = -1;  // Main thread only: countdown to one failure.
+
+std::atomic<int> write_mode{0}, sync_error{0}, close_error{0}, create_error{0};
+std::atomic<long> write_budget{0};
+std::atomic<int> gate{0};  // Writes allowed through in kGated mode.
+std::atomic<bool> blocked{false};
+enum { kPass, kTiny, kInterrupted, kFull, kZero, kGated };
+
+[[noreturn]] void failed(const char* expression, int line) {
+    std::fprintf(stderr, "check failed at line %d: %s\n", line, expression);
+    std::_Exit(1);
+}
+#define CHECK(x) ((x) ? void() : failed(#x, __LINE__))
+
+void* allocate(std::size_t size) {
+    if (std::this_thread::get_id() == main_thread) {
+        ++main_allocations;
+        if (fail_allocation >= 0 && fail_allocation-- == 0) throw std::bad_alloc();
+    } else {
+        ++writer_allocations;
+    }
+    void* memory = std::malloc(size == 0 ? 1 : size);
+    if (memory == nullptr) throw std::bad_alloc();
+    ++live;
+    return memory;
+}
+
+void release(void* memory) noexcept {
+    if (memory != nullptr) --live;
+    std::free(memory);
+}
+
+}  // namespace
+
+void* operator new(std::size_t size) { return allocate(size); }
+void operator delete(void* memory) noexcept { release(memory); }
+void operator delete(void* memory, std::size_t) noexcept { release(memory); }
+
+extern "C" {
+ssize_t __real_write(int, const void*, size_t);
+int __real_fsync(int);
+int __real_close(int);
+int __real_pthread_create(pthread_t*, const pthread_attr_t*, void* (*)(void*), void*);
+
+ssize_t __wrap_write(int fd, const void* data, size_t size) {
+    static std::atomic<unsigned> calls{0};
+    switch (write_mode.load()) {
+        case kTiny: return __real_write(fd, data, std::min<size_t>(size, 1 + calls++ % 7));
+        case kInterrupted:
+            if (calls++ % 2 == 0) {
+                errno = EINTR;
+                return -1;
+            }
+            break;
+        case kFull: {
+            const long left = write_budget.load();
+            if (left <= 0) {
+                errno = ENOSPC;
+                return -1;
+            }
+            size = std::min(size, static_cast<size_t>(left));
+            write_budget -= static_cast<long>(size);
+            break;
+        }
+        case kZero: return 0;
+        case kGated:
+            while (gate.load() <= 0) {
+                blocked = true;
+                std::this_thread::yield();
+            }
+            blocked = false;
+            --gate;
+            break;
+        default: break;
+    }
+    return __real_write(fd, data, size);
+}
+
+int __wrap_fsync(int fd) {
+    if (const int code = sync_error.exchange(0); code != 0) {
+        errno = code;
+        return -1;
+    }
+    return __real_fsync(fd);
+}
+
+int __wrap_close(int fd) {
+    const int result = __real_close(fd);
+    if (const int code = close_error.exchange(0); code != 0) {
+        errno = code;
+        return -1;
+    }
+    return result;
+}
+
+int __wrap_pthread_create(pthread_t* thread, const pthread_attr_t* attributes, void* (*run)(void*), void* data) {
+    if (const int code = create_error.exchange(0); code != 0) return code;
+    return __real_pthread_create(thread, attributes, run, data);
+}
+}
+
+namespace {
+
+constexpr char kId[] = "12345678-1234-5678-1234-567812345678";
+std::filesystem::path directory;
+std::string header;  // Supplied by the Python driver, so finished files verify.
+
+int open_file(const std::string& name) {
+    const int fd = ::open((directory / name).c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+    CHECK(fd >= 0);
+    return fd;
+}
+
+pb_config config(int fd) {
+    pb_config c{};
+    c.max_pending_records = 1024;
+    c.max_pending_bytes = 8u << 20;
+    c.max_record_bytes = 65536;
+    c.max_file_bytes = 256u << 20;
+    c.max_duration_ns = 3'600'000'000'000;
+    c.flush_records = 64;
+    c.flush_interval_ns = 50'000'000;
+    c.generation = 3;
+    c.capture_id = c.session_id = kId;
+    c.header_body = header.data();
+    c.header_length = header.size();
+    c.fd = fd;
+    return c;
+}
+
+pb_sample sample(std::uint64_t index) {
+    pb_sample s{};
+    s.index = index;
+    s.request_started_ns = s.received_ns = s.classified_ns = index;
+    s.boot_id = s.symbol = s.source = "text";
+    s.boot_id_length = s.symbol_length = s.source_length = 4;
+    return s;
+}
+
+pb_status status(pb_engine* engine) {
+    pb_status s{};
+    pb_engine_status(engine, &s);
+    CHECK(s.offered == s.admitted + s.rejected);
+    CHECK(s.admitted == s.written + s.failed + s.discarded + s.pending);
+    return s;
+}
+
+pb_engine* start(const pb_config& c) {
+    pb_engine* engine = nullptr;
+    CHECK(pb_engine_start(&c, &engine) == 0 && engine != nullptr);
+    return engine;
+}
+
+pb_status finish(pb_engine* engine, bool cancel = false) {
+    pb_engine_request_stop(engine, cancel);
+    CHECK(pb_engine_join(engine, 30'000'000'000, 1) == 1);
+    const auto s = status(engine);
+    CHECK(s.pending == 0 && s.pending_bytes == 0 && !s.writer_alive);
+    CHECK(pb_engine_destroy(engine) == 0);
+    return s;
+}
+
+void offer_paced(pb_engine* engine, std::uint64_t count) {
+    for (std::uint64_t i = 0; i < count; ++i) {
+        const auto s = sample(i);
+        if (pb_engine_offer(engine, 3, &s) == 0) return;
+        while (status(engine).pending > 500) std::this_thread::yield();
+    }
+}
+
+void invalid_configuration() {
+    const int fd = open_file("partial-config");
+    const std::vector<std::function<void(pb_config&)>> breaks = {
+        [](auto& c) { c.max_pending_records = 0; },     [](auto& c) { c.max_pending_records = 65537; },
+        [](auto& c) { c.max_pending_bytes = 0; },       [](auto& c) { c.max_pending_bytes = (1u << 28) + 1; },
+        [](auto& c) { c.max_record_bytes = 255; },      [](auto& c) { c.max_record_bytes = 65537; },
+        [](auto& c) { c.max_file_bytes = 32768 + 65535; }, [](auto& c) { c.max_file_bytes = ~0ull; },
+        [](auto& c) { c.max_duration_ns = 0; },         [](auto& c) { c.max_duration_ns = ~0ull; },
+        [](auto& c) { c.flush_records = 0; },           [](auto& c) { c.flush_interval_ns = 0; },
+        [](auto& c) { c.flush_interval_ns = ~0ull; },   [](auto& c) { c.generation = 0; },
+        [](auto& c) { c.capture_id = nullptr; },        [](auto& c) { c.session_id = "short"; },
+        [](auto& c) { c.capture_id = "12345678-1234-5678-1234-56781234567\""; },
+        [](auto& c) { c.header_body = nullptr; },       [](auto& c) { c.header_length = 0; },
+        [](auto& c) { c.header_length = 1u << 20; },    [](auto& c) { c.fd = -1; }};
+    for (const auto& change : breaks) {
+        auto c = config(fd);
+        change(c);
+        auto* engine = reinterpret_cast<pb_engine*>(1);
+        CHECK(pb_engine_start(&c, &engine) == EINVAL && engine == nullptr);
+    }
+    pb_engine* engine = nullptr;
+    const auto c = config(fd);
+    CHECK(pb_engine_start(&c, nullptr) == EINVAL);
+    CHECK(pb_engine_start(nullptr, &engine) == EINVAL);
+    auto unopened = config(1'000'000);
+    CHECK(pb_engine_start(&unopened, &engine) == EBADF);
+    CHECK(::fcntl(fd, F_GETFD) >= 0);  // Still the caller's.
+    ::close(fd);
+    pb_engine_request_stop(nullptr, 1);  // Null engines are harmless.
+    pb_engine_status(nullptr, nullptr);
+    CHECK(pb_engine_offer(nullptr, 1, nullptr) == 0 && pb_engine_join(nullptr, 0, 0) == 1);
+    CHECK(pb_engine_destroy(nullptr) == 0);
+    CHECK(pb_abi_version() == PB_ABI_VERSION);
+    CHECK(pb_abi_matches(sizeof(pb_config), sizeof(pb_sample), sizeof(pb_status)) == 1);
+    CHECK(pb_abi_matches(sizeof(pb_config) + 8, sizeof(pb_sample), sizeof(pb_status)) == 0);
+}
+
+void start_failures() {
+    int failures = 0;
+    for (long n = 0;; ++n) {
+        const int fd = open_file("partial-start-" + std::to_string(n));
+        const auto c = config(fd);
+        const long before = live;
+        pb_engine* engine = nullptr;
+        fail_allocation = n;
+        const int code = pb_engine_start(&c, &engine);
+        const bool injected = fail_allocation < 0;
+        fail_allocation = -1;
+        if (!injected) {
+            CHECK(code == 0);
+            finish(engine);
+            break;
+        }
+        CHECK(code == ENOMEM && engine == nullptr && live == before);
+        CHECK(::fcntl(fd, F_GETFD) >= 0 && ::close(fd) == 0);
+        ++failures;
+    }
+    CHECK(failures >= 6);
+    const int fd = open_file("partial-thread");
+    const auto c = config(fd);
+    const long before = live;
+    pb_engine* engine = nullptr;
+    create_error = EAGAIN;
+    CHECK(pb_engine_start(&c, &engine) == EAGAIN && engine == nullptr && live == before);
+    CHECK(::fcntl(fd, F_GETFD) >= 0 && ::close(fd) == 0);
+}
+
+void offer_allocation_failure() {
+    auto* engine = start(config(open_file("partial-offer")));
+    std::uint64_t accepted = 0;
+    const auto s = sample(1);
+    fail_allocation = 0;  // The first growth of either queue buffer fails.
+    while (pb_engine_offer(engine, 3, &s) != 0) ++accepted;
+    CHECK(fail_allocation < 0);
+    const auto after = finish(engine);
+    CHECK(after.primary_error == PB_BYTE_LIMIT && after.rejected == 1 && after.admitted == accepted + 1);
+    CHECK(!after.complete);
+}
+
+void steady_state_allocations() {
+    auto* engine = start(config(open_file("complete-steady")));
+    offer_paced(engine, 5000);
+    const long warm = main_allocations;
+    offer_paced(engine, 20000);
+    const long extra = main_allocations - warm;
+    const auto s = finish(engine);
+    CHECK(s.complete && s.written == 25001);
+    CHECK(writer_allocations == 0);
+    CHECK(extra <= 8);  // Only a deeper backlog than before may grow a buffer.
+    std::printf("allocations: writer 0, producer after warm-up %ld for 20000 records\n", extra);
+}
+
+void write_faults() {
+    for (const int mode : {kTiny, kInterrupted}) {
+        write_mode = mode;
+        auto* engine = start(config(open_file("complete-write-" + std::to_string(mode))));
+        offer_paced(engine, 2000);
+        const auto s = finish(engine);
+        write_mode = kPass;
+        CHECK(s.complete && s.written == 2001 && s.os_error == 0);
+    }
+    for (const long budget : {0L, 1L, 500L, 5000L, 50000L}) {
+        write_budget = budget;
+        write_mode = kFull;
+        const std::string name = "partial-full-" + std::to_string(budget);
+        auto* engine = start(config(open_file(name)));
+        offer_paced(engine, 2000);
+        const auto s = finish(engine);
+        write_mode = kPass;
+        CHECK(!s.complete && s.os_error == ENOSPC && s.cleanup_error == PB_CLOSE_FAILED);
+        CHECK(s.primary_error == PB_WRITE_FAILED || s.primary_error == PB_FLUSH_FAILED);
+        CHECK(std::filesystem::file_size(directory / name) == static_cast<std::uintmax_t>(budget));
+        CHECK(s.bytes_written == static_cast<std::uint64_t>(budget));
+    }
+    write_mode = kZero;
+    const auto zero = finish(start(config(open_file("partial-zero"))));
+    write_mode = kPass;
+    CHECK(!zero.complete && zero.os_error == EIO);
+}
+
+void sync_and_close_faults() {
+    auto c = config(open_file("partial-sync"));
+    c.fsync = 1;
+    sync_error = EIO;
+    const auto sync = finish(start(c));
+    CHECK(!sync.complete && !sync.synced && sync.primary_error == PB_SYNC_FAILED && sync.os_error == EIO);
+    c = config(open_file("complete-sync-interrupted"));
+    c.fsync = 1;
+    sync_error = EINTR;
+    const auto retried = finish(start(c));
+    CHECK(retried.complete && retried.synced);
+    c = config(open_file("partial-close"));
+    auto* engine = start(c);
+    close_error = EIO;
+    const auto closed = finish(engine);
+    CHECK(!closed.complete && closed.cleanup_error == PB_CLOSE_FAILED && closed.primary_error == PB_OK);
+    CHECK(closed.os_error == EIO && ::fcntl(c.fd, F_GETFD) < 0);
+}
+
+void cancel_during_a_batch() {
+    gate = 0;
+    write_mode = kGated;
+    auto* engine = start(config(open_file("partial-cancel")));
+    for (std::uint64_t i = 0; i < 1000; ++i) {
+        const auto s = sample(i);
+        CHECK(pb_engine_offer(engine, 3, &s) == 1);
+    }
+    // Let it get past the first block, then catch it in the middle of a batch.
+    gate = 3;
+    while (gate.load() > 0 || !blocked.load()) std::this_thread::yield();
+    const auto before = status(engine).written;
+    pb_engine_request_stop(engine, 1);
+    gate = 1'000'000;
+    const auto s = finish(engine);
+    write_mode = kPass;
+    CHECK(s.cancelled && !s.complete && s.written + s.discarded == 1001);
+    CHECK(s.written <= before + 1);  // Only the record already being written.
+}
+
+void counter_limit() {
+    auto* engine = start(config(open_file("partial-counter")));
+    {
+        const std::lock_guard lock(engine->mutex_);
+        engine->offered_ = std::numeric_limits<std::uint64_t>::max();
+    }
+    const auto s = sample(1);
+    CHECK(pb_engine_offer(engine, 3, &s) == 0);
+    {
+        const std::lock_guard lock(engine->mutex_);
+        CHECK(engine->offered_ == std::numeric_limits<std::uint64_t>::max());
+        engine->offered_ = engine->admitted_;  // Make the counts coherent again.
+    }
+    CHECK(finish(engine).primary_error == PB_COUNTER_LIMIT);
+}
+
+void malformed_samples() {
+    const std::vector<std::function<void(pb_sample&)>> breaks = {
+        [](auto& s) { s.source_kind = 3; },
+        [](auto& s) { s.boot_id_length = 4097; },
+        [](auto& s) { s.symbol = nullptr; },
+        [](auto& s) { s.request_started_ns = 10, s.received_ns = 1; },
+        [](auto& s) { s.received_ns = 10, s.classified_ns = 1; },
+        [](auto& s) { s.source = "\xff\xfe\xfd\xfc"; },
+        [](auto& s) { s.source = "ab\xe2\x82"; },
+        [](auto& s) { s.source = "\xed\xa0\x80z"; },
+        [](auto& s) { s.source = "\xc0\x80zz"; },
+        [](auto& s) { s.source = "\xf4\x90\x80\x80"; }};
+    int number = 0;
+    for (const auto& change : breaks) {
+        auto* engine = start(config(open_file("partial-sample-" + std::to_string(number++))));
+        auto s = sample(1);
+        change(s);
+        CHECK(pb_engine_offer(engine, 3, &s) == 0);
+        const auto after = finish(engine);
+        CHECK(after.primary_error == PB_INVALID_RECORD && after.rejected == 1 && after.written + after.discarded == 1);
+    }
+    auto* engine = start(config(open_file("complete-empty-text")));
+    auto s = sample(1);
+    s.boot_id = nullptr;
+    s.boot_id_length = 0;
+    CHECK(pb_engine_offer(engine, 3, &s) == 1 && pb_engine_offer(engine, 2, &s) == 0);
+    CHECK(finish(engine).complete);
+}
+
+void ownership_and_signals() {
+    auto* engine = start(config(open_file("complete-unjoined")));
+    CHECK(pb_engine_destroy(engine) == EBUSY);
+    // The writer must not take the host's Ctrl-C, yet must still crash visibly.
+    bool found = false;
+    for (int tries = 0; tries < 1000 && !found; ++tries) {
+        for (const auto& task : std::filesystem::directory_iterator("/proc/self/task")) {
+            std::string name, line;
+            std::ifstream(task.path() / "comm") >> name;
+            if (name != "pb-capture") continue;
+            std::ifstream file(task.path() / "status");
+            while (std::getline(file, line)) {
+                if (!line.starts_with("SigBlk:")) continue;
+                const auto mask = std::strtoull(line.c_str() + 8, nullptr, 16);
+                const auto has = [mask](int number) { return (mask >> (number - 1) & 1) != 0; };
+                CHECK(has(SIGINT) && has(SIGTERM) && has(SIGALRM) && !has(SIGSEGV) && !has(SIGABRT));
+                found = true;
+            }
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    CHECK(found);
+    sigset_t mine;
+    pthread_sigmask(SIG_SETMASK, nullptr, &mine);
+    CHECK(sigismember(&mine, SIGINT) == 0);  // The host's own mask is restored.
+    pb_engine_request_stop(engine, 0);
+    while (status(engine).writer_alive) std::this_thread::yield();
+    CHECK(pb_engine_destroy(engine) == 0);  // Ended but never joined.
+}
+
+void many_lifecycles() {
+    const long before = live;
+    for (int i = 0; i < 300; ++i) {
+        const int fd = ::open("/dev/null", O_WRONLY | O_CLOEXEC);
+        auto* engine = start(config(fd));
+        const auto s = sample(1);
+        CHECK(pb_engine_offer(engine, 3, &s) == 1);
+        finish(engine, i % 2 == 0);
+        CHECK(::fcntl(fd, F_GETFD) < 0);
+    }
+    CHECK(live == before);
+}
+
+void concurrent_use() {
+    for (int round = 0; round < 60; ++round) {
+        const bool cancel = round % 3 == 0;
+        auto c = config(open_file((cancel ? "partial-race-" : "complete-race-") + std::to_string(round)));
+        c.max_pending_records = 65536;
+        c.max_pending_bytes = 1u << 28;
+        c.flush_interval_ns = 200'000;
+        auto* engine = start(c);
+        std::atomic<std::uint64_t> accepted{0};
+        std::vector<std::thread> threads;
+        for (int slot = 0; slot < 3; ++slot)
+            threads.emplace_back([&, slot] {
+                const auto s = sample(static_cast<std::uint64_t>(slot));
+                while (pb_engine_offer(engine, 3, &s) != 0) {
+                    ++accepted;
+                    while (status(engine).pending > 30000) std::this_thread::yield();
+                }
+            });
+        for (int slot = 0; slot < 2; ++slot)
+            threads.emplace_back([&] {
+                while (status(engine).writer_alive) pb_engine_join(engine, 50'000, 0);
+            });
+        threads.emplace_back([&] { CHECK(pb_engine_join(engine, -1, 0) == 1); });
+        std::this_thread::sleep_for(std::chrono::microseconds(100 * (round % 20)));
+        pb_engine_request_stop(engine, cancel);
+        for (auto& thread : threads) thread.join();
+        const auto s = finish(engine);
+        CHECK(s.admitted == accepted + 1);
+        CHECK((s.complete != 0) == !cancel);
+    }
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    CHECK(argc == 3);
+    directory = argv[1];
+    std::ifstream input(argv[2], std::ios::binary);
+    header.assign(std::istreambuf_iterator<char>(input), {});
+    CHECK(!header.empty());
+    const std::pair<const char*, void (*)()> checks[] = {
+        {"invalid_configuration", invalid_configuration},
+        {"start_failures", start_failures},
+        {"offer_allocation_failure", offer_allocation_failure},
+        {"steady_state_allocations", steady_state_allocations},
+        {"write_faults", write_faults},
+        {"sync_and_close_faults", sync_and_close_faults},
+        {"cancel_during_a_batch", cancel_during_a_batch},
+        {"counter_limit", counter_limit},
+        {"malformed_samples", malformed_samples},
+        {"ownership_and_signals", ownership_and_signals},
+        {"many_lifecycles", many_lifecycles},
+        {"concurrent_use", concurrent_use}};
+    for (const auto& [name, run] : checks) {
+        run();
+        std::printf("ok %s\n", name);
+        std::fflush(stdout);
+    }
+}
