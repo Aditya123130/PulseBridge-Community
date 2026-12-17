@@ -25,6 +25,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 ARMS = ('none', 'none-again', 'python', 'native')
 LIMITS = (15, 10, 5)
+SCREENS = dict(throughput_loss=15, cpu_overhead=30)  # V8.4 acceptance limits S01 and S02.
 PERCENTILES = (50, 95, 99, 99.9)
 
 
@@ -143,6 +144,13 @@ def interval(values, statistic=statistics.median):
     return [round(draws[100], 2), round(draws[3899], 2)]
 
 
+def upper_bound(values):
+    """One-sided 95% bound of the paired median, with the resamples and seed V8.4 set in advance."""
+    rng = random.Random(840204)
+    draws = sorted(statistics.median(rng.choices(values, k=len(values))) for _ in range(20000))
+    return round(draws[18999], 2)
+
+
 def report(args):
     sessions, rounds = [], {}
     for path in args.files:
@@ -176,6 +184,10 @@ def report(args):
                 extra = [100 * (item[arm]['cpu_us'] / item['none']['cpu_us'] - 1) for item in rounds]
                 out['throughput_loss_pct'][arm].update(extra_cpu_pct=round(statistics.median(extra), 2),
                                                        extra_cpu_ci95=interval(extra))
+                bounds = dict(throughput_loss=upper_bound(loss), cpu_overhead=upper_bound(extra))
+                out.setdefault('acceptance_screens', {})[arm] = {
+                    key: dict(upper_95=bounds[key], limit=limit, within=bounds[key] <= limit)
+                    for key, limit in SCREENS.items()}
         # Averaging both no-capture runs halves the baseline's share of the noise; secondary only.
         out['loss_against_mean_baseline_pct'] = {}
         for arm in ('native', 'python'):
