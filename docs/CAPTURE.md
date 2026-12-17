@@ -35,7 +35,8 @@ bounded admission precedes application visibility. Lock order is Client -> buffe
 -> capture where nested; capture never acquires Client/State/buffer locks. No file
 IO, thread join, external logger or arbitrary callback executes in admission.
 Fixed-schema validation and an exact encoded-size walk are bounded CPU work,
-not zero overhead. JSON encoding and hash chaining occur only in the writer.
+not zero overhead. Hash chaining and file IO occur only in the writer. The Python
+engine also encodes JSON there; the native engine encodes once, at admission.
 Admission also closes before the uint64 offer counter would become unrepresentable;
 attempts beyond that closed boundary do not enter the offered population.
 
@@ -66,6 +67,48 @@ separate drain/cleanup diagnostics, not successful completion. Repeated stop is
 idempotent once terminal. Primary write/flush/sync failure, timeout and close error
 are separate sanitized finite codes; private exception strings are not serialized.
 Client close cancels capture and prohibits restart while resources remain active.
+
+## Capture engines
+
+Two engines implement this contract and write the same format. The Python engine is
+the reference and is always available. The optional native engine (C++20, Linux only)
+takes less time on the acquisition thread. Choose with `start_capture(path, engine=...)`
+or `pulsebridge capture record --engine ...`:
+
+| Value | Behavior |
+|---|---|
+| `auto` (default) | Native if it is installed and compatible, otherwise Python |
+| `python` | Always the Python engine |
+| `native` | The native engine, or `CaptureError` before any file is created |
+
+`handle.engine` names the engine in use. After a fallback, `handle.engine_fallback`
+gives the reason: `unsupported_platform`, `not_installed`, `load_failed` or
+`incompatible`. `pulsebridge.capture_engines()` and `pulsebridge capture engines`
+report the same without starting a capture.
+
+The choice is final once a capture starts. If the native engine is usable but fails
+to start or fails while recording, that failure is reported; the capture is never
+moved to the other engine. Both engines wake the writer for every record. A native
+handle also has `native_counters()`, with writer waits, flushes and the first system
+error number.
+
+The default wheel is pure Python and needs no compiler. To add the native engine:
+
+```sh
+python native/build.py                                  # for a source checkout
+PULSEBRIDGE_BUILD_NATIVE=1 python -m build --wheel      # a platform wheel
+```
+
+The second command fails if the engine cannot be compiled; it never falls back to a
+pure wheel. The library has no dependency beyond the C library. One wheel serves all
+supported Python versions on its platform, but needs a C library at least as new as
+the build machine's, so build on the oldest system you intend to support. See
+[status](V84_STATUS.md) for the platforms actually tested.
+
+The C interface in `native/pb_capture.h` is versioned and private to this package.
+The version and structure sizes are checked before use, and a mismatch counts as
+`incompatible`. Do not call it directly. A capture does not survive `fork`: the
+child must not use an inherited handle of either engine.
 
 ## Resource limits
 

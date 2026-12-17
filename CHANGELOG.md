@@ -8,6 +8,10 @@
 
 ## Unreleased V8.4 — performance engineering
 
+- Add an optional native capture engine (C++20, Linux) behind the existing capture API,
+  with `engine="auto" | "python" | "native"`, `capture_engines()`, `capture record --engine`
+  and `capture engines`. The Python engine remains the reference and the fallback.
+  Provisional: see [status](docs/V84_STATUS.md).
 - Fix `capture record` without `--samples` reporting its planned end as `capture_incomplete`.
 - Fix `capture record` reporting a slow but successful writer finish as a failure.
 - Remove the unused output file when a capture writer thread cannot start, so a retry can succeed.
