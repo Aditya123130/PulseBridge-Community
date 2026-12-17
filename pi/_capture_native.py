@@ -226,7 +226,8 @@ class NativeCaptureHandle(CaptureHandle):
         s = self._native_status()
         primary, cleanup, alive = _ERRORS[s.primary_error], _ERRORS[s.cleanup_error], bool(s.writer_alive)
         state = ('recording' if not s.closed else 'stopping' if alive else 'failed' if primary or cleanup else
-                 'cancelled' if s.cancelled else 'complete' if s.complete else 'incomplete')
+                 # Complete first: a cancel after the footer discarded nothing.
+                 'complete' if s.complete else 'cancelled' if s.cancelled else 'incomplete')
         return CaptureStatus(self.capture_id, self.session_id, self.generation, state, s.offered, s.admitted,
                              s.rejected, s.written, s.failed, s.discarded, s.pending, s.pending_bytes,
                              s.high_water_records, s.high_water_bytes, alive, bool(s.complete), bool(s.synced),

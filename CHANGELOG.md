@@ -17,6 +17,9 @@
 - Reduce the Python work for each captured sample.
 - Fix `capture record` without `--samples` reporting its planned end as `capture_incomplete`.
 - Fix `capture record` reporting a slow but successful writer finish as a failure.
+- Fix the status of a capture cancelled after its footer was written, usually during a disk
+  sync. It said `cancelled` although the file was complete and nothing was discarded; it now
+  says `complete`. V8.3 has the same fault.
 - Keep the capture file buffer at 8 KiB on Python 3.14, whose larger default delayed
   writes and changed which step reported an error.
 - Remove the unused output file when a capture writer thread cannot start, so a retry can succeed.

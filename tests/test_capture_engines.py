@@ -459,6 +459,32 @@ class EngineContract:
                 self.assertEqual((s.offered, s.admitted, s.written), (last - first + 1,) * 3)
                 self.check_file(self.path, [row(i) for i in range(first, last)])
 
+    def test_cancel_after_the_footer_keeps_a_complete_capture(self):
+        read, write = os.pipe()
+        os.set_blocking(write, False)
+        junk = 0
+        with self.assertRaises(BlockingIOError):
+            while True:
+                junk += os.write(write, b'x' * 4096)
+        os.set_blocking(write, True)
+        # Less than one buffer, so the first write is the flush after the footer, and it blocks.
+        handle = self.make(_fd=write, flush_records=65536, flush_interval_s=60)
+        self.assertTrue(self.offer(handle, row()))
+        handle._request_stop(False)
+        deadline = time.monotonic() + 10
+        while handle.status().pending and time.monotonic() < deadline:
+            time.sleep(.001)
+        time.sleep(.1)
+        handle._request_stop(True)
+        self.assertEqual(handle.status().state, 'stopping')
+        with open(read, 'rb') as file:
+            data = file.read(junk)
+            s = handle.stop(timeout=10)
+            data += file.read()
+        footer = json.loads(data[junk:].splitlines()[-1])['data']
+        self.assertEqual((footer['complete'], footer['cancelled'], footer['discarded']), (True, False, 0))
+        self.assertEqual((s.state, s.complete, s.written), ('complete', True, 2))
+
     def test_random_lifecycles(self):
         """Random operations against the documented state machine; a seed reproduces each one."""
         allowed = {'recording': {'recording', 'stopping', 'complete', 'cancelled', 'failed', 'incomplete'},

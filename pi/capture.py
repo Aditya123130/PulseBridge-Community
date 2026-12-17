@@ -411,7 +411,8 @@ class CaptureHandle:
             alive = self._thread.is_alive()
             state = ('recording' if not self._closed else 'stopping' if alive else
                      'failed' if self._primary or self._cleanup else
-                     'cancelled' if self._cancelled else 'complete' if self._complete else 'incomplete')
+                     # Complete first: a cancel after the footer discarded nothing.
+                     'complete' if self._complete else 'cancelled' if self._cancelled else 'incomplete')
             return CaptureStatus(self.capture_id, self.session_id, self.generation, state,
                                  self._offered, self._admitted, self._rejected, self._written,
                                  self._failed, self._discarded, self._pending, self._pending_bytes,

@@ -139,7 +139,7 @@ lock only to take a batch and to count a record, never while hashing or writing.
 |---|---|---|
 | `recording` | `stopping` | stop or cancel was asked for, or a limit or error ended admission |
 | `recording`, `stopping` | `complete` | everything admitted is written, flushed and closed, with no error |
-| `recording`, `stopping` | `cancelled` | a cancel came before the writer finished; queued records are discarded |
+| `recording`, `stopping` | `cancelled` | a cancel came before the writer wrote the footer; queued records are discarded. A later cancel changes nothing |
 | `recording`, `stopping` | `failed` | the first error is kept; later ones never replace it |
 | `stopping` | `incomplete` | a stop ran out of time and the writer finished later without another error |
 
