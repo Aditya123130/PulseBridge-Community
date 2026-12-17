@@ -327,7 +327,9 @@ class EngineContract:
         previous = signal.signal(signal.SIGPIPE, signal.SIG_IGN)
         self.addCleanup(signal.signal, signal.SIGPIPE, previous)
         read, write = os.pipe()
-        handle = self.make(_fd=write)
+        # Only a full buffer reaches the pipe. A timed flush could meet the closed pipe
+        # first on a slow machine, which is also correct but reported as flush_failed.
+        handle = self.make(_fd=write, flush_records=65536, flush_interval_s=60)
         for i in range(1000):
             self.offer(handle, row(i))
         s = handle.stop(timeout=.05)  # Nobody reads, so the writer is blocked in write().
