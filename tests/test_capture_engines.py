@@ -441,8 +441,8 @@ class EngineContract:
                     with buffer._condition:  # As Client.start_capture does.
                         first = len(log)
                         buffer._capture = handle
-                    wait(200)
-                    before = len(log) - 1  # The last entry may still be in progress.
+                    wait(201)  # One more than checked below, because the last entry may still be in progress.
+                    before = len(log) - 1
                     s = handle.stop(timeout=20)
                     with buffer._condition:
                         after = len(log)
