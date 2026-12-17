@@ -94,7 +94,7 @@ def _capture_values_valid(values):
         if type(value) is not str or len(value) > 4096:
             return False
         try:
-            if len(value.encode('utf-8')) > 4096:
+            if not value.isascii() and len(value.encode('utf-8')) > 4096:
                 return False
         except UnicodeError:
             return False
@@ -116,16 +116,15 @@ def _snapshot_from_row(row, source_kind, generation):
     """
     try:
         values = tuple(row[key] for key in _RAW_FIELDS)
-        strings = (3, 4, 6)
-        integers = (0, 1, 2, 8, 9, 10, 11)
-        if (any(type(values[i]) is not str for i in strings) or
-                any(type(values[i]) is not int for i in integers) or
-                any(type(values[i]) not in (int, float) or not math.isfinite(values[i])
-                    for i in (5, 7)) or type(source_kind) is not str or
-                type(generation) is not int):
-            return None
         (index, request, sequence, boot_id, symbol, movement, source, latency,
          started, received, classified, nonce) = values
+        # Written out because this runs for every captured sample.
+        if not (type(boot_id) is type(symbol) is type(source) is type(source_kind) is str and
+                type(index) is type(request) is type(sequence) is type(started) is
+                type(received) is type(classified) is type(nonce) is type(generation) is int and
+                type(movement) in (int, float) and type(latency) in (int, float) and
+                math.isfinite(movement) and math.isfinite(latency)):
+            return None
         capture_values = (index, request, sequence, boot_id, symbol, source,
                           started, received, classified, nonce, source_kind,
                           round(movement * 1_000_000), round(latency * 1000))

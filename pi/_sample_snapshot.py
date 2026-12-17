@@ -5,6 +5,7 @@ from dataclasses import dataclass
 _RAW_FIELDS = ('index', 'request_id', 'sequence', 'boot_id', 'symbol', 'movement_pct',
                'source', 'latency_us', 'request_started_ns', 'received_ns', 'classified_ns', 'nonce')
 _ROW_KEYS = _RAW_FIELDS + ('_source_kind', '_generation')
+_POSITIONS = {key: position for position, key in enumerate(_ROW_KEYS)}
 _CAPTURE_KEYS = ('index', 'request_id', 'sequence', 'boot_id', 'symbol', 'source',
                  'request_started_ns', 'received_ns', 'classified_ns', 'nonce',
                  'source_kind', 'movement_micro_pct', 'latency_ns')
@@ -43,10 +44,7 @@ class _QueuedSample(Mapping):
     def __getitem__(self, key):
         if key == '_queued_ns' and self.queued_ns is not None:
             return self.queued_ns
-        try:
-            return self.snapshot.values[_ROW_KEYS.index(key)]
-        except ValueError:
-            raise KeyError(key) from None
+        return self.snapshot.values[_POSITIONS[key]]
 
     def __iter__(self):
         return iter(_ROW_KEYS + (('_queued_ns',) if self.queued_ns is not None else ()))
