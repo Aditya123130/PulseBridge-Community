@@ -33,6 +33,31 @@ Campaign08 combines E1 with reviewed documentation and the owner-selected
 recorded in the external integration evidence. Historical Q/E1 results above
 remain separate; integration approval is not acceptance or publication.
 
+## Capture engines
+
+The owner provisionally approved the native C++20 capture engine on 17 December 2026.
+It is not production-qualified and has had no independent review.
+
+| Platform | State |
+|---|---|
+| Linux x86-64, CPython 3.10–3.14 | Built and tested locally, only under WSL2, with glibc 2.43. The library needs glibc 2.38 or newer. |
+| Linux ARM64, including Raspberry Pi | Not built or tested. Not supported; the Python engine is used. |
+| Windows and macOS | No native engine. |
+
+A locally built wheel carries the `linux_x86_64` tag and is not a portable `manylinux` wheel.
+
+Provisional simulator results on that machine, from 72 paired rounds of 1,500 samples and
+24 of 6,000, against the V8.4 acceptance limits (upper one-sided 95% bound of the paired median):
+
+| Limit | Native engine | Python engine |
+|---|---:|---:|
+| Read-throughput loss at most 15% | 11.6% and 11.4% | 31.4% and 31.9% |
+| Added CPU per sample at most 30% | 16.8% and 16.6% | 52.4% and 53.0% |
+
+Four of the 96 native rounds were above 15% on their own. The machine failed a Windows
+memory test and is not a controlled measurement host, so these limits stay open until the
+measurements are repeated on stable native Linux and on a physical device.
+
 ## What remains unresolved
 
 - No suitable controlled native Linux measurement host is established.
