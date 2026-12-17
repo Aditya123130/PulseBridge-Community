@@ -9,9 +9,9 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 ROOT_SUFFIXES = {".md", ".cff", ".json", ".toml", ".in", ".sh", ".txt"}
-DIRECTORIES = {".github", "pi", "tools", "tests", "firmware", "docs", "examples"}
-SUFFIXES = ROOT_SUFFIXES | {".jsonl", ".py", ".cpp", ".h", ".ino", ".html", ".js", ".css", ".yml", ".jpeg"}
-REQUIRED = ("LICENSE", "pyproject.toml", "pi/version.py", "pi/static/index.html",
+DIRECTORIES = {".github", "native", "pi", "tools", "tests", "firmware", "docs", "examples"}
+SUFFIXES = ROOT_SUFFIXES | {".jsonl", ".py", ".cpp", ".h", ".map", ".ino", ".html", ".js", ".css", ".yml", ".jpeg"}
+REQUIRED = ("LICENSE", "pyproject.toml", "setup.py", "native/capture_engine.cpp", "pi/version.py", "pi/static/index.html",
             "firmware/PulseBridgeESP32/PulseBridgeESP32.ino", "tests/test_protocol_v3.py")
 
 
@@ -35,7 +35,7 @@ def build(root, output):
                or part.endswith(".egg-info") for part in relative.parts):
             continue
         if len(relative.parts) == 1:
-            include = path.suffix in ROOT_SUFFIXES or path.name in {"LICENSE", ".gitignore"}
+            include = path.suffix in ROOT_SUFFIXES or path.name in {"LICENSE", ".gitignore", "setup.py"}
         else:
             include = relative.parts[0] in DIRECTORIES and path.suffix in SUFFIXES
         if include:
