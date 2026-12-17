@@ -46,7 +46,7 @@ std::atomic<int> write_mode{0}, sync_error{0}, close_error{0}, create_error{0};
 std::atomic<long> write_budget{0};
 std::atomic<int> gate{0};  // Writes allowed through in kGated mode.
 std::atomic<bool> blocked{false};
-enum { kPass, kTiny, kInterrupted, kFull, kZero, kGated };
+enum { kPass, kTiny, kInterrupted, kFull, kZero, kGated, kOneError };
 
 [[noreturn]] void failed(const char* expression, int line) {
     std::fprintf(stderr, "check failed at line %d: %s\n", line, expression);
@@ -105,6 +105,13 @@ ssize_t __wrap_write(int fd, const void* data, size_t size) {
             break;
         }
         case kZero: return 0;
+        case kOneError:  // Part of one write succeeds, the next fails, then all is well.
+            if (write_budget-- == 1) {
+                errno = ENOSPC;
+                return -1;
+            }
+            size = std::min<size_t>(size, 100);
+            break;
         case kGated:
             while (gate.load() <= 0) {
                 blocked = true;
@@ -330,6 +337,41 @@ void write_faults() {
     CHECK(!zero.complete && zero.os_error == EIO);
 }
 
+void transient_write_failure() {
+    write_budget = 2;
+    write_mode = kOneError;
+    const auto s = finish(start(config(open_file("partial-transient"))));
+    write_mode = kPass;
+    // Recovery at close may save the tail, but must not repeat or bless anything.
+    CHECK(!s.complete && s.primary_error == PB_FLUSH_FAILED && s.cleanup_error == PB_OK && s.os_error == ENOSPC);
+    std::ifstream file(directory / "partial-transient", std::ios::binary);
+    const std::string text(std::istreambuf_iterator<char>(file), {});
+    CHECK(text.size() == s.bytes_written && text.starts_with("{\"data\":" + header));
+    CHECK(text.find(header, header.size()) == std::string::npos && text.ends_with("\"}\n"));
+}
+
+void flush_failure_inside_a_batch() {
+    gate = 0;
+    blocked = false;
+    write_mode = kGated;
+    auto c = config(open_file("partial-flush"));
+    c.flush_records = 1;
+    auto* engine = start(c);
+    while (!blocked.load()) std::this_thread::yield();
+    for (std::uint64_t i = 0; i < 50; ++i) {
+        const auto s = sample(i);
+        CHECK(pb_engine_offer(engine, 3, &s) == 1);
+    }
+    write_budget = 3000;  // Room for a few of the queued records.
+    write_mode = kFull;
+    gate = 1;
+    CHECK(pb_engine_join(engine, 30'000'000'000, 0) == 1);  // It ends without being told to stop.
+    const auto s = finish(engine);
+    write_mode = kPass;
+    CHECK(s.primary_error == PB_FLUSH_FAILED && s.os_error == ENOSPC && !s.complete && s.failed == 0);
+    CHECK(s.written > 2 && s.written + s.discarded == 51 && s.discarded > 30);
+}
+
 void sync_and_close_faults() {
     auto c = config(open_file("partial-sync"));
     c.fsync = 1;
@@ -385,11 +427,94 @@ void counter_limit() {
     CHECK(finish(engine).primary_error == PB_COUNTER_LIMIT);
 }
 
+// Every admission limit, exactly at and one past its value. A preset clock makes
+// each record's encoded size the same.
+void exact_limits() {
+    const auto s = sample(7);
+    const auto attempt = [&s](int number, auto&& limit) {
+        gate = 0;
+        blocked = false;
+        write_mode = kGated;
+        auto c = config(open_file("partial-limit-" + std::to_string(number)));
+        c.flush_records = 1;  // The start record blocks the writer, so the queue only grows.
+        auto* engine = start(c);
+        while (!blocked.load()) std::this_thread::yield();
+        std::uint64_t size = 0;
+        {
+            const std::lock_guard lock(engine->mutex_);
+            engine->last_logical_ = 1'000'000'000'000;
+        }
+        const auto before = status(engine);
+        CHECK(pb_engine_offer(engine, 3, &s) == 1);
+        const auto one = status(engine);
+        size = one.pending_bytes - before.pending_bytes;
+        CHECK(one.pending == before.pending + 1 && one.high_water_bytes == one.pending_bytes);
+        {
+            const std::lock_guard lock(engine->mutex_);
+            limit(*engine, size);
+        }
+        const int admitted = pb_engine_offer(engine, 3, &s);
+        const auto after = status(engine);
+        CHECK(after.pending == one.pending + static_cast<std::uint64_t>(admitted));
+        CHECK(after.pending_bytes == one.pending_bytes + (admitted != 0 ? size : 0));
+        gate = 1'000'000;
+        const auto last = finish(engine);
+        write_mode = kPass;
+        CHECK((last.primary_error == PB_OK) == (admitted == 1) && (last.complete != 0) == (admitted == 1));
+        return last.primary_error;
+    };
+    int number = 0;
+    for (const std::uint64_t short_by : {0u, 1u}) {
+        const auto wanted = [short_by](std::uint32_t code) { return short_by == 0 ? std::uint32_t{PB_OK} : code; };
+        CHECK(attempt(number++, [=](auto& e, auto size) { e.config_.max_record_bytes = size - short_by; }) ==
+              wanted(PB_RECORD_LIMIT));
+        CHECK(attempt(number++, [=](auto& e, auto) { e.config_.max_pending_records = e.pending_ + 1 - short_by; }) ==
+              wanted(PB_QUEUE_LIMIT));
+        CHECK(attempt(number++, [=](auto& e, auto size) {
+                  e.config_.max_pending_bytes = e.pending_bytes_ + size - short_by;
+              }) == wanted(PB_BYTE_LIMIT));
+        CHECK(attempt(number++, [=](auto& e, auto size) {
+                  e.config_.max_file_bytes = e.reserved_ + size + 32768 - short_by;
+              }) == wanted(PB_FILE_LIMIT));
+        CHECK(attempt(number++, [=](auto& e, auto) {
+                  e.config_.max_duration_ns = 1'000'000'000'000 - short_by;
+              }) == wanted(PB_DURATION_LIMIT));
+    }
+}
+
+// Each record must wake a sleeping writer; a lost wake-up would hang here.
+void every_record_wakes_the_writer() {
+    auto c = config(open_file("complete-wake"));
+    c.flush_interval_ns = 60'000'000'000;
+    c.flush_records = 65536;
+    auto* engine = start(c);
+    for (std::uint64_t i = 0; i < 5000; ++i) {
+        const auto s = sample(i);
+        CHECK(pb_engine_offer(engine, 3, &s) == 1);
+        const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+        while (status(engine).pending != 0) {
+            CHECK(std::chrono::steady_clock::now() < limit);
+            std::this_thread::yield();
+        }
+    }
+    const auto s = finish(engine);
+    CHECK(s.complete && s.written == 5001 && s.writer_waits > 0);
+}
+
 void malformed_samples() {
     const std::vector<std::function<void(pb_sample&)>> breaks = {
         [](auto& s) { s.source_kind = 3; },
         [](auto& s) { s.boot_id_length = 4097; },
+        [](auto& s) { s.symbol_length = 4097; },
+        [](auto& s) { s.source_length = 4097; },
+        [](auto& s) { s.boot_id = nullptr; },
         [](auto& s) { s.symbol = nullptr; },
+        [](auto& s) { s.source = nullptr; },
+        [](auto& s) { s.boot_id = "a\xffzz"; },
+        [](auto& s) { s.symbol = "\x80zzz"; },
+        [](auto& s) { s.source = "\xf0\x8f\xbf\xbf"; },
+        [](auto& s) { s.source = "\xe0\x9f\xbfz"; },
+        [](auto& s) { s.source = "\xe2(\xa1z"; },
         [](auto& s) { s.request_started_ns = 10, s.received_ns = 1; },
         [](auto& s) { s.received_ns = 10, s.classified_ns = 1; },
         [](auto& s) { s.source = "\xff\xfe\xfd\xfc"; },
@@ -503,9 +628,13 @@ int main(int argc, char** argv) {
         {"offer_allocation_failure", offer_allocation_failure},
         {"steady_state_allocations", steady_state_allocations},
         {"write_faults", write_faults},
+        {"transient_write_failure", transient_write_failure},
+        {"flush_failure_inside_a_batch", flush_failure_inside_a_batch},
         {"sync_and_close_faults", sync_and_close_faults},
         {"cancel_during_a_batch", cancel_during_a_batch},
         {"counter_limit", counter_limit},
+        {"exact_limits", exact_limits},
+        {"every_record_wakes_the_writer", every_record_wakes_the_writer},
         {"malformed_samples", malformed_samples},
         {"ownership_and_signals", ownership_and_signals},
         {"many_lifecycles", many_lifecycles},

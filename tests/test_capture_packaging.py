@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -71,6 +72,12 @@ class CapturePackagingTests(unittest.TestCase):
                 self.assertIn('Root-Is-Purelib: false', archive.read(
                     next(n for n in archive.namelist() if n.endswith('/WHEEL'))).decode())
         self.assertEqual(*contents)
+        library = self.directory / 'exports.so'
+        library.write_bytes(contents[0])
+        listed = subprocess.run(['nm', '-D', '--defined-only', str(library)], check=True, capture_output=True, text=True)
+        header = (ROOT / 'native/pb_capture.h').read_text()
+        self.assertEqual({line.split()[-1] for line in listed.stdout.splitlines()},
+                         set(re.findall(r'(pb_\w+)\([^;]*\) PB_NOEXCEPT;', header)))
         report = self.install_and_report(files[0], 'native-installed')
         self.assertEqual((report['auto'], report['native_unavailable']), ('native', None))
         # A pure wheel built afterwards in the same tree must still be pure.

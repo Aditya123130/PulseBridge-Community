@@ -11,13 +11,17 @@ import io
 import json
 import os
 from pathlib import Path
+import random
+import re
 import resource
+import shutil
 import signal
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+import types
 import unittest
 from unittest.mock import patch
 
@@ -33,6 +37,7 @@ from pi import _capture_native as native, capture  # noqa: E402
 from pi.capture import CaptureHandle, _snapshot_from_row  # noqa: E402
 from pi.capture_selection import open_capture  # noqa: E402
 from pi.capture_format import ZERO_HASH, encode_line, recover_capture  # noqa: E402
+from pi.session import SampleBuffer  # noqa: E402
 
 SID = '12345678-1234-5678-1234-567812345678'
 
@@ -379,7 +384,9 @@ class EngineContract:
         self.assertLessEqual(handle.status().high_water_records, 4)
         self.assertLess(time.monotonic() - started, 20)
         os.close(read)
-        self.coherent(handle.wait(timeout=10))
+        s = handle.wait(timeout=10)
+        self.coherent(s)
+        self.assertEqual(s.primary_error, 'queue_limit')  # The broken pipe came second.
 
     def test_exact_lifecycle_boundaries(self):
         """Nothing before start or after stop is recorded, and every count says so."""
@@ -399,6 +406,151 @@ class EngineContract:
             self.assertEqual((name, footer[name]), (name, 0))
         logical = [r['logical_ns'] for r in records[1:-1]]
         self.assertEqual(logical, sorted(logical))
+
+    def test_session_boundaries_are_exact(self):
+        """Every sample published while capturing is stored once, and no other.
+
+        The log is written under the buffer lock that also publishes and attaches, so
+        the expected population is exact, unlike a check of first-to-last continuity.
+        """
+        for attempt in range(8):
+            with self.subTest(attempt=attempt):
+                buffer, log, done = SampleBuffer(8, 3), [], threading.Event()
+                handle = self.make(max_pending_records=65536)
+                offer = handle._offer_sample
+
+                def logged(value, kind, generation):
+                    log[-1][1] = offer(value, kind, generation)
+                handle._offer_sample = logged
+                state = types.SimpleNamespace(add=lambda value, _: log.append([value['index'], None]))
+
+                def publish():
+                    for i in range(1 << 32):
+                        if done.is_set():
+                            return
+                        buffer.publish(state, row(i), None, 'software_fixture')
+
+                def wait(extra):
+                    target, deadline = len(log) + extra, time.monotonic() + 20
+                    while len(log) < target and time.monotonic() < deadline:
+                        time.sleep(0)
+                thread = threading.Thread(target=publish)
+                thread.start()
+                try:
+                    wait(50)
+                    with buffer._condition:  # As Client.start_capture does.
+                        first = len(log)
+                        buffer._capture = handle
+                    wait(200)
+                    before = len(log) - 1  # The last entry may still be in progress.
+                    s = handle.stop(timeout=20)
+                    with buffer._condition:
+                        after = len(log)
+                    wait(50)
+                finally:
+                    done.set()
+                    thread.join(20)
+                self.assertFalse(thread.is_alive())
+                self.assertTrue(s.complete, s)
+                outcomes = [outcome for _, outcome in log]
+                last = first + outcomes.count(True)
+                self.assertEqual(outcomes, [None] * first + [True] * (last - first) + [False] * (len(log) - last))
+                self.assertTrue(first + 200 <= before <= last <= after < len(log), (first, before, last, after))
+                self.assertEqual((s.offered, s.admitted, s.written), (last - first + 1,) * 3)
+                self.check_file(self.path, [row(i) for i in range(first, last)])
+
+    def test_random_lifecycles(self):
+        """Random operations against the documented state machine; a seed reproduces each one."""
+        allowed = {'recording': {'recording', 'stopping', 'complete', 'cancelled', 'failed', 'incomplete'},
+                   'stopping': {'stopping', 'complete', 'cancelled', 'failed', 'incomplete'}}
+        for seed in range(60):
+            with self.subTest(seed=seed):
+                choose = random.Random(seed)
+                handle = self.make(max_pending_records=choose.choice((1, 2, 64, 1024)),
+                                   flush_records=choose.choice((1, 7, 64)), flush_interval_s=choose.choice((.001, .05)),
+                                   fsync=choose.random() < .2)
+                state, accepted, closed, cancelled, late, values = 'recording', 1, False, False, False, []
+                for _ in range(choose.randrange(1, 120)):
+                    action = choose.choices(('offer', 'invalid', 'stale', 'status', 'poll', 'wait', 'stop', 'cancel'),
+                                            (80, .5, 2, 5, 3, .5, .7, .4))[0]
+                    if action == 'offer':
+                        value = row(len(values), symbol=choose.choice(('IDLE', 'é"\\', '')))
+                        if self.offer(handle, value):
+                            self.assertFalse(closed)
+                            accepted += 1
+                            values.append(value)
+                        closed = handle.status().state != 'recording'
+                    elif action == 'invalid':
+                        self.assertFalse(self.offer(handle, row(nonce=-1)))
+                        closed = True
+                    elif action == 'stale':
+                        before = handle.status().offered
+                        self.assertFalse(handle._offer_sample(row(), 'custom', 4))
+                        self.assertEqual(handle.status().offered, before)
+                    elif action == 'poll':
+                        handle._poll(choose.choice((0, .0005)))
+                    elif action == 'wait':
+                        late = handle.wait(timeout=0).shutdown_error is not None
+                    elif action in ('stop', 'cancel'):
+                        cancel = action == 'cancel'
+                        cancelled = cancelled or (cancel and handle.status().writer_alive)
+                        handle._request_stop(cancel)
+                        closed = True
+                    s = handle.status()
+                    self.coherent(s)
+                    self.assertIn(s.state, allowed.get(state, {state}))  # Final states never change.
+                    self.assertEqual(s.admitted, accepted)
+                    state = s.state
+                s = handle.stop(timeout=20)
+                self.coherent(s)
+                self.assertFalse(s.writer_alive)
+                self.assertEqual(s.pending, 0)
+                self.assertEqual(handle.stop(timeout=0, cancel=True), s)
+                records = self.check_file(self.path)
+                samples = [r['payload'] for r in records if r['kind'] == 'sample']
+                self.assertEqual(samples, [expected(v, 'software_fixture') for v in values[:len(samples)]])
+                self.assertEqual(len(records) - 2, s.written)
+                self.assertEqual(s.complete, s.state == 'complete')
+                if s.primary_error is None and not cancelled:
+                    self.assertEqual(len(samples), len(values))
+                    self.assertEqual(s.complete, not late)
+
+    def test_killed_process_leaves_a_recoverable_prefix(self):
+        code = """if True:
+            import sys
+            sys.path[:0] = sys.argv[1:3]
+            import test_capture_engines as module
+            from pi import CaptureConfig
+            case = getattr(module, sys.argv[3])
+            if hasattr(case, 'setUpClass'):
+                case.setUpClass()
+            handle = case('run').create(sys.argv[4], session_id=module.SID, generation=3,
+                                        config=CaptureConfig(max_pending_records=65536, flush_interval_s=.001))
+            for i in range(1 << 40):
+                if not handle._offer_sample(module.row(i), 'custom', 3):
+                    raise SystemExit(str(handle.status()))
+                while handle.status().pending > 100:
+                    pass
+        """
+        path = Path(self.directory.name) / 'killed'
+        with subprocess.Popen([sys.executable, '-c', code, str(ROOT), str(ROOT / 'tests'), type(self).__name__,
+                               str(path)]) as process:
+            try:
+                deadline = time.monotonic() + 60
+                while (not path.exists() or path.stat().st_size < 200_000) and time.monotonic() < deadline:
+                    self.assertIsNone(process.poll())
+                    time.sleep(.005)
+            finally:
+                process.kill()
+        self.assertEqual(process.returncode, -signal.SIGKILL)
+        with self.assertRaises(CaptureError):
+            CaptureReader(path).verify()  # Never mistaken for a finished capture.
+        target = path.with_name('recovered')
+        recovered = recover_capture(path, target)
+        self.assertGreater(recovered.last_sequence, 200)
+        records = [json.loads(line)['data'] for line in target.read_bytes().splitlines()]
+        self.assertEqual([r['payload']['index'] for r in records if r['kind'] == 'sample'],
+                         list(range(recovered.last_sequence - 1)))
 
     def test_rows_without_a_snapshot_follow_the_same_checks(self):
         for changes, accepted in ((dict(movement_pct=Decimal('1.25')), True), (dict(latency_us=True), True),
@@ -605,6 +757,95 @@ class NativeEngineTests(EngineContract, unittest.TestCase):
         self.assertEqual(*files)
 
 
+class InterfaceTests(unittest.TestCase):
+    def test_header_is_plain_c_and_every_field_matches(self):
+        """Equal struct sizes alone would not notice two swapped fields."""
+        compiler = os.environ.get('CC', 'gcc')
+        if not shutil.which(compiler):
+            self.skipTest('Checking the C header needs a C compiler')
+        structures = (('pb_config', native._Config), ('pb_sample', native._Sample), ('pb_status', native._Status))
+        source = '#include <stdio.h>\n#include "pb_capture.h"\nint main(void) {\n' + ''.join(
+            f'printf("{name} {field} %zu %zu\\n", offsetof({name}, {field}), sizeof((({name} *)0)->{field}));\n'
+            for name, structure in structures for field, _ in structure._fields_) + 'return 0;\n}\n'
+        with tempfile.TemporaryDirectory() as tmp:
+            subprocess.run([compiler, '-std=c11', '-Wall', '-Wextra', '-Wpedantic', '-Werror', f'-I{ROOT / "native"}',
+                            '-x', 'c', '-', '-o', f'{tmp}/layout'], input=source, text=True, check=True)
+            actual = subprocess.run([f'{tmp}/layout'], capture_output=True, text=True, check=True).stdout
+        wanted = ''.join(f'{name} {field} {getattr(structure, field).offset} {getattr(structure, field).size}\n'
+                         for name, structure in structures for field, _ in structure._fields_)
+        self.assertEqual(actual, wanted)
+
+    def test_error_codes_match_the_header(self):
+        header = (ROOT / 'native/pb_capture.h').read_text()
+        codes = dict(re.findall(r'PB_([A-Z_]+) = (\d+)', header))
+        for number, name in enumerate(native._ERRORS):
+            self.assertEqual(codes['OK' if name is None else name.upper()], str(number))
+        for name, number in native._SOURCES.items():
+            self.assertEqual(codes['SOURCE_' + name.upper()], str(number))
+        self.assertEqual(len(codes), len(native._ERRORS) + len(native._SOURCES))
+
+
+class DifferentialTests(unittest.TestCase):
+    """Random captures through both engines. PULSEBRIDGE_DIFFERENTIAL=first:count selects seeds."""
+    def capture(self, engine, path, seed):
+        choose = random.Random(seed)
+        config = CaptureConfig(max_pending_records=choose.choice((4096, 65536)), flush_records=choose.choice((1, 3, 64)),
+                               flush_interval_s=choose.choice((.0005, .05, 5)), fsync=choose.random() < .1,
+                               max_record_bytes=choose.choice((2048, 65536)))
+        handle = engine(path, session_id=SID, generation=1 << choose.randrange(64), config=config)
+        outcomes = []
+        alphabet = 'aZ09 "\\/\b\f\n\r\t\0\x1f\x7f\x80é\u2028\ud7ff\ue000\uffff\U0001f600\U0010ffff\ud800'
+        for i in range(choose.randrange(1, 150)):
+            if choose.random() < .02:
+                time.sleep(choose.random() * .002)
+            text = [''.join(choose.choices(alphabet[:-1], k=choose.choice((0, 1, 5, 60)))) for _ in range(3)]
+            times = sorted(choose.randrange(1 << choose.choice((8, 40, 64))) for _ in range(3))
+            value = row(choose.randrange(1 << 64), request_id=choose.randrange(1 << 32),
+                        sequence=choose.randrange(1 << 32), nonce=choose.randrange(1 << 32), boot_id=text[0],
+                        symbol=text[1], source=text[2], movement_pct=choose.uniform(-9e11, 9e11),
+                        latency_us=choose.uniform(0, 1e15), request_started_ns=times[0], received_ns=times[1],
+                        classified_ns=times[2])
+            if choose.random() < .004:  # At most one of these ends the capture.
+                value.update(choose.choice((dict(nonce=1 << 32), dict(symbol=alphabet[-1]), dict(source='x' * 4097),
+                                            dict(index=-1), dict(latency_us=-1.0), dict(received_ns=1 << 64),
+                                            dict(symbol='x' * 2000), dict(movement_pct=float('nan')))))
+            kind = choose.choice(('physical_usb', 'software_fixture', 'custom'))
+            snapshot = _snapshot_from_row(value, kind, handle.generation)
+            outcomes.append(handle._offer_sample(value if snapshot is None else snapshot, kind, handle.generation))
+        s = handle.stop(timeout=20, cancel=choose.random() < .1)
+        lines = []
+        for line in path.read_bytes().splitlines():
+            body = json.loads(line)['data']
+            body.pop('capture_id')
+            body.pop('logical_ns', None)
+            lines.append(body)
+        result = dict(outcomes=outcomes, primary=s.primary_error, shutdown=s.shutdown_error, cleanup=s.cleanup_error,
+                      state=s.state, offered=s.offered, admitted=s.admitted, rejected=s.rejected, synced=s.synced,
+                      accounted=s.written + s.discarded, recovered=recover_capture(path).reason)
+        if s.complete:
+            result.update(lines=lines, verified=CaptureReader(path).verify().complete)
+        else:  # How far a failing or cancelled writer got is timing; the order is not.
+            result.update(prefix=[line.get('payload') for line in lines[1:-1]])
+        return result
+
+    def test_engines_agree_on_random_captures(self):
+        library = fixture.library()
+        first, count = map(int, os.environ.get('PULSEBRIDGE_DIFFERENTIAL', '0:60').split(':'))
+        states = set()
+        for seed in range(first, first + count):
+            with self.subTest(seed=seed), tempfile.TemporaryDirectory() as tmp:
+                python = self.capture(CaptureHandle, Path(tmp, 'python'), seed)
+                other = self.capture(lambda *a, **k: native.NativeCaptureHandle(library, *a, **k),
+                                     Path(tmp, 'native'), seed)
+                prefixes = [python.pop('prefix', []), other.pop('prefix', [])]
+                shorter = min(map(len, prefixes))
+                self.assertEqual(prefixes[0][:shorter], prefixes[1][:shorter])
+                self.assertEqual(python, other)
+                states.add(python['state'])
+        if count >= 60:
+            self.assertLessEqual({'complete', 'failed', 'cancelled'}, states)
+
+
 def thread_names():
     names = []
     for task in Path('/proc/self/task').iterdir():
@@ -655,8 +896,8 @@ class SelectionTests(unittest.TestCase):
 
     def test_incompatible_libraries_are_refused(self):
         other = self.directory / 'other.so'
-        fixture.builder()
-        subprocess.run(['g++', '-shared', '-fPIC', '-x', 'c++', '-', '-o', str(other)], input='int unrelated;',
+        compiler = fixture.builder().compiler()
+        subprocess.run([*compiler, '-shared', '-fPIC', '-x', 'c++', '-', '-o', str(other)], input='int unrelated;',
                        text=True, check=True)
 
         class Grown(ctypes.Structure):
@@ -693,7 +934,17 @@ class SelectionTests(unittest.TestCase):
         client = Client(ClientConfig(backend='simulator', profile='fast', rate=0, warmup_rate=0, boot_wait=0))
         try:
             client.open()
-            before = client.read_sample(5).index
+            client.read_sample(5)
+            buffer, published = client._buffer, []
+            publish = buffer.publish
+
+            def logged(state, value, *rest, **named):
+                with buffer._condition:  # start_capture attaches under this lock.
+                    publish(state, value, *rest, **named)  # Assigns the index.
+                    published.append((value['index'], buffer._capture is not None))
+            buffer.publish = logged
+            for _ in range(20):
+                client.read_sample(5)
             handle = client.start_capture(path, engine=engine)
             self.assertEqual(handle.engine, engine)
             read = [client.read_sample(5).index for _ in range(200)]
@@ -706,8 +957,10 @@ class SelectionTests(unittest.TestCase):
         self.assertFalse(again.status().writer_alive)  # close() cancelled it.
         stored = [r['payload']['index'] for line in path.read_bytes().splitlines()
                   if (r := json.loads(line)['data'])['kind'] == 'sample']
-        self.assertEqual(stored, list(range(stored[0], stored[0] + len(stored))))
-        self.assertGreater(stored[0], before)  # Published before the capture began.
+        attached = [index for index, capturing in published if capturing]
+        self.assertFalse(published[0][1])
+        self.assertEqual(stored, attached[:len(stored)])  # From the very first one, with none missing.
+        self.assertGreater(len(attached), len(stored))  # And none after stop.
         self.assertGreaterEqual(stored[-1], read[-1])
         self.assertGreater(after, read[-1])  # Stopping a capture leaves acquisition running.
         self.assertEqual(CaptureReader(path).verify().records, s.written)

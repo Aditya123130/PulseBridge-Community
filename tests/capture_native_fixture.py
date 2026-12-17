@@ -23,11 +23,11 @@ IDENTITY = '12345678-1234-5678-1234-567812345678'
 
 
 def builder():
-    if not sys.platform.startswith('linux') or not shutil.which('g++'):
-        raise unittest.SkipTest('Building the native capture engine needs Linux and g++')
     spec = importlib.util.spec_from_file_location('pulsebridge_native_build', ROOT / 'native/build.py')
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    if not sys.platform.startswith('linux') or not shutil.which(module.compiler()[0]):
+        raise unittest.SkipTest('Building the native capture engine needs Linux and a C++20 compiler')
     return module
 
 
@@ -52,7 +52,7 @@ def build_check(output, *, sanitize=None, source=ROOT / 'native'):
     flags = ['-static-libstdc++']
     if sanitize is not None:
         flags += [f'-fsanitize={sanitize}', '-fno-omit-frame-pointer']
-    subprocess.run(['g++', '-std=c++20', '-O1', '-g', '-Wall', '-Wextra', '-pthread', *flags, f'-I{source}',
+    subprocess.run([*builder().compiler(), '-std=c++20', '-O1', '-g', '-Wall', '-Wextra', '-pthread', *flags, f'-I{source}',
                     str(ROOT / 'tests/native/capture_engine_check.cpp'), '-o', str(output),
                     *(f'-Wl,--wrap={name}' for name in ('write', 'fsync', 'close', 'pthread_create'))], check=True)
     return output

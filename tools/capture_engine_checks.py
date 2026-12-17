@@ -19,6 +19,7 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 ENGINE, ADAPTER, JSON = 'native/capture_engine.cpp', 'pi/_capture_native.py', 'native/json.h'
 NATIVE, PROGRAM = 'NativeEngineTests.', 'NativeFaultTests.test_fault_injection_program'
+EXACT, LAYOUT = NATIVE + 'test_session_boundaries_are_exact', 'InterfaceTests.test_header_is_plain_c_and_every_field_matches'
 
 # name, file, original text, defect, test that must fail
 DEFECTS = (
@@ -64,6 +65,33 @@ DEFECTS = (
      'SelectionTests.test_incompatible_libraries_are_refused'),
     ('native failure hidden by fallback', 'pi/capture_selection.py', "        if engine == 'native':", '        if False:',
      'SelectionTests.test_every_unusable_library_falls_back_with_its_reason'),
+    ('record limit off by one', ENGINE, 'if (size > config_.max_record_bytes)', 'if (size >= config_.max_record_bytes)', PROGRAM),
+    ('byte limit off by one', ENGINE, 'size > config_.max_pending_bytes', 'size >= config_.max_pending_bytes', PROGRAM),
+    ('file limit off by one', ENGINE, 'kControlReserve > config_.max_file_bytes', 'kControlReserve >= config_.max_file_bytes',
+     PROGRAM),
+    ('duration limit off by one', ENGINE, 'logical <= config_.max_duration_ns', 'logical < config_.max_duration_ns', PROGRAM),
+    ('high-water bytes not kept', ENGINE, '        high_bytes_ = std::max(high_bytes_, pending_bytes_);\n', '', PROGRAM),
+    ('saved tail repeats written bytes', ENGINE, '        buffer_.erase(0, done);\n', '        if (ok) buffer_.clear();\n', PROGRAM),
+    ('stop does not wake the writer', ENGINE, '        cancelled_ = cancelled_ || cancel;\n        wake_.notify_all();\n',
+     '        cancelled_ = cancelled_ || cancel;\n', PROGRAM),
+    ('later error replaces the first', ENGINE, 'if (primary_ == PB_OK) primary_ = code;', 'primary_ = code;',
+     NATIVE + 'test_stalled_writer_hits_queue_limit_without_blocking_acquisition'),
+    ('sequence number repeated', ENGINE, 'pb::append_integer(out, admitted_ + 1);', 'pb::append_integer(out, admitted_);',
+     NATIVE + 'test_complete_capture_is_canonical_and_verifies'),
+    ('running engine destroyed', ENGINE, 'if (pb_engine_join(engine, 0, 0) == 0) return EBUSY;',
+     'if (pb_engine_join(engine, 0, 0) == 0) return 0;', NATIVE + 'test_destroy_refuses_a_running_writer'),
+    ('sample captured twice', 'pi/session.py', '                capture._offer_sample(row, source_kind, self._generation)\n',
+     '                capture._offer_sample(row, source_kind, self._generation)\n' * 2, EXACT),
+    ('first sample after attaching skipped', 'pi/session.py',
+     '            if capture is not None:\n                # Fixed',
+     '            if capture is not None and getattr(self, "seen", None) is not capture:\n'
+     '                self.seen = capture\n            elif capture is not None:\n                # Fixed', EXACT),
+    ('interface version not compared', ADAPTER, '!= ABI_VERSION', '== 0', 'SelectionTests.test_incompatible_libraries_are_refused'),
+    ('two status fields swapped', 'native/pb_capture.h', 'offered, admitted, rejected,', 'offered, rejected, admitted,', LAYOUT),
+    ('error codes shifted', ADAPTER, "'queue_limit',\n", "'byte_limit',\n", 'InterfaceTests.test_error_codes_match_the_header'),
+    ('time stamps truncated', ENGINE, 'number(",\\"received_ns\\":", s.received_ns);',
+     'number(",\\"received_ns\\":", static_cast<std::uint32_t>(s.received_ns));',
+     'DifferentialTests.test_engines_agree_on_random_captures'),
 )
 
 
@@ -122,7 +150,7 @@ def sanitizers(results):
             preload = subprocess.run(['g++', f'-print-file-name={runtime}'], capture_output=True, text=True,
                                      check=True).stdout.strip()
             # CPython itself keeps allocations until exit, so leaks are checked by the program above.
-            contract = tests(ROOT, ['NativeEngineTests'], {
+            contract = tests(ROOT, ['NativeEngineTests', 'DifferentialTests'], {
                 **env, 'ASAN_OPTIONS': 'detect_leaks=0:halt_on_error=1', 'LD_PRELOAD': preload,
                 'PULSEBRIDGE_TEST_CAPTURE_LIBRARY': str(library)})
             shutil.copytree(ROOT / 'native', tmp / 'native')
@@ -145,16 +173,59 @@ def sanitizers(results):
     return good
 
 
+def coverage(results):
+    """Lines and branches of the engine reached by the C++ check and the Python tests."""
+    sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
+    import capture_native_fixture as fixture
+    with tempfile.TemporaryDirectory() as name:
+        tmp = Path(name)
+        flags = ['-std=c++20', '-O0', '--coverage', '-pthread', '-fPIC', '-I' + str(ROOT / 'native')]
+        data = []
+        for label, source, extra in (
+                ('library', ROOT / ENGINE, ['-shared']),
+                ('program', ROOT / 'tests/native/capture_engine_check.cpp',
+                 ['-static-libstdc++', *(f'-Wl,--wrap={call}' for call in ('write', 'fsync', 'close', 'pthread_create'))])):
+            (tmp / label).mkdir()
+            subprocess.run(['g++', *flags, '-c', str(source), '-o', f'{label}/unit.o'], cwd=tmp, check=True)
+            subprocess.run(['g++', *flags, f'{label}/unit.o', *extra, '-o', f'{label}/output'], cwd=tmp, check=True)
+        program = fixture.run_check(tmp / 'program/output', tmp / 'files')
+        contract = tests(ROOT, ['NativeEngineTests', 'DifferentialTests'],
+                         {'PULSEBRIDGE_TEST_CAPTURE_LIBRARY': str(tmp / 'library/output')})
+        lines, branches = {}, {}
+        for label in ('library', 'program'):
+            output = subprocess.run(['gcov', '-b', '-c', '--json-format', '--stdout', 'unit.o'], cwd=tmp / label, check=True,
+                                    capture_output=True, text=True).stdout
+            data += [file for text in output.splitlines() for file in json.loads(text)['files']]
+        for file in data:
+            base = Path(file['file']).name
+            if base not in ('capture_engine.cpp', 'json.h', 'sha256.h'):
+                continue
+            for line in file['lines']:
+                key = base, line['line_number']
+                lines[key] = lines.get(key, 0) + line['count']
+                for number, branch in enumerate(line['branches']):
+                    if not branch['throw']:  # Exception edges the compiler adds to ordinary calls.
+                        branches[key + (number,)] = branches.get(key + (number,), 0) + branch['count']
+    missed = sorted('%s:%d' % key for key, count in lines.items() if not count)
+    results['coverage'] = item = dict(
+        program_passes=program.returncode == 0, contract_passes=contract.returncode == 0,
+        lines=len(lines), lines_reached=len(lines) - len(missed), missed_lines=missed, branches=len(branches),
+        branches_reached=sum(map(bool, branches.values())),
+        missed_branches=sorted({'%s:%d' % key[:2] for key, count in branches.items() if not count}))
+    print(json.dumps(item), flush=True)
+    return item['program_passes'] and item['contract_passes']
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--out', type=Path, required=True)
-    parser.add_argument('--only', choices=('sanitizers', 'defects'))
+    parser.add_argument('--only', choices=('sanitizers', 'defects', 'coverage'))
     args = parser.parse_args()
     started = time.monotonic()
     results = dict(python=platform.python_version(), platform=platform.platform(),
                    compiler=subprocess.run(['g++', '--version'], capture_output=True, text=True,
                                            check=True).stdout.splitlines()[0])
-    passed = [run(results) for run in (sanitizers, defects) if args.only in (None, run.__name__)]
+    passed = [run(results) for run in (sanitizers, defects, coverage) if args.only in (None, run.__name__)]
     results.update(passed=all(passed), seconds=round(time.monotonic() - started))
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(results, indent=2) + '\n')
