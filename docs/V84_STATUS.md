@@ -40,23 +40,28 @@ It is not production-qualified and has had no independent review.
 
 | Platform | State |
 |---|---|
-| Linux x86-64, CPython 3.10–3.14 | Built and tested locally, only under WSL2, with glibc 2.43. The library needs glibc 2.38 or newer. |
-| Linux ARM64, including Raspberry Pi | Not built or tested. Not supported; the Python engine is used. |
-| Windows and macOS | No native engine. |
+| Linux x86-64, CPython 3.10–3.14 | Built and tested locally, only under WSL2. |
+| Linux ARM64, including 64-bit Raspberry Pi OS | Builds, and runs under emulation. Never run on an ARM64 machine, so not supported yet. |
+| 32-bit ARM, Windows and macOS | No native engine; the Python engine is used. |
 
-A locally built wheel carries the `linux_x86_64` tag and is not a portable `manylinux` wheel.
+A locally built wheel carries the `linux_x86_64` tag and needs the glibc of the machine that
+built it (2.38 or newer on the development machine). [Capture](CAPTURE.md) describes a portable
+build for glibc 2.28, which has been tried on x86-64 and on emulated ARM64.
 
-Provisional simulator results on that machine, from 72 paired rounds of 1,500 samples and
-24 of 6,000, against the V8.4 acceptance limits (upper one-sided 95% bound of the paired median):
+Provisional simulator results on that machine, measured on 17 December 2026 at commit `9616acc`
+with captures on disk, from 72 paired rounds of 1,500 samples and 24 of 6,000, against the V8.4
+acceptance limits (upper one-sided 95% bound of the paired median):
 
 | Limit | Native engine | Python engine |
 |---|---:|---:|
-| Read-throughput loss at most 15% | 11.6% and 11.4% | 31.4% and 31.9% |
-| Added CPU per sample at most 30% | 16.8% and 16.6% | 52.4% and 53.0% |
+| Read-throughput loss at most 15% | 11.3% and 11.9% | 31.5% and 31.9% |
+| Added CPU at most 30%, with stop and flush | 16.3% and 16.7% | 51.6% and 52.8% |
 
-Four of the 96 native rounds were above 15% on their own. The machine failed a Windows
-memory test and is not a controlled measurement host, so these limits stay open until the
-measurements are repeated on stable native Linux and on a physical device.
+Eight of those 96 native rounds were above 15% on their own, and one of 72 more on a RAM disk.
+The preferred 10% loss is not met: most of the remaining cost is waking the writer thread for
+each record. The machine failed a Windows memory test and is not a controlled measurement host,
+so these limits stay open until the measurements are repeated on stable native Linux and on a
+physical device. [Qualifying the capture engines](CAPTURE_QUALIFICATION.md) has the steps.
 
 ## What remains unresolved
 
