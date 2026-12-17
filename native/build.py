@@ -21,7 +21,7 @@ WARNINGS = ('-Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wsign-conversion -W
             '-Wold-style-cast -Werror').split()
 FLAGS = ['-std=c++20', '-O2', '-g0', '-fPIC', '-pthread', '-fvisibility=hidden', '-fstack-protector-strong',
          f'-ffile-prefix-map={HERE}=.']
-LINK = ['-shared', '-static-libstdc++', '-static-libgcc', '-Wl,--exclude-libs,ALL', '-Wl,--no-undefined',
+LINK = ['-shared', '-static-libstdc++', '-static-libgcc', '-Wl,--no-undefined',
         '-Wl,-z,relro,-z,now', '-Wl,--version-script=exports.map', '-Wl,--build-id=none', '-Wl,-s']
 
 
