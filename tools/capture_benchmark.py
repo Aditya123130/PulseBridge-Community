@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Paired capture benchmark of the integrated engines through the public Client.
 
-Results describe one host and the simulator, not a device. Every run is a fresh
+Results describe one host, and without --port the simulator, not a device. Every run is a fresh
 process. A round runs each arm once in random order, and the arm "none-again"
 repeats the run without capture: its "loss" is the noise of the host itself.
 
@@ -25,7 +25,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 ARMS = ('none', 'none-again', 'python', 'native')
 LIMITS = (15, 10, 5)
-SCREENS = dict(throughput_loss=15, cpu_overhead=30)  # V8.4 acceptance limits S01 and S02.
+SCREENS = dict(throughput_loss=15, cpu_overhead=30, complete_cpu_overhead=30)  # V8.4 acceptance limits S01 and S02.
 PERCENTILES = (50, 95, 99, 99.9)
 
 
@@ -43,14 +43,16 @@ def native(handle):
     return handle.native_counters() if handle is not None and handle.engine == 'native' else {}
 
 
-def client_run(engine, samples):
+def client_run(engine, samples, port=None):
     """Unpaced acquisition: cost per sample between two observed sample indexes."""
     from pi import CaptureReader, Client, ClientConfig
     with tempfile.TemporaryDirectory() as directory:
-        client = Client(ClientConfig(backend='simulator', profile='fast', rate=0, warmup_rate=0, boot_wait=0))
+        where = dict(backend='serial', port=port) if port else dict(backend='simulator', boot_wait=0)
+        client = Client(ClientConfig(profile='fast', rate=0, warmup_rate=0, **where))
         try:
             client.open()
             path = Path(directory) / 'capture'
+            total_cpu, accepted = time.process_time(), client.metrics().accepted
             handle = client.start_capture(path, engine=engine) if engine else None
             for _ in range(300):
                 client.read_sample(5)
@@ -65,10 +67,14 @@ def client_run(engine, samples):
             result = dict(us=wall * 1e6 / count, cpu_us=cpu * 1e6 / count, rss_kib=rss,
                           switches=(after.ru_nvcsw - usage.ru_nvcsw) / count,
                           preempted=(after.ru_nivcsw - usage.ru_nivcsw) / count)
+            # Includes starting, draining, flushing and closing the capture.
+            result['complete_cpu_us'] = (time.process_time() - total_cpu) * 1e6 / (client.metrics().accepted - accepted)
             if handle:
                 counters = native(handle)
                 begin = time.perf_counter()
                 status = handle.stop(timeout=10)
+                result['complete_cpu_us'] = (time.process_time() - total_cpu) * 1e6 / (
+                    client.metrics().accepted - accepted)
                 result['stop_ms'] = (time.perf_counter() - begin) * 1e3
                 if not status.complete or CaptureReader(path).verify().records != status.written:
                     raise RuntimeError(f'incomplete capture: {status}')
@@ -130,7 +136,8 @@ def run(args):
             for position, arm in enumerate(random.sample(arms, len(arms))):
                 load = os.getloadavg()[0]
                 child = subprocess.run([sys.executable, '-B', __file__, 'one', '--mode', args.mode, '--arm', arm,
-                                        '--samples', str(args.samples)], capture_output=True, text=True, timeout=300)
+                                        '--samples', str(args.samples)] + (['--port', args.port] if args.port else []),
+                                       capture_output=True, text=True, timeout=300)
                 if child.returncode:
                     raise SystemExit(child.stderr)
                 print(json.dumps(dict(round=number, position=position, arm=arm, load=load,
@@ -185,9 +192,14 @@ def report(args):
                 out['throughput_loss_pct'][arm].update(extra_cpu_pct=round(statistics.median(extra), 2),
                                                        extra_cpu_ci95=interval(extra))
                 bounds = dict(throughput_loss=upper_bound(loss), cpu_overhead=upper_bound(extra))
+                if all('complete_cpu_us' in item[arm] for item in rounds):
+                    complete = [100 * (item[arm]['complete_cpu_us'] / item['none']['complete_cpu_us'] - 1)
+                                for item in rounds]
+                    out['throughput_loss_pct'][arm]['extra_complete_cpu_pct'] = round(statistics.median(complete), 2)
+                    bounds['complete_cpu_overhead'] = upper_bound(complete)
                 out.setdefault('acceptance_screens', {})[arm] = {
                     key: dict(upper_95=bounds[key], limit=limit, within=bounds[key] <= limit)
-                    for key, limit in SCREENS.items()}
+                    for key, limit in SCREENS.items() if key in bounds}
         # Averaging both no-capture runs halves the baseline's share of the noise; secondary only.
         out['loss_against_mean_baseline_pct'] = {}
         for arm in ('native', 'python'):
@@ -206,6 +218,7 @@ def main():
         command = commands.add_parser(name)
         command.add_argument('--mode', choices=('client', 'offer'), default='client')
         command.add_argument('--samples', type=int, default=3000)
+        command.add_argument('--port', help='serial port of a device for client mode; default is the simulator')
         if name == 'run':
             command.add_argument('--rounds', type=int, default=24)
             command.add_argument('--seed', type=int, default=1)
@@ -216,7 +229,8 @@ def main():
     args = parser.parse_args()
     if args.command == 'one':
         engine = None if args.arm.startswith('none') else args.arm
-        print(json.dumps((client_run if args.mode == 'client' else offer_run)(engine, args.samples)))
+        print(json.dumps(client_run(engine, args.samples, args.port) if args.mode == 'client'
+                         else offer_run(engine, args.samples)))
     else:
         (run if args.command == 'run' else report)(args)
 
