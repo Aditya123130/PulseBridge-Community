@@ -171,6 +171,10 @@ class CaptureHandle:
     Pending includes the in-flight encoded line. Rejected/closed offers never
     enter the admitted population. Queue pressure fails capture, not acquisition.
     """
+    # Which engine runs this capture, and why "auto" did not choose the native one.
+    engine = 'python'
+    engine_fallback: str | None = None
+
     def __init__(self, path, *, session_id, generation, config=None):
         self.config = config if config is not None else CaptureConfig()
         if not isinstance(self.config, CaptureConfig):

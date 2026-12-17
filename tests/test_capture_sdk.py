@@ -111,7 +111,8 @@ class CaptureSDKTests(unittest.TestCase):
                 self.assertTrue(release.wait(3))
                 return BlockedClose(opened(path))
             def start():
-                try:c.start_capture(Path(d)/'capture')
+                # The blocked file only reaches the Python engine; test_capture_engines covers native.
+                try:c.start_capture(Path(d)/'capture',engine='python')
                 except Exception as error:errors.append(error)
             with patch.object(capture,'_open_output',output):
                 thread=threading.Thread(target=start)

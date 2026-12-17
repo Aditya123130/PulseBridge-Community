@@ -84,7 +84,8 @@ class CaptureRecordCompletionTests(unittest.TestCase):
     def test_slow_successful_finish_is_complete(self):
         opened = capture._open_output
         with patch.object(capture, '_open_output', lambda path: SlowCloseFile(opened(path), .8)):
-            code, report, error = self.record('--seconds', '5', '--samples', '2')
+            # The slow file only reaches the Python engine; test_capture_engines covers native.
+            code, report, error = self.record('--seconds', '5', '--samples', '2', '--engine', 'python')
         self.assertEqual(code, 0, report)
         self.assertTrue(report['data']['complete'])
         self.assertIsNone(report['data']['shutdown_error'])

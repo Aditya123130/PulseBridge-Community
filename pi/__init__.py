@@ -20,6 +20,7 @@ from .capture_models import (
     CaptureLimitError,
 )
 from .capture import CaptureHandle
+from .capture_selection import capture_engines
 from .capture_format import CaptureReader, recover_capture
 
 from .replay_models import (ReplayConfig, ReplayError, ReplayTimeout, ReplayEvent,

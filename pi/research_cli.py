@@ -58,7 +58,7 @@ def _parser(command):
     parser = Parser(prog='pulsebridge ' + command, description=__doc__)
     parser.add_argument('--json', action='store_true', help='Single versioned JSON object (also the default).')
     if command in ('capture', 'diagnostics', 'evidence'):
-        choices = {'capture': ('record', 'inspect', 'verify', 'recover', 'export'),
+        choices = {'capture': ('record', 'inspect', 'verify', 'recover', 'export', 'engines'),
                    'diagnostics': ('analyze', 'compare'), 'evidence': ('export', 'verify')}
         parser.add_argument('action', choices=choices[command])
     parser.add_argument('--input', type=Path, help='Explicit input capture, result, observation or evidence JSON.')
@@ -78,6 +78,8 @@ def _parser(command):
     for name in ('rate', 'warmup-rate', 'threshold', 'boot-wait'):
         parser.add_argument('--' + name, type=float, default=argparse.SUPPRESS)
     parser.add_argument('--max-bytes', type=_integer(1, 1 << 30), default=256 * 1024 * 1024)
+    parser.add_argument('--engine', choices=('auto', 'python', 'native'), default='auto',
+                        help='Capture engine; auto prefers native and falls back to python if it is unavailable.')
     parser.add_argument('--first', type=_integer(1, (1 << 64) - 1), default=1)
     parser.add_argument('--last', type=_integer(1, (1 << 64) - 1))
     parser.add_argument('--max-records', type=_integer(1, 10000), default=10000)
@@ -104,7 +106,8 @@ def _validate_options(command, args, argv):
     allowed = {
         ('metrics', None): acquisition | output,
         ('events', None): acquisition | output | {'--session-id'},
-        ('capture', 'record'): acquisition | {'--output', '--max-bytes'},
+        ('capture', 'record'): acquisition | {'--output', '--max-bytes', '--engine'},
+        ('capture', 'engines'): set(),
         ('capture', 'inspect'): {'--input'},
         ('capture', 'verify'): {'--input'},
         ('capture', 'recover'): {'--input', '--output'},
@@ -181,6 +184,10 @@ def _acquire(args, recording, cancelled, *, event_mode=False):
                  ('backend', 'port', 'profile', 'board_profile', 'rate', 'warmup_rate', 'threshold', 'boot_wait')
                  if hasattr(args, key)}
     config = ClientConfig.from_sources(args.config, overrides=overrides)
+    if recording and args.engine == 'native':
+        from . import capture_engines
+        if not capture_engines()['native']:
+            raise CommandError('capture_engine_unavailable', 3)
     client = Client(config)
     handle = None
     status = None
@@ -198,7 +205,7 @@ def _acquire(args, recording, cancelled, *, event_mode=False):
         if recording:
             seconds, limit = _capture_window(args.seconds)
             handle = client.start_capture(args.output, config=CaptureConfig(max_file_bytes=args.max_bytes,
-                                                                          max_duration_s=limit))
+                                                                          max_duration_s=limit), engine=args.engine)
         deadline = time.monotonic() + seconds
         while time.monotonic() < deadline and (args.samples is None or count < args.samples):
             if cancelled.is_set():
@@ -288,6 +295,9 @@ def _run(command, args, cancelled):
             raise CommandError('invalid_session_filter')
         result = _acquire(args, command == 'capture', cancelled, event_mode=command == 'events')
         return result if command == 'capture' else _publish(args, result, cancel_event=cancelled)
+    if command == 'capture' and action == 'engines':
+        from . import capture_engines
+        return dict(format='pulsebridge.capture.engines', schema_version=1, **capture_engines())
     if command == 'capture':
         _require(args, 'input')
         if action == 'inspect':

@@ -458,14 +458,19 @@ class Client:
                                                       "last_activity_age_ns": age_ns, "link": link,
                                                       "timeouts": timeouts})
 
-    def start_capture(self, path, *, config=None):
+    def start_capture(self, path, *, config=None, engine='auto'):
         """Start one bounded decoded capture without consuming application samples.
 
         A trusted-local filesystem path is explicit and exclusively created.
         Failure to capture never becomes a transport failure. A live old writer
         must terminate before replacement or acquisition restart.
+
+        engine is "auto", "python" or "native". "auto" uses the native engine when
+        it is installed and compatible, else the Python one; the handle's engine and
+        engine_fallback say which and why. "native" raises CaptureError instead of
+        falling back. Both write the same format with the same accounting.
         """
-        from .capture import CaptureHandle
+        from .capture_selection import open_capture
         with self._capture_gate:
             with self._lock:
                 if self._phase != "open":
@@ -475,7 +480,7 @@ class Client:
                 generation = self._generation
                 session_id = self._observations._session_id
                 buffer = self._buffer
-            capture = CaptureHandle(path, session_id=session_id, generation=generation, config=config)
+            capture = open_capture(path, session_id=session_id, generation=generation, config=config, engine=engine)
             with self._lock:
                 stale = self._phase != "open" or self._generation != generation
                 # Retain ownership even if close overtook filesystem startup.
