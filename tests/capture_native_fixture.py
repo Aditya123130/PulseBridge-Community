@@ -27,6 +27,8 @@ def builder():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     if not sys.platform.startswith('linux') or not shutil.which(module.compiler()[0]):
+        if os.environ.get('PULSEBRIDGE_REQUIRE_NATIVE') == '1':
+            raise RuntimeError('This run must test the native capture engine, but there is no compiler for it')
         raise unittest.SkipTest('Building the native capture engine needs Linux and a C++20 compiler')
     return module
 

@@ -28,6 +28,8 @@ jobs:
       - run: python -m pyright
       - name: Complete regression suite
         shell: bash
+        env:
+          PULSEBRIDGE_REQUIRE_NATIVE: '1'
         run: python -m coverage run --branch --source=pi -m unittest discover -s tests -p 'test_*.py' -v 2>&1 | tee test-results.log
       - run: python -m coverage report
       - run: python -m coverage json
@@ -104,8 +106,44 @@ jobs:
           ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
           UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
         run: python tools/native_sanitizers.py --out native-results
-      - name: Native capture engine under sanitizers and with planted defects
+      - name: Native capture engine under sanitizers, with planted defects, and its coverage
         run: python tools/capture_engine_checks.py --out native-results/capture-engine.json
+  native-capture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - python: '3.10'
+            compiler: g++
+          - python: '3.14'
+            compiler: clang++
+    env:
+      CXX: ${{ matrix.compiler }}
+      PULSEBRIDGE_REQUIRE_NATIVE: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m pip install '.[test]'
+      - run: python native/build.py
+      - name: The native engine must be the default here
+        run: python -c "import pi; e=pi.capture_engines(); print(e); assert e['auto'] == 'native'"
+      - name: Complete regression suite with the native engine as default
+        run: python -m unittest discover -s tests -p 'test_*.py'
+      - name: Both engines for one minute each
+        run: |
+          for engine in native python; do
+            python tools/capture_endurance.py run --engine $engine --seconds 60 --interval 10 --out endurance-$engine.jsonl
+          done
+      - name: Installed native wheel outside source checkout
+        run: |
+          PULSEBRIDGE_BUILD_NATIVE=1 python -m build --wheel --outdir native-dist
+          python -m pip install --force-reinstall --no-deps native-dist/*.whl
+          cd "$(mktemp -d)"
+          python -c "import pulsebridge; e=pulsebridge.capture_engines(); print(e); assert e['auto'] == 'native'"
   target-firmware:
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
@@ -165,6 +203,21 @@ jobs:
       - name: Complete ARM64 regression suite
         shell: bash
         run: python -m unittest discover -s tests -p 'test_*.py' -v 2>&1 | tee arm64-test-results.log
+      - name: ARM64 native capture engine, as default for the whole suite
+        env:
+          PULSEBRIDGE_REQUIRE_NATIVE: '1'
+        shell: bash
+        run: |
+          python native/build.py
+          python -c "import pi; e=pi.capture_engines(); print(e); assert e['auto'] == 'native'"
+          python -m unittest discover -s tests -p 'test_*.py' -v 2>&1 | tee arm64-native-test-results.log
+          python tools/capture_engine_checks.py --only sanitizers --out arm64-native-sanitizers.json
+          python tools/capture_endurance.py run --engine native --seconds 60 --interval 10 --out arm64-endurance.jsonl
+          PULSEBRIDGE_BUILD_NATIVE=1 python -m build --wheel --outdir native-dist
+          python -m venv "$RUNNER_TEMP/native"
+          "$RUNNER_TEMP/native/bin/python" -m pip install pyserial native-dist/*.whl
+          cd "$RUNNER_TEMP"
+          native/bin/python -c "import pulsebridge; e=pulsebridge.capture_engines(); print(e); assert e['auto'] == 'native'"
       - name: Installed ARM64 research workflow outside checkout
         run: |
           python -m build
@@ -179,6 +232,9 @@ jobs:
           path: |
             ${{ runner.temp }}/installed-arm64-research/
             arm64-test-results.log
+            arm64-native-test-results.log
+            arm64-native-sanitizers.json
+            arm64-endurance.jsonl
             dist/*.whl
             dist/*.tar.gz
           if-no-files-found: error
