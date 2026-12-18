@@ -235,6 +235,47 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+  compatibility:
+    name: Capture files between 8.3.0 and this commit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      OUT: evidence/compatibility
+      V83_COMMIT: caabe2dfe6fe3c25a79cbf2826d19b0b5cc07194  # v8.3.0-community
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
+        with:
+          python-version: '3.12'
+      - name: Source identity and environment
+        run: python tools/qualification_environment.py --expect-commit "$EXPECTED_COMMIT" --out "$OUT/environment.json"
+      - name: Check out the published 8.3.0 baseline beside it
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          ref: caabe2dfe6fe3c25a79cbf2826d19b0b5cc07194
+          path: v83
+          persist-credentials: false
+      - name: Install 8.3.0 and this commit (native engine) in separate environments
+        run: |
+          test "$(git -C v83 rev-parse HEAD)" = "$V83_COMMIT"
+          python -m venv "$RUNNER_TEMP/v83" && "$RUNNER_TEMP/v83/bin/pip" install ./v83 2>&1 | tee "$OUT/install-v83.log"
+          python -m venv "$RUNNER_TEMP/v84"
+          PULSEBRIDGE_BUILD_NATIVE=1 "$RUNNER_TEMP/v84/bin/pip" install . 2>&1 | tee "$OUT/install-v84.log"
+      - name: Each version verifies the files the other writes
+        working-directory: ${{ runner.temp }}
+        run: |
+          python "$GITHUB_WORKSPACE/tools/capture_compatibility.py" --old-cli "$RUNNER_TEMP/v83/bin/pulsebridge" \
+            --new-cli "$RUNNER_TEMP/v84/bin/pulsebridge" --out "$GITHUB_WORKSPACE/$OUT/compatibility.json"
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: evidence-compatibility
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 30
+
   wheels:
     name: Distribution on ${{ matrix.arch }}
     runs-on: ${{ matrix.runner }}
@@ -393,7 +434,7 @@ jobs:
   summary:
     name: Evidence summary and checksums
     if: always()
-    needs: [static, suite, native, differential, wheels, provenance, benchmark-smoke, endurance]
+    needs: [static, suite, native, differential, compatibility, wheels, provenance, benchmark-smoke, endurance]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -411,7 +452,7 @@ jobs:
           import json, os
           needs = json.loads(os.environ['NEEDS'])
           results = {job: value['result'] for job, value in sorted(needs.items())}
-          required = ['static', 'suite', 'native', 'differential', 'wheels']
+          required = ['static', 'suite', 'native', 'differential', 'compatibility', 'wheels']
           summary = dict(expected_commit=os.environ['EXPECTED_COMMIT'], run=os.environ['RUN_URL'],
                          attempt=os.environ['GITHUB_RUN_ATTEMPT'], results=results,
                          required_stages_passed=all(results.get(job) == 'success' for job in required),
