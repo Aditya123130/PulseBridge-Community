@@ -4,8 +4,8 @@ Fault contract and algorithm version1 are explicitly opt-in local reliability
 experiments on complete, strictly validated decoded capture schema1. They do not
 touch live acquisition, rewrite source integrity metadata, or simulate physical
 USB/UART/electrical failures. Every FaultEvent is derived experimental data.
-This delivered V8.3 contract remains unchanged by the unpublished V8.4 work;
-see [version-specific status](V84_STATUS.md).
+This contract was delivered in V8.3 and is unchanged in V8.4.0;
+see [V8.4 status](V84_STATUS.md).
 
 ```python
 from pulsebridge import FaultCampaign, FaultSession, ReplaySource

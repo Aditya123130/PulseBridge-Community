@@ -1,6 +1,6 @@
 # Community research workflows
 
-These workflows are part of the published V8.3 baseline. Unpublished V8.4 qualification and the unpromoted snapshot experiment are tracked separately in [version-specific status](V84_STATUS.md). Existing commands and SDK behavior are preserved. Read [CLI.md](CLI.md), [EVIDENCE.md](EVIDENCE.md), [STUDIO.md](STUDIO.md), [CAPTURE.md](CAPTURE.md), [REPLAY.md](REPLAY.md), [FAULTS.md](FAULTS.md) and [DIAGNOSTICS.md](DIAGNOSTICS.md).
+These workflows were introduced in V8.3 and are included in V8.4.0; see [V8.4 status](V84_STATUS.md). Existing commands and SDK behavior are preserved. Read [CLI.md](CLI.md), [EVIDENCE.md](EVIDENCE.md), [STUDIO.md](STUDIO.md), [CAPTURE.md](CAPTURE.md), [REPLAY.md](REPLAY.md), [FAULTS.md](FAULTS.md) and [DIAGNOSTICS.md](DIAGNOSTICS.md).
 
 ## Installed SDK workflow
 
@@ -44,7 +44,7 @@ An export receipt complete means all documented writes/optionalfsync/close and f
 
 The existing Experiments/Evidence views retain at most4 complete/partial result summaries per browser owner, with explicit eviction. Close archives actual consumed-output fingerprints after resource cleanup succeeds;16display previews are not used to reconstruct evidence. Execution counters are the snapshot taken before close, while cleanup_complete reports the separate successful cleanup. Pending counts in a partial snapshot do not describe the later post-close queue. Compare/export accepts only that browser's retained IDs. Artifacts are fixed-name JSON/bundle data via the existing authenticated POST, max40KiB raw to preserve action/envelope limits; oversized results reject rather than truncate. Browser download requested is not proof of OS save completion or durability. Large selected-record exports and general bundle verification are CLI/SDK-only; there is no arbitrary filesystem/download route.
 
-Qualification is tied to exact source revisions: historical V8.3 hosted results do not qualify changed V8.4 code. Physical hardware, additional browser engines, full WCAG, extended endurance and LTS/2.0 remain separately scoped. Dependabot clearance is not inferred from local scanners. Major performance work remainsV8.4; no physical latency improvement or SLA is claimed.
+Qualification is tied to exact source revisions: historical V8.3 hosted results do not qualify changed V8.4 code. Physical hardware, additional browser engines, full WCAG, extended endurance and LTS/2.0 remain separately scoped. Dependabot clearance is not inferred from local scanners. V8.4 performance acceptance is deferred; no physical latency improvement or SLA is claimed.
 
 ## Raw descriptor close failures
 

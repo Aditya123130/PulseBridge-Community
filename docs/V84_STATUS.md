@@ -1,13 +1,81 @@
-# Version-specific qualification status
+# V8.4 qualification status
 
-V8.3.0 Community is the published baseline at commit
-`caabe2dfe6fe3c25a79cbf2826d19b0b5cc07194`, tree
-`7d213d3ed2868ff23552fba64cd93bac9dc7fe0c`.
-V8.4.0 is a **hosted-qualified software release** of performance engineering and an
-optional native capture engine, not a new runtime API release. Dedicated-host performance acceptance (throughput loss <= 15%, CPU overhead <= 30%), 6-hour and 24-hour endurance, physical ESP32/Raspberry Pi and power-loss qualification, and independent review are deferred to the consolidated campaign after V8.6; they have not passed. The frozen Q and E1 inputs remain 8.3.0, and
-the earlier integration candidate identified as 8.4.0.dev1.
+This is the canonical record of what V8.4.0 qualification established and what it did
+not. For other versions, see [release history](RELEASES.md).
 
-## Separate V8.4 source states
+## Release identity
+
+| Item | Value |
+|---|---|
+| Version | 8.4.0, published 18 December 2026 |
+| Tag | [`v8.4.0-community`](https://github.com/Aditya123130/PulseBridge-Community/releases/tag/v8.4.0-community) |
+| Release commit | `636ee76137cdce27e7db1f715e736cafbbbb6fa5` (tree `31e066f2037b35d49ebe82aeb2447df619908432`) |
+| Qualified implementation | `968e628d79c20b9e9560c7d02e269292fc44553c` |
+| Difference between them | The release commit merges `968e628` with `main`. Only the release workflow, README, CHANGELOG and this file differ; no product source. |
+| Status | **Hosted-qualified software release.** Not production-qualified, hardware-certified or formally performance-qualified. |
+
+## Hosted qualification evidence
+
+All runs are GitHub Actions runs in this repository.
+
+| Run | Source | Result |
+|---|---|---|
+| [50334252460](https://github.com/Aditya123130/PulseBridge-Community/actions/runs/50334252460) | `636ee76` | Software qualification with build provenance: success, 24 jobs. E1 was skipped by input. |
+| [50334257570](https://github.com/Aditya123130/PulseBridge-Community/actions/runs/50334257570) | `636ee76` | Community verification: browser, ESP32 compilation, hosted ARM64, security. Success. |
+| [50308923018](https://github.com/Aditya123130/PulseBridge-Community/actions/runs/50308923018) | `968e628` | Software qualification with E1 endurance: success. |
+| [50305467266](https://github.com/Aditya123130/PulseBridge-Community/actions/runs/50305467266) | `968e628` | Software qualification: success. |
+
+**Passed:**
+
+| Requirement | Result |
+|---|---|
+| Python 3.10–3.14 regression suite | 1,053 tests on each version (5,265 executions) |
+| Strict native builds | g++ and clang++ |
+| Sanitizers | GCC ASan, UBSan and TSan, with positive controls. Clang sanitizers are not run. |
+| Planted defects | All 58 detected, with both compilers |
+| Native coverage gate | Passed |
+| Differential testing, native vs Python | 10,000 seeds |
+| Capture compatibility | V8.3 ↔ V8.4, in both directions |
+| Browser and frontend static checks | Chromium only |
+| ESP32 firmware | Compiles for five profiles (compile only, no device) |
+| Hosted ARM64 runtime | Passed on a hosted runner; not a Raspberry Pi |
+| Security and dependency checks | Passed |
+| Distribution | manylinux_2_28 x86-64 and ARM64 wheels, pure wheel and sdist. Checked for tags, ABI, libraries, install without a compiler, engine selection, fallback and uninstall. |
+| E1 one-hour endurance, both engines | **Inherited** from run 50308923018 at `968e628`. Product source is unchanged in `636ee76`; not re-executed. |
+
+**Release artifacts:**
+- four distribution files with `SHA256SUMS`;
+- a build-provenance attestation, verified cryptographically on a hosted runner;
+- published downloads checked to be byte-identical to the verified files.
+
+**Release defect HD-5** (the provenance job attested merged bytes from two
+architectures) was fixed in `636ee76`. The release staging job of run 50334252460
+verified the fix.
+
+## Deferred by the owner, not passed
+
+These requirements keep their original acceptance thresholds. They are planned for one
+consolidated campaign after V8.6 (see [roadmap](ROADMAP.md)):
+
+- Dedicated-host formal performance qualification: read-throughput loss ≤ 15% and added
+  CPU ≤ 30% (upper one-sided 95% bound of the paired median).
+- E2 six-hour endurance.
+- E3 twenty-four-hour endurance.
+- Physical ESP32 validation.
+- Physical Raspberry Pi validation.
+- Physical power-loss validation.
+- Independent external review.
+
+Production qualification is not established. If that later testing passes without code
+changes, its report will be published against this release, with no new patch release.
+
+## Development record (historical)
+
+The sections below record pre-release states. They were written before publication
+and are kept unchanged in substance. Identifiers such as Q, E1, Option C and 8.4.0.dev1
+are internal campaign names.
+
+### Separate V8.4 source states
 
 | State | Mode-aware tree | Qualification |
 |---|---|---|
@@ -26,14 +94,14 @@ scenarios, eight semantic mutation detections, 21 browser checks and ten install
 research commands. These are software-only, source-scoped results, not evidence
 of physical performance, full hosted compatibility or universal correctness.
 
-## Isolated integration candidate
+### Isolated integration candidate (8.4.0.dev1, unpublished)
 
 Campaign08 combines E1 with reviewed documentation and the owner-selected
 8.4.0.dev1 identity. Its distinct source manifest and fresh software results are
 recorded in the external integration evidence. Historical Q/E1 results above
 remain separate; integration approval is not acceptance or publication.
 
-## Capture engines
+### Capture engines
 
 The owner provisionally approved the native C++20 capture engine on 17 December 2026.
 It is not production-qualified and has had no independent review.
@@ -65,7 +133,7 @@ each record. The machine failed a Windows memory test and is not a controlled me
 so these limits stay open until the measurements are repeated on stable native Linux and on a
 physical device. [Qualifying the capture engines](CAPTURE_QUALIFICATION.md) has the steps.
 
-## What remains unresolved
+### Open items at the time (superseded by the summary above)
 
 - No suitable controlled native Linux measurement host is established.
 - Capture throughput acceptance and disabled-path non-inferiority are inconclusive.
@@ -74,8 +142,8 @@ physical device. [Qualifying the capture engines](CAPTURE_QUALIFICATION.md) has 
 - Option C isolated E1 integration is authorized; production promotion is not.
   The proposed 72-trial comparison has
   not been approved or executed.
-- Changed Python requires fresh hosted ARM64 and applicable Actions/CodeQL evidence.
-  Historical V8.3 qualification cannot be relabeled as changed-source qualification.
+- Changed Python required fresh hosted ARM64 evidence; this was obtained before
+  publication (see above). Historical V8.3 qualification is not relabeled.
 - Physical Raspberry Pi/ESP32 qualification is unavailable. Historical hardware
   records remain historical; their power/throttling limitations are preserved.
 - Extended endurance, physical benchmarking and power-loss durability are not established.
@@ -90,8 +158,3 @@ The raw TraceRecorder, decoded capture, replay and evidence exporters have diffe
 completion and durability semantics. Read their individual guides. Custom transport
 cancellation is cooperative; general OOM resilience is not guaranteed. Studio assumes
 trusted local filesystem providers; integrity hashes do not authenticate an author.
-
-V8.4.0 is prepared as a software-only release. Physical-device validation, hardware-specific performance characterization and extended physical hardware endurance testing are deferred to the consolidated V8.x hardware qualification campaign.
-Its mandatory hosted software qualification passed at commit `968e628`; this release source adds only release workflow and documentation changes and is requalified before publication as tag `v8.4.0-community`. Formal performance acceptance, E2/E3 endurance, physical and power-loss qualification and independent review are **DEFERRED**, not passed. Writer batching is
-deferred. V8.5 implementation has not started. Documentation synchronization is not
-an acceptance waiver or a release declaration.

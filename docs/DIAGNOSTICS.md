@@ -1,4 +1,4 @@
-# Evidence-driven diagnostics (V8.3 development)
+# Evidence-driven diagnostics
 
 Diagnostics version 1 is an explicit, synchronous, local SDK evaluator. It takes
 detached observations, compares fixed versioned predicates and returns immutable
@@ -162,8 +162,8 @@ Diagnostics run externally when requested; disabled acquisition/replay paths hav
 no added integration hooks. Additive package exports incur import cost but no
 per-sample diagnostic work. Local comparative measurements are not physical latency
 claims. Existing capture/fault overhead dispositions remain separately reported;
-V8.4 optimization and acceptance are tracked separately. Physical hardware remains
-unqualified; changed V8.4 Python requires fresh hosted and ARM64 evidence. Historical
-V8.3 qualification is not qualification of changed V8.4 source. This is not a Community
+Diagnostics were introduced in V8.3 and are included in V8.4.0. Physical hardware
+remains unqualified. Historical V8.3 qualification is not relabeled as V8.4
+qualification. This is not a Community
 LTS/2.0 qualification or release approval. The delivered Studio is separately
-documented in [STUDIO.md](STUDIO.md); unpublished V8.4 status is in [V84_STATUS.md](V84_STATUS.md).
+documented in [STUDIO.md](STUDIO.md); V8.4 status is in [V84_STATUS.md](V84_STATUS.md).

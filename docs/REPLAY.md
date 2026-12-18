@@ -2,8 +2,8 @@
 
 Replay contract version 1 reads complete decoded capture schema 1 files. It does
 not replay UART bytes, drive the Protocol 3 parser, rerun an analysis algorithm,
-or reproduce physical timing. This contract is delivered in V8.3; unpublished V8.4
-performance work is tracked in [status](V84_STATUS.md). Historical capture overhead
+or reproduce physical timing. This contract was delivered in V8.3 and is unchanged in
+V8.4.0; see [V8.4 status](V84_STATUS.md). Historical capture overhead
 figures refer to their original software workloads, not a current device benchmark
 or a universal overhead bound.
 

@@ -1,8 +1,8 @@
 # Decoded-session capture
 
-This API is present in the published V8.3 baseline and preserves Protocol 3 and the
-existing synchronous SDK. Unpublished V8.4 changes and the separate snapshot
-experiment retain their own qualification gates; see [status](V84_STATUS.md).
+This API was introduced in V8.3. V8.4.0 adds the optional native engine and lifecycle
+corrections, and preserves Protocol 3, the format and the existing synchronous SDK.
+For the qualification scope, see [V8.4 status](V84_STATUS.md).
 It records decoded samples and a capture-start lifecycle fact. It does not record
 raw transport boundaries, every observation event, or hardware timing. It is not
 a replay engine, remote ingestion service or durable replacement for TraceRecorder.

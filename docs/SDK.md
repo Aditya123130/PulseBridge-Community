@@ -220,5 +220,5 @@ local qualification evidence. Publication and external qualification are separat
 
 The additive research candidate is documented in [RESEARCH.md](RESEARCH.md).
 Its comparison, capture inspection/export, evidence verification and unified CLI
-use the existing SDK and preserve Protocol3. These workflows are in the published
-V8.3 baseline; changed V8.4 source requires its own qualification. See [status](V84_STATUS.md).
+use the existing SDK and preserve Protocol3. These workflows were introduced
+in V8.3 and are included in V8.4.0. See [V8.4 status](V84_STATUS.md).

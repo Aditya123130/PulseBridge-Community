@@ -1,8 +1,8 @@
 # Immutable observability and structured events
 
-Observability is delivered in the published V8.3 baseline, alongside decoded capture,
+Observability was introduced in V8.3 and is included in V8.4.0, alongside decoded capture,
 logical replay, supported faults, diagnostics and the separate Studio interface.
-Unpublished V8.4 qualification is source-specific; see [status](V84_STATUS.md).
+V8.4.0 qualification is source-specific; see [V8.4 status](V84_STATUS.md).
 Protocol 3 and existing `Client.metrics()`/`Client.diagnostics()` are unchanged.
 No physical hardware qualification is claimed.
 

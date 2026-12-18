@@ -3,9 +3,9 @@
 Studio is an opt-in local interface over the existing synchronous SDK. It preserves
 the legacy dashboard and CLI; it adds no runtime dependency, firmware/protocol
 change, external service, trading or automatic remediation.
-The published V8.3 baseline includes this interface. The V8.4.0 software qualification
-candidate reports 8.4.0; unreleased V8.4 status is separate and is not Community LTS qualification.
-See [version-specific status](V84_STATUS.md).
+Studio was introduced in V8.3 and is included in the published V8.4.0 release. For the
+qualification scope, see [V8.4 status](V84_STATUS.md). The Studio sidebar still shows the label
+"8.4.0 candidate · not yet qualified", which predates publication.
 
 ## Start and trust boundary
 
@@ -198,8 +198,8 @@ Firefox/WebKit are qualified only if actually executed. This is not a full WCAG
 certification. Current dependency-alert status requires separate exact-source evidence; local
 pip-audit/Bandit/CodeQL results do not establish inaccessible alert clearance.
 
-The unpublished V8.4 experiment has separate local correctness evidence; no architecture
-promotion, controlled performance acceptance or publication approval is implied.
+V8.4.0 performance acceptance and physical qualification are deferred; see
+[V8.4 status](V84_STATUS.md).
 
 ## Phase7 research closure extension
 
