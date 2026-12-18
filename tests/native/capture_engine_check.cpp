@@ -617,6 +617,38 @@ void concurrent_use() {
     }
 }
 
+// D-11: once the footer is decided, a cancel is too late to discard anything, so it
+// changes no flag, even after a timed-out stop. Later errors still count.
+void late_cancel_after_a_timed_out_stop() {
+    for (const bool sync_fails : {false, true}) {
+        gate = 0;
+        blocked = false;
+        write_mode = kGated;
+        auto c = config(open_file(sync_fails ? "partial-late-cancel" : "complete-late-cancel"));
+        c.flush_records = 65536;  // Nothing is written before the footer's flush.
+        c.flush_interval_ns = 60'000'000'000;
+        c.fsync = sync_fails ? 1 : 0;
+        auto* engine = start(c);
+        const auto one = sample(1);
+        CHECK(pb_engine_offer(engine, 3, &one) == 1);
+        pb_engine_request_stop(engine, 0);
+        while (!blocked.load()) std::this_thread::yield();
+        {
+            const std::lock_guard lock(engine->mutex_);
+            CHECK(engine->decided_ && !engine->cancelled_);
+        }
+        CHECK(pb_engine_join(engine, 1'000'000, 1) == 0);
+        pb_engine_request_stop(engine, 1);
+        if (sync_fails) sync_error = EIO;
+        gate = 1'000'000;
+        const auto s = finish(engine);
+        write_mode = kPass;
+        CHECK(!s.cancelled && !s.complete && s.discarded == 0 && s.written == 2);
+        CHECK(s.shutdown_error == PB_CLEANUP_TIMEOUT);
+        CHECK(s.primary_error == (sync_fails ? PB_SYNC_FAILED : PB_OK));
+    }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -635,6 +667,7 @@ int main(int argc, char** argv) {
         {"flush_failure_inside_a_batch", flush_failure_inside_a_batch},
         {"sync_and_close_faults", sync_and_close_faults},
         {"cancel_during_a_batch", cancel_during_a_batch},
+        {"late_cancel_after_a_timed_out_stop", late_cancel_after_a_timed_out_stop},
         {"counter_limit", counter_limit},
         {"exact_limits", exact_limits},
         {"every_record_wakes_the_writer", every_record_wakes_the_writer},

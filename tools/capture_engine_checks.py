@@ -52,9 +52,14 @@ DEFECTS = (
     ('late cancel rewrites a finished result', ENGINE, '        if (exited_) return;\n', '', PROGRAM),
     ('finished writer called timed out', 'pi/capture.py', 'if not ended and self._shutdown is None:',
      'if self._thread.is_alive() and self._shutdown is None:', 'PythonEngineTests.test_a_finished_writer_is_not_timed_out'),
-    ('late cancel relabels a complete capture', ADAPTER, "'complete' if s.complete else 'cancelled' if s.cancelled else",
-     "'cancelled' if s.cancelled else 'complete' if s.complete else",
-     NATIVE + 'test_cancel_after_the_footer_keeps_a_complete_capture'),
+    # Since D-11 a capture can't be both complete and cancelled, so swapping the order of those two
+    # states changes nothing and can't be detected. The D-09 test now rests on two defences (the
+    # decided-footer check and that order), so no single planted defect can fail it; the
+    # decided-footer checks below are each noticed by the D-11 tests instead.
+    ('late cancel counts after the footer', ENGINE, 'cancelled_ || (cancel && !decided_);', 'cancelled_ || cancel;',
+     NATIVE + 'test_late_cancel_after_a_timed_out_stop_changes_nothing'),
+    ('late cancel counts after the footer, C++ check', ENGINE, 'cancelled_ || (cancel && !decided_);',
+     'cancelled_ || cancel;', PROGRAM),
     ('cancelled capture called complete', ENGINE, 'primary_ == PB_OK && !cancelled_ && rejected_ == 0 && discarded_ == 0',
      'primary_ == PB_OK && rejected_ == 0', NATIVE + 'test_cancel_accounts_for_every_record'),
     ('join timeout not recorded', ENGINE, 'if (record && shutdown_ == PB_OK)', 'if (record && shutdown_ != PB_OK)',
@@ -76,8 +81,8 @@ DEFECTS = (
     ('duration limit off by one', ENGINE, 'logical <= config_.max_duration_ns', 'logical < config_.max_duration_ns', PROGRAM),
     ('high-water bytes not kept', ENGINE, '        high_bytes_ = std::max(high_bytes_, pending_bytes_);\n', '', PROGRAM),
     ('saved tail repeats written bytes', ENGINE, '        buffer_.erase(0, done);\n', '        if (ok) buffer_.clear();\n', PROGRAM),
-    ('stop does not wake the writer', ENGINE, '        cancelled_ = cancelled_ || cancel;\n        wake_.notify_all();\n',
-     '        cancelled_ = cancelled_ || cancel;\n', PROGRAM),
+    ('stop does not wake the writer', ENGINE, '        cancelled_ = cancelled_ || (cancel && !decided_);\n        wake_.notify_all();\n',
+     '        cancelled_ = cancelled_ || (cancel && !decided_);\n', PROGRAM),
     ('later error replaces the first', ENGINE, 'if (primary_ == PB_OK) primary_ = code;', 'primary_ = code;',
      NATIVE + 'test_stalled_writer_hits_queue_limit_without_blocking_acquisition'),
     ('sequence number repeated', ENGINE, 'pb::append_integer(out, admitted_ + 1);', 'pb::append_integer(out, admitted_);',

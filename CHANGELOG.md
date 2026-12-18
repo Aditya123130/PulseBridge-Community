@@ -20,6 +20,10 @@
 - Fix the status of a capture cancelled after its footer was written, usually during a disk
   sync. It said `cancelled` although the file was complete and nothing was discarded; it now
   says `complete`. V8.3 has the same fault.
+- Fix a cancel after a stop that timed out relabelling a capture whose footer was already
+  decided. It said `cancelled` although nothing was discarded; it now says `incomplete`, as
+  the footer does. A cancel before the footer still discards queued records, and an error
+  after it still fails the capture. Both engines.
 - Fix the Python engine reporting a timeout when a wait ended just after the writer had
   finished, while its thread was still returning. A complete capture could carry
   `shutdown_error="cleanup_timeout"`. V8.3 has the same fault.

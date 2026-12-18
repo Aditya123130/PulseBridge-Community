@@ -11,6 +11,7 @@ import io
 import json
 import os
 from pathlib import Path
+import platform
 import random
 import re
 import resource
@@ -478,10 +479,7 @@ class EngineContract:
         handle = self.make(_fd=write, flush_records=65536, flush_interval_s=60)
         self.assertTrue(self.offer(handle, row()))
         handle._request_stop(False)
-        deadline = time.monotonic() + 10
-        while handle.status().pending and time.monotonic() < deadline:
-            time.sleep(.001)
-        time.sleep(.1)
+        self.writer_blocked_in_write()  # Only the footer's flush writes, so the footer is decided.
         handle._request_stop(True)
         self.assertEqual(handle.status().state, 'stopping')
         with open(read, 'rb') as file:
@@ -491,6 +489,94 @@ class EngineContract:
         footer = json.loads(data[junk:].splitlines()[-1])['data']
         self.assertEqual((footer['complete'], footer['cancelled'], footer['discarded']), (True, False, 0))
         self.assertEqual((s.state, s.complete, s.written), ('complete', True, 2))
+
+    def writer_blocked_in_write(self):
+        """Returns once the writer thread is inside write(), so a test reaches the state it names.
+
+        Every capture here buffers less than 8 KiB before the write it waits for, so that
+        write is the first one, and the test fails rather than pass without reaching it.
+        """
+        number = {'x86_64': 1, 'amd64': 1, 'aarch64': 64, 'arm64': 64}.get(platform.machine().lower())
+        path = Path(f'/proc/self/task/{self.writer_task()}/syscall')
+        if number is None:
+            self.skipTest('the write system call number is unknown on this machine')
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            try:
+                fields = path.read_text().split()
+            except PermissionError:
+                self.skipTest('this kernel does not show a thread\'s current system call')
+            if fields and fields[0] == str(number):
+                return
+            time.sleep(.001)
+        self.fail('the writer never blocked in write()')
+
+    def drain(self, read, junk, handle):
+        """Reads the pipe while the writer finishes, then returns the capture's own records."""
+        with open(read, 'rb') as file:
+            data = file.read(junk)
+            s = handle.wait(timeout=10)
+            data += file.read()
+        return s, [json.loads(line)['data'] for line in data[junk:].splitlines()]
+
+    def test_late_cancel_after_a_timed_out_stop_changes_nothing(self):
+        """D-11: once the footer is decided, a cancel discards nothing and relabels nothing."""
+        read, write, junk = self.full_pipe()
+        handle = self.make(_fd=write, flush_records=65536, flush_interval_s=60)
+        self.assertTrue(self.offer(handle, row()))
+        handle._request_stop(False)
+        self.writer_blocked_in_write()  # Only the footer's flush writes, so the footer is decided.
+        first = handle.stop(timeout=.01)
+        self.assertEqual((first.state, first.shutdown_error), ('stopping', 'cleanup_timeout'))
+        self.assertEqual(handle.stop(timeout=.01, cancel=True).state, 'stopping')
+        s, records = self.drain(read, junk, handle)
+        footer = records[-1]
+        self.assertEqual((footer['complete'], footer['cancelled'], footer['discarded']), (True, False, 0))
+        self.assertEqual((s.state, s.complete, s.written, s.discarded, s.primary_error, s.shutdown_error),
+                         ('incomplete', False, 2, 0, None, 'cleanup_timeout'))
+        handle._request_stop(True)  # After the writer ended: also nothing.
+        self.assertEqual([handle.status() for _ in range(3)], [s] * 3)
+
+    def test_cancel_after_a_timed_out_stop_still_discards(self):
+        """A timed-out stop decides nothing: a cancel before the footer still takes effect."""
+        read, write, junk = self.full_pipe()
+        handle = self.make(_fd=write, flush_records=1)
+        self.writer_blocked_in_write()  # Flushing the lifecycle record, long before the footer.
+        for i in range(5):
+            self.assertTrue(self.offer(handle, row(i)))
+        first = handle.stop(timeout=.01)
+        self.assertEqual((first.state, first.shutdown_error, first.pending), ('stopping', 'drain_timeout', 5))
+        handle.stop(timeout=.01, cancel=True)
+        s, records = self.drain(read, junk, handle)
+        self.coherent(s)
+        self.assertEqual((records[-1]['cancelled'], records[-1]['complete'], records[-1]['discarded']), (True, False, 5))
+        self.assertEqual((s.state, s.complete, s.written, s.discarded, s.pending), ('cancelled', False, 1, 5, 0))
+        self.assertEqual([r['kind'] for r in records], ['header', 'lifecycle', 'footer'])
+
+    def test_cancel_with_nothing_left_to_discard_is_still_a_cancel(self):
+        """A cancel before the footer is decided counts even when every record was already written."""
+        read, write, junk = self.full_pipe()
+        handle = self.make(_fd=write, flush_records=1)
+        self.writer_blocked_in_write()  # Flushing the only record; the queue is empty.
+        handle._request_stop(True)
+        s, records = self.drain(read, junk, handle)
+        self.assertEqual((records[-1]['cancelled'], records[-1]['complete'], records[-1]['discarded']), (True, False, 0))
+        self.assertEqual((s.state, s.complete, s.written, s.discarded), ('cancelled', False, 1, 0))
+
+    def test_failure_after_the_footer_is_still_reported(self):
+        """Ignoring a late cancel never hides a later error: the capture still fails."""
+        previous = signal.signal(signal.SIGPIPE, signal.SIG_IGN)
+        self.addCleanup(signal.signal, signal.SIGPIPE, previous)
+        read, write, _ = self.full_pipe()
+        handle = self.make(_fd=write, flush_records=65536, flush_interval_s=60)
+        self.assertTrue(self.offer(handle, row()))
+        handle._request_stop(False)
+        self.writer_blocked_in_write()
+        handle._request_stop(True)
+        os.close(read)  # The blocked flush of the footer now fails.
+        s = handle.wait(timeout=10)
+        self.coherent(s)
+        self.assertEqual((s.state, s.complete, s.discarded, s.primary_error), ('failed', False, 0, 'flush_failed'))
 
     def test_random_lifecycles(self):
         """Random operations against the documented state machine; a seed reproduces each one."""
@@ -657,9 +743,14 @@ class EngineContract:
 class PythonEngineTests(EngineContract, unittest.TestCase):
     def create(self, path, *, _fd=None, **options):
         if _fd is None:
-            return CaptureHandle(path, **options)
-        with patch.object(capture, '_open_output', lambda _: os.fdopen(_fd, 'wb', capture._BUFFER_BYTES)):
-            return CaptureHandle(path, **options)
+            self.latest = CaptureHandle(path, **options)
+        else:
+            with patch.object(capture, '_open_output', lambda _: os.fdopen(_fd, 'wb', capture._BUFFER_BYTES)):
+                self.latest = CaptureHandle(path, **options)
+        return self.latest
+
+    def writer_task(self):
+        return self.latest._thread.native_id
 
 
     def test_a_finished_writer_is_not_timed_out(self):
@@ -688,7 +779,27 @@ class NativeEngineTests(EngineContract, unittest.TestCase):
         cls.library = fixture.library()
 
     def create(self, path, **options):
+        self.writers_before = self.writers()
         return native.NativeCaptureHandle(self.library, path, **options)
+
+    @staticmethod
+    def writers():
+        found = set()
+        for task in Path('/proc/self/task').iterdir():
+            try:
+                if (task / 'comm').read_text().strip() == 'pb-capture':
+                    found.add(task.name)
+            except OSError:
+                pass  # The thread ended meanwhile.
+        return found
+
+    def writer_task(self):
+        """The writer of the latest capture: the one engine thread that did not exist before it."""
+        deadline = time.monotonic() + 10
+        while not (new := self.writers() - self.writers_before) and time.monotonic() < deadline:
+            time.sleep(.001)  # The writer names itself once it runs.
+        self.assertEqual(len(new), 1, new)
+        return new.pop()
 
     def test_direct_stale_generation_is_refused(self):
         handle = self.make()

@@ -139,12 +139,21 @@ lock only to take a batch and to count a record, never while hashing or writing.
 |---|---|---|
 | `recording` | `stopping` | stop or cancel was asked for, or a limit or error ended admission |
 | `recording`, `stopping` | `complete` | everything admitted is written, flushed and closed, with no error |
-| `recording`, `stopping` | `cancelled` | a cancel came before the writer wrote the footer; queued records are discarded. A later cancel changes nothing |
+| `recording`, `stopping` | `cancelled` | a cancel came before the writer fixed the footer's content; queued records are discarded. A later cancel changes nothing, also after a stop that timed out |
 | `recording`, `stopping` | `failed` | the first error is kept; later ones never replace it |
 | `stopping` | `incomplete` | a stop ran out of time and the writer finished later without another error |
 
 The last four are final. A stop that times out leaves `stopping`, and the writer keeps
-the file. A sample belongs to the capture if its offer takes the engine's lock after
+the file.
+
+The cancel boundary is the moment the writer fixes the footer's content, under the
+engine's lock, in both engines. Before it, a cancel still discards queued records and
+the capture ends `cancelled`, even after a stop that timed out: a timeout isn't an end.
+After it, nothing is left to discard, so a cancel changes nothing: a stop that timed
+out ends `incomplete`, and an untimed one `complete`. The boundary protects only the
+label. A write, flush, sync or close error after it still ends the capture `failed`.
+
+A sample belongs to the capture if its offer takes the engine's lock after
 the capture was attached and before a stop does. An engine is freed only after its
 writer ended and no handle refers to it. Nothing restarts a capture; a new one needs a
 new file.

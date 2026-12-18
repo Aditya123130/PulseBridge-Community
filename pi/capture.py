@@ -199,6 +199,8 @@ class CaptureHandle:
         self._pending = self._pending_bytes = 0
         self._high_records = self._high_bytes = 0
         self._closed = self._cancelled = self._terminated = False
+        # Set once the footer's content is fixed; a cancel after that can discard nothing.
+        self._decided = False
         self._complete = self._synced = False
         self._primary = self._shutdown = self._cleanup = None
         self._origin = time.monotonic_ns()
@@ -374,6 +376,7 @@ class CaptureHandle:
                     self._file.flush()
                     last_flush, since_flush = time.monotonic(), 0
             with self._condition:
+                self._decided = True
                 body = dict(kind='footer', capture_id=self.capture_id, session_id=self.session_id,
                             generation=self.generation, offered=self._offered, admitted=self._admitted,
                             rejected=self._rejected, written=self._written, failed=self._failed,
@@ -432,7 +435,9 @@ class CaptureHandle:
         with self._condition:
             if not self._terminated:
                 self._closed = True
-                self._cancelled = self._cancelled or cancel
+                # A cancel counts only while it can still discard records. Later
+                # errors still fail the capture; only the label is protected.
+                self._cancelled = self._cancelled or (cancel and not self._decided)
                 self._condition.notify_all()
 
     def _poll(self, timeout):

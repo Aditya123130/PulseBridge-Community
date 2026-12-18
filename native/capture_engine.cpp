@@ -198,7 +198,9 @@ public:
         const std::lock_guard lock(mutex_);
         if (exited_) return;
         closed_ = true;
-        cancelled_ = cancelled_ || cancel;
+        // A cancel counts only while it can still discard records, as in the Python
+        // engine. Later errors still fail the capture; only the label is protected.
+        cancelled_ = cancelled_ || (cancel && !decided_);
         wake_.notify_all();
     }
 
@@ -469,6 +471,7 @@ private:
 
     std::string_view footer(bool& complete) {
         const std::lock_guard lock(mutex_);
+        decided_ = true;  // From here the footer's content is fixed.
         complete = primary_ == PB_OK && !cancelled_ && rejected_ == 0 && discarded_ == 0 && failed_ == 0;
         auto& out = footer_;
         const auto number = [&out](std::string_view key, std::uint64_t value) {
@@ -550,7 +553,7 @@ private:
     std::uint64_t last_logical_ = 0, first_queued_ = 0, reserved_ = 0;
     std::uint64_t waits_ = 0, flushes_ = 0, os_writes_ = 0, os_bytes_ = 0, max_flush_delay_ = 0;
     std::uint32_t primary_ = PB_OK, shutdown_ = PB_OK, cleanup_ = PB_OK, os_error_ = 0;
-    bool closed_ = false, cancelled_ = false, waiting_ = false, exited_ = false;
+    bool closed_ = false, cancelled_ = false, waiting_ = false, exited_ = false, decided_ = false;
     bool complete_ = false, synced_ = false;
 
     // Writer thread only, after start.
