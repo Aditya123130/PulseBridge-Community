@@ -1,0 +1,428 @@
+name: Software qualification
+
+# Manual only: the V8.4 software qualification stages on GitHub-hosted runners.
+# Every job checks that it runs the commit named in expected_commit, records its
+# environment, and uploads its evidence; the summary job collects all evidence with
+# SHA256SUMS. Hosted results are not a G5 performance acceptance (shared runners are
+# not a controlled host) and not physical hardware qualification (G7). Wheels built
+# here are qualification artifacts, not release artifacts.
+# Every action is pinned to a full commit SHA; the comment names its release.
+
+on:
+  workflow_dispatch:
+    inputs:
+      expected_commit:
+        description: Full commit SHA to qualify; every job refuses any other checkout
+        required: true
+        type: string
+      endurance:
+        description: Also run E1 (one hour per engine) on x86_64
+        required: false
+        type: boolean
+        default: false
+      provenance:
+        description: Attest build provenance for the qualification wheels (grants id-token and attestations write to that job only)
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: software-qualification-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash  # bash -eo pipefail, so a failing command before tee fails the step
+
+env:
+  PIP_DISABLE_PIP_VERSION_CHECK: '1'
+  PYTHONUNBUFFERED: '1'
+  EXPECTED_COMMIT: ${{ inputs.expected_commit }}
+
+jobs:
+  static:
+    name: Static, supply chain and security checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
+        with:
+          python-version: '3.12'
+      - name: Source identity and environment
+        run: python tools/qualification_environment.py --expect-commit "$EXPECTED_COMMIT" --out evidence/static/environment.json
+      - run: python -m pip install '.[test,quality]'
+      - run: python tools/repository_integrity.py | tee evidence/static/repository_integrity.txt
+      - run: python tools/check_versions.py | tee evidence/static/check_versions.txt
+      - run: python -m compileall -q pi tools tests
+      - run: python -m ruff check pi tools tests | tee evidence/static/ruff.txt
+      - run: python -m pyright | tee evidence/static/pyright.txt
+      - name: Every action reference is pinned to a full commit SHA
+        run: |
+          if grep -nE '^\s*(-\s*)?uses:' .github/workflows/*.yml | grep -vE '@[0-9a-f]{40}(\s|$)'; then
+            echo 'Unpinned action references above'; exit 1
+          fi
+          echo 'All action references are pinned' | tee evidence/static/action_pins.txt
+      - name: The pre-rename test switch names are not used
+        run: |
+          if git grep -nE 'PULSEBRIDGE_(REQUIRE_NATIVE|DIFFERENTIAL|TEST_CAPTURE_LIBRARY)' -- . \
+              ':(exclude)tests/capture_native_fixture.py' ':(exclude)docs/CAPTURE_QUALIFICATION.md'; then
+            echo 'Old switch names above'; exit 1
+          fi
+          echo 'Only the fixture refusal list and the rename note mention the old names' | tee evidence/static/switch_names.txt
+      - name: Bandit (medium and high severity)
+        run: python -m bandit -r pi tools -ll -f json -o evidence/static/bandit.json
+      - name: Bandit report, also on failure
+        if: always()
+        run: python -m bandit -r pi tools -ll || true
+      - name: pip-audit of the runtime requirements
+        run: python -m pip_audit -r requirements.txt -f json -o evidence/static/pip_audit.json
+      - name: Dependency SBOM (CycloneDX) of the runtime requirements
+        run: python -m pip_audit -r requirements.txt -f cyclonedx-json -o evidence/static/sbom-runtime.cdx.json
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: evidence-static
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 30
+
+  suite:
+    name: Suite on Python ${{ matrix.python }} (native required)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.10', '3.11', '3.12', '3.13', '3.14']
+    env:
+      PB_TEST_REQUIRE_NATIVE: '1'
+      OUT: evidence/suite-${{ matrix.python }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m pip install '.[test]'
+      - run: python native/build.py
+      - name: Source identity and environment
+        run: python tools/qualification_environment.py --expect-commit "$EXPECTED_COMMIT" --out "$OUT/environment.json"
+      - name: The native engine must be the default
+        run: python -c "import pi; e=pi.capture_engines(); print(e); assert e['auto'] == 'native'" | tee "$OUT/engines.txt"
+      - name: Complete suite under coverage
+        run: python -m coverage run --branch --source=pi -m unittest discover -s tests -p 'test_*.py' -v 2>&1 | tee "$OUT/suite.log"
+      - name: Coverage gates (98% lines, 95% branches, 95% protocol lines)
+        run: |
+          python -m coverage json -o "$OUT/coverage.json"
+          python -m coverage report | tee "$OUT/coverage.txt"
+          python - "$OUT/coverage.json" <<'PY'
+          import json, sys
+          data = json.load(open(sys.argv[1]))
+          totals, protocol = data['totals'], data['files']['pi/protocol.py']['summary']
+          checks = dict(lines=totals['covered_lines'] / totals['num_statements'] >= .98,
+                        branches=totals['covered_branches'] / totals['num_branches'] >= .95,
+                        protocol=protocol['covered_lines'] / protocol['num_statements'] >= .95)
+          print(checks)
+          sys.exit(0 if all(checks.values()) else 1)
+          PY
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: evidence-suite-${{ matrix.python }}
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 30
+
+  native:
+    name: Native engine with ${{ matrix.compiler }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [g++, clang++]
+    env:
+      CXX: ${{ matrix.compiler }}
+      PB_TEST_REQUIRE_NATIVE: '1'
+      OUT: evidence/native-${{ matrix.compiler }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
+        with:
+          python-version: '3.12'
+      - run: python -m pip install '.[test]'
+      - name: Strict release build (all warnings are errors)
+        run: |
+          mkdir -p "$OUT"
+          python native/build.py 2>&1 | tee "$OUT/build.log"
+      - name: Source identity and environment
+        run: python tools/qualification_environment.py --expect-commit "$EXPECTED_COMMIT" --out "$OUT/environment.json"
+      - name: Built library interface (exports, needed libraries, glibc symbol versions)
+        run: |
+          readelf -W --dyn-syms pi/libpulsebridge_capture.so > "$OUT/dyn-syms.txt"
+          readelf -W -d pi/libpulsebridge_capture.so > "$OUT/dynamic.txt"
+      - name: UBSan positive control (an undefined signed overflow must be reported)
+        run: |
+          dir=$(mktemp -d)
+          printf '%s\n' '#include <climits>' '#include <cstdio>' \
+            'int main(int argc, char**) { int big = INT_MAX; big += argc; std::printf("%d\n", big); }' > "$dir/control.cpp"
+          "$CXX" -std=c++20 -O0 -fsanitize=undefined -fno-sanitize-recover=undefined "$dir/control.cpp" -o "$dir/control"
+          if "$dir/control" 2> "$OUT/ubsan-control.txt"; then echo 'UBSan did not report the planted overflow'; exit 1; fi
+          grep -q 'runtime error' "$OUT/ubsan-control.txt"
+      - name: Complete suite with this compiler's library
+        run: python -m unittest discover -s tests -p 'test_*.py' 2>&1 | tee "$OUT/suite.log"
+      - name: All 58 planted defects must be detected
+        run: python tools/capture_engine_checks.py --only defects --out "$OUT/defects.json" 2>&1 | tee "$OUT/defects.log"
+      - name: Sanitizers with positive controls (ASan+UBSan, TSan), engine coverage and sketch profiles
+        if: matrix.compiler == 'g++'
+        env:
+          ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+        run: |
+          python tools/capture_engine_checks.py --only sanitizers --out "$OUT/sanitizers.json" 2>&1 | tee "$OUT/sanitizers.log"
+          python tools/capture_engine_checks.py --only coverage --out "$OUT/coverage.json" 2>&1 | tee "$OUT/coverage.log"
+          python tools/native_sanitizers.py --out "$OUT/sketch-sanitizers" 2>&1 | tee "$OUT/sketch-sanitizers.log"
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: evidence-native-${{ matrix.compiler }}
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 30
+
+  differential:
+    name: Differential seeds ${{ matrix.shard }}000-${{ matrix.shard }}999
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60  # 20 seeds took 6.5 s on the development host
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+    env:
+      PB_TEST_REQUIRE_NATIVE: '1'
+      SHARD: ${{ matrix.shard }}
+      OUT: evidence/differential-${{ matrix.shard }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
+        with:
+          python-version: '3.12'
+      - run: python -m pip install '.[test]'
+      - run: python native/build.py
+      - name: Source identity and environment
+        run: python tools/qualification_environment.py --expect-commit "$EXPECTED_COMMIT" --out "$OUT/environment.json"
+      - name: Both engines on 1000 random captures
+        run: |
+          export PB_TEST_DIFFERENTIAL="$((SHARD * 1000)):1000"
+          echo "PB_TEST_DIFFERENTIAL=$PB_TEST_DIFFERENTIAL" | tee "$OUT/seeds.txt"
+          python -m unittest -v tests.test_capture_engines.DifferentialTests 2>&1 | tee "$OUT/differential.log"
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: evidence-differential-${{ matrix.shard }}
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 30
+
+  wheels:
+    name: Distribution on ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    env:
+      OUT: evidence/wheels-${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
+        with:
+          python-version: '3.12'
+      - name: Source identity and environment
+        run: python tools/qualification_environment.py --expect-commit "$EXPECTED_COMMIT" --out "$OUT/environment.json"
+      - name: Portable native wheel (manylinux_2_28, configured in pyproject.toml)
+        uses: pypa/cibuildwheel@8d2b08b68458a16aeb24b64e68a09ab1c8e82084  # v3.4.1
+        with:
+          output-dir: dist
+      - name: Pure Python wheel and source distribution
+        run: |
+          python -m pip install 'build>=1'
+          PULSEBRIDGE_BUILD_NATIVE=0 python -m build --outdir dist
+      - name: Inspect every wheel (tags, library, needed libraries, glibc floor, exports, ABI)
+        run: |
+          for wheel in dist/*.whl; do
+            python tools/wheel_check.py inspect "$wheel" --out "$OUT/inspect-$(basename "$wheel").json"
+          done
+      - name: Install without a compiler, run, and uninstall
+        run: |
+          check() {  # $1 wheel, $2 expected engine
+            venv=$(mktemp -d)/venv; python -m venv "$venv"
+            CC=false CXX=false "$venv/bin/python" -m pip install "$1"
+            (cd "$(mktemp -d)" && "$venv/bin/python" "$GITHUB_WORKSPACE/tools/wheel_check.py" installed --engine "$2" \
+              --out "$GITHUB_WORKSPACE/$OUT/installed-$2.json")
+            "$venv/bin/python" -m pip uninstall -y pulsebridge-community
+            if "$venv/bin/python" -c 'import pulsebridge' 2>/dev/null || [ -e "$venv/bin/pulsebridge" ]; then
+              echo "uninstall left the package behind"; exit 1
+            fi
+          }
+          check dist/*manylinux*.whl native
+          check dist/*-none-any.whl python
+      - name: Checksums
+        run: (cd dist && sha256sum *) | tee "$OUT/dist-SHA256SUMS.txt"
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: evidence-wheels-${{ matrix.arch }}
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 30
+      - name: Qualification wheels (not release artifacts)
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: qualification-dist-${{ matrix.arch }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  provenance:
+    name: Build provenance of the qualification wheels
+    if: inputs.provenance
+    needs: wheels
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          pattern: qualification-dist-*
+          path: dist
+          merge-multiple: true
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
+        with:
+          subject-path: dist/*
+
+  benchmark-smoke:
+    name: Benchmark smoke run (not an acceptance measurement)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      OUT: evidence/benchmark-smoke
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
+        with:
+          python-version: '3.12'
+      - run: python -m pip install '.[test]'
+      - run: python native/build.py
+      - name: Source identity and environment
+        run: python tools/qualification_environment.py --expect-commit "$EXPECTED_COMMIT" --out "$OUT/environment.json"
+      - name: One Williams square per mode, small samples
+        run: |
+          for mode in client offer; do
+            python tools/capture_benchmark.py run --mode "$mode" --rounds 4 --samples 50 --out "$OUT/$mode.jsonl"
+          done
+          python tools/capture_benchmark.py report "$OUT/client.jsonl" "$OUT/offer.jsonl" 2>&1 | tee "$OUT/report.txt"
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: evidence-benchmark-smoke
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 30
+
+  endurance:
+    name: Endurance E1 (${{ matrix.engine }})
+    if: inputs.endurance
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [native, python]
+    env:
+      OUT: evidence/endurance-${{ matrix.engine }}
+      ENGINE: ${{ matrix.engine }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
+        with:
+          python-version: '3.12'
+      - run: python -m pip install '.[test]'
+      - run: python native/build.py
+      - name: Source identity and environment
+        run: python tools/qualification_environment.py --expect-commit "$EXPECTED_COMMIT" --out "$OUT/environment.json"
+      - name: One hour and one minute of captures, kills and recoveries
+        run: |
+          python tools/capture_endurance.py run --engine "$ENGINE" --seconds 3660 --interval 60 --out "$OUT/endurance.jsonl"
+          python tools/capture_endurance.py report "$OUT/endurance.jsonl" | tee "$OUT/report.txt"
+      - name: E1 criterion (slope upper bound below 1 MiB/h after 20% warm-up)
+        run: python tools/endurance_criteria.py E1 "$OUT/endurance.jsonl" --out "$OUT/e1.json"
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: evidence-endurance-${{ matrix.engine }}
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 30
+
+  summary:
+    name: Evidence summary and checksums
+    if: always()
+    needs: [static, suite, native, differential, wheels, provenance, benchmark-smoke, endurance]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          pattern: evidence-*
+          path: evidence
+          merge-multiple: true
+      - name: Job results and checksums
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          needs = json.loads(os.environ['NEEDS'])
+          results = {job: value['result'] for job, value in sorted(needs.items())}
+          required = ['static', 'suite', 'native', 'differential', 'wheels']
+          summary = dict(expected_commit=os.environ['EXPECTED_COMMIT'], run=os.environ['RUN_URL'],
+                         attempt=os.environ['GITHUB_RUN_ATTEMPT'], results=results,
+                         required_stages_passed=all(results.get(job) == 'success' for job in required),
+                         note='Hosted runners: not a G5 acceptance measurement and not hardware qualification.')
+          json.dump(summary, open('evidence/summary.json', 'w'), indent=2, sort_keys=True)
+          print(json.dumps(summary, indent=2, sort_keys=True))
+          PY
+          (cd evidence && find . -type f ! -name SHA256SUMS.txt -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS.txt)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: software-qualification-evidence
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 90
