@@ -31,6 +31,9 @@ for old, new in RENAMED.items():
         raise RuntimeError(f'The test switch {old} is now called {new}')
 
 
+# Calls the check program replaces (tests/native/capture_engine_check.cpp); every build of it wraps all of them.
+WRAPPED_CALLS = ('write', 'fsync', 'close', 'pthread_create', 'pthread_join', 'pthread_mutex_lock')
+
 def builder():
     spec = importlib.util.spec_from_file_location('pulsebridge_native_build', ROOT / 'native/build.py')
     module = importlib.util.module_from_spec(spec)
@@ -65,7 +68,7 @@ def build_check(output, *, sanitize=None, source=ROOT / 'native'):
         flags += [f'-fsanitize={sanitize}', '-fno-omit-frame-pointer']
     subprocess.run([*builder().compiler(), '-std=c++20', '-O1', '-g', '-Wall', '-Wextra', '-pthread', *flags, f'-I{source}',
                     str(ROOT / 'tests/native/capture_engine_check.cpp'), '-o', str(output),
-                    *(f'-Wl,--wrap={name}' for name in ('write', 'fsync', 'close', 'pthread_create', 'pthread_join', 'pthread_mutex_lock'))], check=True)
+                    *(f'-Wl,--wrap={name}' for name in WRAPPED_CALLS)], check=True)
     return output
 
 

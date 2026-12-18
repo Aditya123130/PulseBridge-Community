@@ -392,7 +392,7 @@ jobs:
           for mode in client offer; do
             python tools/capture_benchmark.py run --mode "$mode" --rounds 4 --samples 50 --out "$OUT/$mode.jsonl"
           done
-          python tools/capture_benchmark.py report "$OUT/client.jsonl" "$OUT/offer.jsonl" 2>&1 | tee "$OUT/report.txt"
+          for mode in client offer; do python tools/capture_benchmark.py report "$OUT/$mode.jsonl"; done 2>&1 | tee "$OUT/report.txt"
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:

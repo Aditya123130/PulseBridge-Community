@@ -832,7 +832,7 @@ class NativeEngineTests(EngineContract, unittest.TestCase):
         close.assert_not_called()
         self.assertFalse(self.path.exists())
         self.assertEqual(len(os.listdir('/proc/self/fd')), before)
-        self.assertNotIn('pb-capture', thread_names())
+        self.assertTrue(writer_task_gone(), thread_names())
 
     def test_destroy_refuses_a_running_writer(self):
         handle = self.make()
@@ -846,7 +846,7 @@ class NativeEngineTests(EngineContract, unittest.TestCase):
         del handle
         gc.collect()
         self.assertEqual(len(os.listdir('/proc/self/fd')), files)
-        self.assertNotIn('pb-capture', thread_names())
+        self.assertTrue(writer_task_gone(), thread_names())
         self.assertTrue(CaptureReader(path).verify().complete)
 
     def test_forked_child_leaves_the_engine_alone(self):
@@ -1008,6 +1008,17 @@ class DifferentialTests(unittest.TestCase):
                 states.add(python['state'])
         if count >= 60:
             self.assertLessEqual({'complete', 'failed', 'cancelled'}, states)
+
+
+def writer_task_gone(limit=2.0):
+    """pthread_join returns once the kernel clears the thread id, a moment before
+    the task leaves /proc/self/task. A writer still running never leaves it."""
+    deadline = time.monotonic() + limit
+    while 'pb-capture' in thread_names():
+        if time.monotonic() > deadline:
+            return False
+        time.sleep(.005)
+    return True
 
 
 def thread_names():
@@ -1205,7 +1216,7 @@ class SelectionTests(unittest.TestCase):
                 thread.join(8)
                 client.close()
                 drained.join(8)
-        self.assertNotIn('pb-capture', thread_names())
+        self.assertTrue(writer_task_gone(), thread_names())
 
     def test_replay_is_the_same_for_both_engines(self):
         from pi import ReplaySession, ReplaySource

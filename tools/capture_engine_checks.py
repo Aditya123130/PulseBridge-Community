@@ -230,7 +230,7 @@ def coverage(results):
         for label, source, extra in (
                 ('library', ROOT / ENGINE, ['-shared']),
                 ('program', ROOT / 'tests/native/capture_engine_check.cpp',
-                 ['-static-libstdc++', *(f'-Wl,--wrap={call}' for call in ('write', 'fsync', 'close', 'pthread_create'))])):
+                 ['-static-libstdc++', *(f'-Wl,--wrap={call}' for call in fixture.WRAPPED_CALLS)])):
             (tmp / label).mkdir()
             subprocess.run(['g++', *flags, '-c', str(source), '-o', f'{label}/unit.o'], cwd=tmp, check=True)
             subprocess.run(['g++', *flags, f'{label}/unit.o', *extra, '-o', f'{label}/output'], cwd=tmp, check=True)
