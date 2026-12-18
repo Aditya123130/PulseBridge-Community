@@ -1,6 +1,10 @@
 name: Software qualification
 
-# Manual only: the V8.4 software qualification stages on GitHub-hosted runners.
+# The V8.4 software qualification stages on GitHub-hosted runners. Never runs on its
+# own: it starts only when the owner dispatches it, or pushes a commit to the dedicated
+# branch qualification-run/v8.4.0. GitHub dispatches only workflows that exist on the
+# default branch, so until this file is on main that push is the only way to run it.
+# A push run qualifies the pushed commit (github.sha) without endurance or provenance.
 # Every job checks that it runs the commit named in expected_commit, records its
 # environment, and uploads its evidence; the summary job collects all evidence with
 # SHA256SUMS. Hosted results are not a G5 performance acceptance (shared runners are
@@ -9,6 +13,9 @@ name: Software qualification
 # Every action is pinned to a full commit SHA; the comment names its release.
 
 on:
+  push:
+    branches:
+      - qualification-run/v8.4.0
   workflow_dispatch:
     inputs:
       expected_commit:
@@ -40,7 +47,7 @@ defaults:
 env:
   PIP_DISABLE_PIP_VERSION_CHECK: '1'
   PYTHONUNBUFFERED: '1'
-  EXPECTED_COMMIT: ${{ inputs.expected_commit }}
+  EXPECTED_COMMIT: ${{ inputs.expected_commit || github.sha }}
 
 jobs:
   static:
