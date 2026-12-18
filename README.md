@@ -1,150 +1,222 @@
-# PulseBridge Community 8.4.0 — hosted-qualified software release
+# PulseBridge Community
 
-PulseBridge V8 Community Edition is a focused open-source research toolkit for ESP32-to-Linux USB-serial communication, Protocol 3 framing, CRC-16 validation, deterministic synthetic market-data movement generation, host-side rolling analysis, latency instrumentation, and reproducible protocol testing.
+An open-source research toolkit for embedded communication between an ESP32 and a
+Linux host over USB serial. It provides Protocol 3 framing with CRC-16 validation,
+an optional C++20 native capture engine with a Python reference engine, a Python SDK
+and CLI, deterministic logical replay, fault injection, diagnostics, evidence export,
+benchmarking and observability.
 
-> **Scope:** educational and research software. It is not an exchange-grade HFT system, not a live trading product, and does not claim trading profitability.
+> **Scope:** educational and research software. It is not an exchange-grade HFT
+> system, not a live trading product, not hardware-certified, and does not claim
+> trading profitability.
 
-**Release:** V8.4.0 is prepared as a hosted-qualified software release at tag [`v8.4.0-community`](https://github.com/Aditya123130/PulseBridge-Community/releases/tag/v8.4.0-community). The previous release is [V8.3.0](https://github.com/Aditya123130/PulseBridge-Community/releases/tag/v8.3.0-community).
+## Current release
 
-## Why this Community Edition exists
+**[V8.4.0](https://github.com/Aditya123130/PulseBridge-Community/releases/tag/v8.4.0-community)**
+(tag `v8.4.0-community`, commit `636ee76`, published 18 December 2026) is a
+**hosted-qualified software release**. Its software and distribution qualification
+passed on GitHub-hosted Linux x86-64 and ARM64 runners.
 
-The full PulseBridge V8 workstation contains broader research, paper-trading and optional hosted-AI workflows. This public edition deliberately focuses on the embedded USB/UART and protocol toolchain so that it can be installed, tested and understood independently. Hosted AI functionality is not advertised as a working feature here.
+Not yet established, and deferred by the owner to a consolidated campaign after V8.6:
+- dedicated-host performance acceptance;
+- 6-hour and 24-hour endurance;
+- physical ESP32 and Raspberry Pi qualification;
+- power-loss qualification;
+- independent review.
+
+See [V8.4 qualification status](docs/V84_STATUS.md).
+
+## What problem it addresses
+
+Embedded-to-host links are often tested by eye: a serial monitor, a few printed
+values, and an assumption that nothing was lost. PulseBridge makes that link
+measurable and reproducible:
+- every frame is checked for CRC, sequence, session and format errors;
+- decoded data can be captured to a verifiable file;
+- captures can be replayed deterministically and subjected to seeded faults;
+- each result records whether it came from physical hardware or from the explicit
+  software fixture.
+
+The workload is synthetic market-movement data generated on the ESP32. That data
+exists to give the protocol a realistic, bursty stream; it is not a trading feed.
 
 ## Interfaces
 
-![Illustrative PulseBridge dashboard rendering a software-fixture feed](docs/images/dashboard-software-fixture.jpeg)
+![PulseBridge dashboard rendering the software fixture](docs/images/dashboard-software-fixture.jpeg)
 
-*Illustrative screenshot. The dashboard is rendering the explicit software fixture
+*Illustrative screenshot: the dashboard is rendering the explicit software fixture
 (`pulsebridge simulate`). Its synthetic values are not hardware, latency or
 performance evidence.*
 
-PulseBridge has two local browser interfaces, both static HTML, CSS and JavaScript
-served by the existing Python servers. They use no framework, CDN, web font or
-runtime package.
-
-- **Dashboard** (`pulsebridge run` / `pulsebridge simulate`). Live acquisition
-  status, the latest and most recent unusual signal, and cumulative decision
-  counters with throughput. It also shows request-to-decision latency in µs, stage
-  timing, a watchlist, a filterable signal tape, system health and snapshot export.
+- **Dashboard** (`pulsebridge run` / `pulsebridge simulate`):
+  - live acquisition status;
+  - signals and decision counters, with throughput;
+  - request-to-decision latency in µs, plus stage timing;
+  - system health and snapshot export.
   Software-fixture runs are labelled as such throughout.
-- **Engineering Studio** (`python -m pulsebridge.studio`; see [docs/STUDIO.md](docs/STUDIO.md)).
-  An authenticated loopback workspace over captures, logical replay, controlled
-  decoded faults, diagnostics, evidence and retained research results.
+- **Engineering Studio** (`pulsebridge studio`; see [docs/STUDIO.md](docs/STUDIO.md)):
+  an authenticated, loopback-only workspace over captures, logical replay, controlled
+  faults, diagnostics, evidence and research results.
 
-![Illustrative Engineering Studio overview over the simulator backend](docs/images/studio-overview-simulator.jpeg)
+![Engineering Studio overview over the simulator backend](docs/images/studio-overview-simulator.jpeg)
 
 *Illustrative screenshot of Studio over the explicit simulator backend.*
 
-Both pages share one dark design system: tokens, a keyboard focus ring, reduced-motion
-support, and state that never relies on colour alone. They target WCAG 2.2 AA, but
-this has not been audited or certified. Capture-engine identity (requested or
-selected engine, fallback, native ABI) is not exposed by either HTTP API, so neither
-page displays it.
+Both interfaces are static HTML, CSS and JavaScript served by the Python package,
+with no framework, CDN or web font. They target WCAG 2.2 AA; this has not been
+audited.
 
-## Python SDK
+## Key capabilities
 
-See the [public SDK guide](docs/SDK.md) for typed configuration, context-managed
-acquisition, explicit simulation, bounded sample iteration and custom transports.
+- **Protocol 3:** binary framing with CRC-16/CCITT-FALSE, session nonces, request
+  IDs, sequence validation and bounded recovery ([spec](PROTOCOL_SPEC.md)).
+- **ESP32 firmware:** explicit board profiles, deterministic seeded workloads and
+  diagnostic counters ([firmware](firmware/PulseBridgeESP32/)).
+- **Decoded capture:** two interchangeable engines behind one API
+  ([capture](docs/CAPTURE.md)):
+  - an optional C++20 native engine on Linux x86-64 and ARM64;
+  - a Python engine, which is the reference implementation and the fallback.
+  Both write one shared, hash-chained file format with strict readers.
+- **Logical replay, seeded faults and diagnostics:** deterministic processing of
+  recorded populations ([replay](docs/REPLAY.md), [faults](docs/FAULTS.md),
+  [diagnostics](docs/DIAGNOSTICS.md)).
+- **Research and evidence:** experiment comparison and integrity-verifiable evidence
+  export ([research](docs/RESEARCH.md), [evidence](docs/EVIDENCE.md)).
+- **Observability:** immutable metrics and bounded structured events
+  ([observability](docs/OBSERVABILITY.md)).
+- **Python SDK and CLI** ([SDK](docs/SDK.md), [CLI](docs/CLI.md)).
 
-## Included
+## Architecture
 
-- `firmware/PulseBridgeESP32/` - Protocol 3 ESP32 firmware and explicit board-profile configuration
-- `pi/` - Linux/Raspberry Pi protocol, transport, simulator, analysis and benchmarking code
-- `tests/` - protocol, transport and native firmware test fixtures selected from V8
-- `tools/` - configuration, preflight and benchmark utilities
-- protocol, architecture, installation, benchmark and hardware-validation documentation
+![PulseBridge V8.4 architecture diagram](docs/images/architecture-v8.4.png)
 
-## Quick start
+*Architecture diagram (not a screenshot), derived from the V8.4.0 source.* See
+[ARCHITECTURE.md](ARCHITECTURE.md) for module ownership, what is shared between the
+engines and what is engine-specific.
 
-```bash
+## Install and first run
+
+PulseBridge is **not published on PyPI**. Install a wheel from the
+[V8.4.0 release](https://github.com/Aditya123130/PulseBridge-Community/releases/tag/v8.4.0-community).
+On Linux x86-64 with Python 3.10–3.14:
+
+```sh
 python3 -m venv .venv
 . .venv/bin/activate
-python -m pip install -r requirements.txt
-python -m unittest discover -s tests -p 'test_community_smoke.py' -v
-```
-
-For physical hardware, read `INSTALLATION.md`, `docs/USB_SETUP.md`, `PROTOCOL_SPEC.md`, and `HARDWARE_VALIDATION_CHECKLIST.md` first. Configure the exact ESP32 target in `firmware/PulseBridgeESP32/board_config.h` before compiling.
-
-## Release snapshot note
-
-The published `v8.0.0-community` tag records the initial public release point, which predates the later upload of the complete Community Edition source tree and documentation-alignment commits. The tag is intentionally preserved rather than moved after publication. For the complete current Community Edition source, use the `main` branch. See `CHANGELOG.md` for details.
-
-## Validation status
-
-V8.4.0 adds an optional C++20 native capture engine with the Python engine as reference
-and fallback, capture lifecycle fixes, a modernized dashboard and Studio, and portable
-Linux x86-64 and ARM64 wheels. Protocol 3, the capture format and the public SDK/CLI
-contracts are unchanged, and V8.3 and V8.4 read each other's capture files. Its
-mandatory hosted software and distribution qualification and the one-hour E1 endurance
-run passed; formal performance, E2/E3 endurance, physical hardware, power-loss and
-independent review are deferred by the owner, not passed. Structural copy/retention
-observations do not establish throughput, CPU or total-RSS improvement. See
-[version-specific qualification](docs/V84_STATUS.md) for exact source identities and evidence.
-
-Version 8.3.0 adds observability, bounded decoded capture and recovery,
-logical replay, seeded faults, diagnostics, experiment comparison, evidence export
-and a unified CLI with an authenticated local Studio. Protocol 3 remains unchanged.
-The [release notes](https://github.com/Aditya123130/PulseBridge-Community/releases/tag/v8.3.0-community)
-record the exact released source and its software verification. These are software
-tests: hosted ARM64 and target compilation for V8.3 remain unqualified, and V8.3
-physical hardware and extended endurance qualification have not been done.
-
-Run the Community suite rather than quoting historical workstation totals:
-
-```sh
-python -m pip install '.[test,quality]'
-python -m unittest discover -s tests -p 'test_*.py' -v
-python tools/check_versions.py
-python tools/validate_hardware_evidence.py
-```
-
-The archived 190-test/full-V8 and 287-file results in PUBLICATION_AUDIT.md are
-historical evidence, not current Community test or packaging counts.
-See RELEASE_READINESS.md for current limitations. Native Arduino API shims are
-software tests, not target compilation or physical radio/USB validation.
-
-## Installed commands
-
-```sh
-python -m pip install .
+python -m pip install https://github.com/Aditya123130/PulseBridge-Community/releases/download/v8.4.0-community/pulsebridge_community-8.4.0-py3-none-manylinux_2_28_x86_64.whl
 pulsebridge --version
-pulsebridge run --board-profile 1 --port /dev/ttyUSB0
-pulsebridge doctor --board-profile 1
-pulsebridge simulate --seconds 30 --quiet --log off
-pulsebridge benchmark --samples 20000 --repeats 5 --out software-results.json
+pulsebridge capture engines
+pulsebridge simulate --seconds 30
 ```
 
-Simulation must be explicitly selected. Its dashboard/API says SIMULATED and
-does not represent physical USB latency. Existing `python pi/app.py` commands
-remain supported. Default run output is the current directory's `runs/`,
-including when installed as a wheel.
+- **ARM64 Linux:** use the `manylinux_2_28_aarch64` wheel.
+- **Other platforms:** use the pure `py3-none-any` wheel, which runs the Python
+  engine.
 
-## Hardware validation and remaining claims
+`pulsebridge simulate` runs the explicit software fixture and serves the dashboard on a
+local HTTP port (`--http-port`); no hardware is needed. For the other paths (source checkout, physical ESP32, Raspberry Pi),
+see [QUICKSTART.md](QUICKSTART.md) and [INSTALLATION.md](INSTALLATION.md).
 
-A physical ESP32-to-Raspberry-Pi/Linux USB-UART run was completed on **5 November 2026** using PulseBridge Protocol 3 at 115200 baud with a 20 signals/s steady-state target. The captured 60.60-second run recorded 1,765 messages with zero CRC errors, format errors, timeouts, sequence gaps, I/O errors, or observed ESP32 resets. See [`docs/HARDWARE_VALIDATION.md`](docs/HARDWARE_VALIDATION.md) and the machine-readable evidence under [`docs/hardware-validation/2026-11-05/`](docs/hardware-validation/2026-11-05/).
+## Supported platforms
 
-The Raspberry Pi reported `throttled=0x50005` during that session. The run therefore supports **functional physical hardware and Protocol 3 validation**, but its latency measurements are not presented as a clean, power-qualified performance benchmark. Live broker integration and hosted language-model connectivity also remain outside the validated Community Edition scope. The bundled simulator remains software evidence only.
+| Platform | Python | Capture engine | Qualification |
+|---|---|---|---|
+| Linux x86-64 (glibc ≥ 2.28) | 3.10–3.14 | Native (C++20) or Python | Hosted runners |
+| Linux ARM64 (glibc ≥ 2.28) | 3.10–3.14 | Native (C++20) or Python | Hosted ARM64 runners; not tested on a Raspberry Pi |
+| 32-bit ARM, Windows, macOS, other | 3.10+ | Python only (pure wheel) | Not qualified |
+| ESP32 targets | — | — | Five firmware profiles compile; no V8.4 physical run |
 
-## Research reproducibility and citation
+Serial runtime and PTY tests are Linux-focused.
 
-The [research reproducibility guide](RESEARCH_REPRODUCIBILITY.md) explains which claims the archived physical run supports, which evidence is missing, and how to design an independently repeatable study. Run the standard-library evidence validator from the repository root:
+## Release evolution
 
-```sh
-python3 tools/validate_hardware_evidence.py
-```
+| Version | Date | Focus |
+|---|---|---|
+| [8.4.0](https://github.com/Aditya123130/PulseBridge-Community/releases/tag/v8.4.0-community) | 2026-12-18 | Native C++20 capture engine, lifecycle fixes, modernized dashboard and Studio, portable wheels with provenance |
+| [8.3.0](https://github.com/Aditya123130/PulseBridge-Community/releases/tag/v8.3.0-community) | 2026-12-03 | Observability, capture, replay, faults, diagnostics, evidence, Studio |
+| [8.2.0](https://github.com/Aditya123130/PulseBridge-Community/releases/tag/v8.2.0-community) | 2026-12-03 | Public Python SDK, recorder reliability |
+| [8.1.0](https://github.com/Aditya123130/PulseBridge-Community/releases/tag/v8.1.0-community) | 2026-11-28 | Installable package and CLI, bounded recording |
+| [8.0.0](https://github.com/Aditya123130/PulseBridge-Community/releases/tag/v8.0.0-community) | 2026-11-05 | First public release record |
 
-This checks the published snapshot for internal consistency; it **does not** reproduce raw p95/p99 values or certify the run as a power-qualified benchmark. The archived Pi health flags remain nonzero. Cite the exact source version using [CITATION.cff](CITATION.cff) when referencing this software.
+Each version has its own qualification level; see [release history](docs/RELEASES.md).
+The `v8.0.0-community` tag predates the upload of the complete public source tree, and
+is intentionally left unchanged.
 
-## Development
+## Qualification and evidence
 
-The project is maintained by its developer with coding assistance from OpenAI Codex. AI assistance does not replace testing, review, licensing or release responsibility.
+V8.4.0 passed the following on GitHub-hosted runners:
+- the 1,053-test suite on each of Python 3.10–3.14;
+- strict g++ and clang++ native builds;
+- GCC AddressSanitizer, UndefinedBehaviorSanitizer and ThreadSanitizer;
+- 58 planted defects;
+- 10,000 differential seeds comparing the two engines;
+- V8.3/V8.4 capture compatibility in both directions;
+- Chromium browser checks;
+- five ESP32 compilation profiles;
+- hosted ARM64 runtime checks;
+- distribution checks.
 
-## License
+The one-hour E1 endurance result is inherited from the unchanged qualified
+implementation. All four distribution files carry SHA-256 checksums and a verified
+build-provenance attestation. The exact runs are in [V8.4 status](docs/V84_STATUS.md).
 
-Licensed under the Apache License, Version 2.0. See `LICENSE`.
+**Historical hardware run.** A physical ESP32-to-Raspberry Pi USB-UART run on
+**5 November 2026** predates V8.1; the evidence does not record an exact source
+commit. It ran at 115200 baud and a 20 signals/s target.
+It recorded 1,765 messages in 60.60 s, with zero CRC, format, timeout, sequence or I/O
+errors ([hardware validation](docs/HARDWARE_VALIDATION.md)). The Pi reported
+`throttled=0x50005`. The run therefore supports functional Protocol 3 validation
+only, not a power-qualified latency benchmark. It is not a physical qualification
+of V8.4.
 
-## V8.4.0 hosted-qualified software release
+## Research reproducibility
 
-This source identifies as **8.4.0**, a hosted-qualified software release: its mandatory
-software qualification passed on GitHub-hosted Linux x86-64 and ARM64 runners. Dedicated-host performance acceptance (throughput loss <= 15%, CPU overhead <= 30%), 6-hour and 24-hour endurance, physical ESP32/Raspberry Pi and power-loss qualification, and independent review are deferred to the consolidated campaign after V8.6; they have not passed.
-E1 integration approval does not establish performance acceptance or production promotion.
+[RESEARCH_REPRODUCIBILITY.md](RESEARCH_REPRODUCIBILITY.md) explains which claims the
+archived physical run supports and how to design a repeatable study. To check the
+published evidence snapshot for internal consistency, run
+`python3 tools/validate_hardware_evidence.py`. Before publishing any latency figure, see
+[BENCHMARK_METHODOLOGY.md](BENCHMARK_METHODOLOGY.md).
+
+## Documentation
+
+The [documentation index](docs/README.md) organizes every guide by reader:
+- new users;
+- software developers;
+- embedded hardware users;
+- researchers and verification engineers.
+
+A [project wiki](https://github.com/Aditya123130/PulseBridge-Community/wiki) gives a
+short orientation and links back to these files.
+
+## Known limitations
+
+- No physical hardware, power-loss or dedicated-host performance qualification of
+  V8.4. Its provisional performance measurements were made on an uncontrolled machine
+  ([status](docs/V84_STATUS.md)).
+- The native engine is Linux-only and has had no independent review.
+- Clang sanitizers are not run (GCC sanitizers are).
+- The dashboard is unauthenticated and intended for a trusted local network only.
+  Studio is loopback-only.
+- CRC-16 detects accidental corruption; it is not authentication
+  ([security](SECURITY.md)).
+- Host request-to-decision timing is not network, exchange or order latency.
+
+## Roadmap
+
+V8.5 and V8.6 are planned, with their scope still provisional. The deferred V8.4
+qualification will follow them in one consolidated campaign. See the
+[roadmap](docs/ROADMAP.md) and the [branch policy](docs/BRANCH_POLICY.md).
+
+## Contributing and security
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). Independent hardware runs and benchmark
+reproductions are especially welcome; see the open issues. Report vulnerabilities
+privately as described in [SECURITY.md](SECURITY.md).
+
+The project is maintained by its developer with AI coding assistance. AI assistance
+does not replace testing, review, licensing or release responsibility.
+
+## Citation and license
+
+Cite the exact release or commit you used; see [CITATION.cff](CITATION.cff).
+Licensed under the Apache License, Version 2.0; see [LICENSE](LICENSE).
