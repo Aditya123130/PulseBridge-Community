@@ -372,7 +372,9 @@ class EngineContract:
         self.assertEqual((s.primary_error, s.synced, s.complete), ('sync_failed', False, False))
 
     def test_stalled_writer_hits_queue_limit_without_blocking_acquisition(self):
-        read, write = os.pipe()
+        # A full pipe: without it the limit can come from speed alone, and the
+        # broken pipe below would find nothing left to write.
+        read, write, _ = self.full_pipe()
         handle = self.make(_fd=write, max_pending_records=4)
         started = time.monotonic()
         for i in range(100000):
@@ -459,7 +461,8 @@ class EngineContract:
                 self.assertEqual((s.offered, s.admitted, s.written), (last - first + 1,) * 3)
                 self.check_file(self.path, [row(i) for i in range(first, last)])
 
-    def test_cancel_after_the_footer_keeps_a_complete_capture(self):
+    def full_pipe(self):
+        """A pipe with no room left, so the writer's first write blocks until someone reads."""
         read, write = os.pipe()
         os.set_blocking(write, False)
         junk = 0
@@ -467,6 +470,10 @@ class EngineContract:
             while True:
                 junk += os.write(write, b'x' * 4096)
         os.set_blocking(write, True)
+        return read, write, junk
+
+    def test_cancel_after_the_footer_keeps_a_complete_capture(self):
+        read, write, junk = self.full_pipe()
         # Less than one buffer, so the first write is the flush after the footer, and it blocks.
         handle = self.make(_fd=write, flush_records=65536, flush_interval_s=60)
         self.assertTrue(self.offer(handle, row()))
