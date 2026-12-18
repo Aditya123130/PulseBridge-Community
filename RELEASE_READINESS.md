@@ -1,6 +1,9 @@
 # Community release readiness
 
-Current version-specific decisions are in [V8.4 status](docs/V84_STATUS.md).
+> **Historical document.** For the current release, see
+> [V8.4 qualification status](docs/V84_STATUS.md). For every version, see
+> [release history](docs/RELEASES.md).
+
 The following report is preserved as **historical V8.1 local qualification**;
 its test counts, security findings and approval state do not describe V8.4.
 

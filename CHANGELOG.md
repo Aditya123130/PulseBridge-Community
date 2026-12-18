@@ -1,6 +1,10 @@
 # Changelog
 
-## 8.4.0 — Hosted-qualified software release (2026-12-18)
+Published releases are marked **published**, with their tag. Other entries are
+unpublished candidates or corrective work folded into a later release. See
+[release history](docs/RELEASES.md) for each version's qualification level.
+
+## 8.4.0 — published 2026-12-18 (`v8.4.0-community`): hosted-qualified software release
 
 - Hosted-qualified software release. Software qualification passed on GitHub-hosted
   runners: Python 3.10-3.14 suites, g++ and clang++ builds, ASan/UBSan/TSan, 58 planted
@@ -45,27 +49,27 @@
 - Remove the unused output file when a capture writer thread cannot start, so a retry can succeed.
 - Preserve Protocol 3, public SDK/CLI contracts, capture format and strict readers.
 - Reduce selected repeated sizing, validation and immutable diagnostic projection work.
-- Integrate the snapshot handoff only in the isolated Option C candidate; production promotion is not authorized.
+- Integrate the immutable sample snapshot handoff (E1) between application handoff and capture.
 - Controlled performance acceptance and extended endurance remain deferred; see
   [version-specific status](docs/V84_STATUS.md).
 
-## 8.4.0.dev1 — Unpublished integration candidate
+## 8.4.0.dev1 — unpublished integration candidate (superseded by 8.4.0)
 
 - Integrates the locally correctness-qualified immutable-snapshot experiment in an isolated candidate.
 - Synchronizes documentation and package identity; controlled performance and fresh hosted qualification remain pending.
 - No publication, production promotion or physical hardware qualification is claimed.
 
-## 8.3.0 Community — published baseline
+## 8.3.0 — published 2026-12-03 (`v8.3.0-community`)
 
 - Add immutable observability and bounded structured events.
 - Add decoded capture validation/recovery, logical replay, seeded supported faults and diagnostics.
 - Add population-aware comparison, integrity-verifiable JSON evidence and explicit selected export.
 - Extend the existing CLI and authenticated loopback Studio.
 - Correct cleanup ownership, raw descriptor retirement and source-fixture packaging.
-- Historical V8.3 hosted ARM64 and target compilation evidence applies to its exact source; changed V8.4 Python requires fresh hosted qualification. Physical hardware remains separately scoped.
+- Hosted ARM64 (Python 3.12) and five-profile firmware compilation evidence applies to its exact source tree only. Physical hardware remains separately scoped.
 - No physical latency improvement, power-loss durability, LTS or Community 2.0 qualification is claimed.
 
-## 8.2.0 Community — published
+## 8.2.0 — published 2026-12-03 (`v8.2.0-community`)
 
 - Add a synchronous public Python SDK over the existing acquisition engine.
 - Support serial, explicit PTY simulation and trusted custom byte transports.
@@ -74,27 +78,27 @@
 - Correct resolved local-link containment in the maintained repository checker.
 - Hosted ARM64 CPython 3.12 is software-qualified; physical hardware and other ARM64 Python minors remain deferred.
 
-## 8.1.0 Community — published 2026-11-28
+## 8.1.0 — published 2026-11-28 (`v8.1.0-community`)
 
 - Restore standalone Community benchmark tools and bounded raw trace recording.
 - Add installable package and explicit hardware/simulator CLI.
 - Correct resource cleanup, simulator contract and snapshot isolation.
 - Label rolling versus full-run statistics; preserve Protocol 3 wire compatibility.
 
-## 8.0.1 Community — corrective changes included in 8.1.0
+## 8.0.1 — unpublished; corrective changes included in 8.1.0
 
 - Preserve the incomplete original tag and prepare complete source artifacts.
 - Correct software version/banner metadata and historical validation wording.
 - Corrective scope is not a separately published or independently built release.
 
-## Historical unreleased notes
+## Unreleased notes between 8.0.0 and 8.1.0 (historical)
 
 - Documentation and source tree are aligned with the focused Community Edition.
 - Added the complete public ESP32 firmware, Linux/Raspberry Pi host code, tests, tools, USB setup guidance, and GitHub Actions verification.
 - Historical Community verification results are retained with their source identities; this note is not a live `main` CI assertion.
 - The archived 2026-11-05 run supports functional physical validation; power-qualified performance and validation of this new candidate remain pending.
 
-## v8.0.0-community — 2026-11-05
+## 8.0.0 — published 2026-11-05 (`v8.0.0-community`)
 
 - Initial public Community Edition release record.
 - Curated a focused USB-serial research toolkit from PulseBridge V8.
