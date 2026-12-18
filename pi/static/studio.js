@@ -20,6 +20,20 @@
   const text = value => value === null || value === undefined ? "Unavailable" : typeof value === "object" ? JSON.stringify(value) : String(value);
   const write = (id, value) => { $(id).textContent = text(value); };
   const pretty = value => value == null ? "Unavailable" : JSON.stringify(value, null, 2);
+  // Presentation tones only; every state is also written as text.
+  const toneFor = {
+    connection: {Connected:"success", Loading:"active", Stale:"warning", Locked:"neutral"},
+    experiment: {created:"neutral", preparing:"active", ready:"neutral", running:"active", paused:"neutral", exhausted:"neutral", completed:"success", cancelled:"warning", failed:"error", closed:"neutral"},
+    capture: {complete_verified:"success", verified:"success", incomplete:"warning", invalid:"error"}
+  };
+  const severityTone = value => /crit|error|fail|fatal/i.test(value) ? "error" : /warn/i.test(value) ? "warning" : "neutral";
+  function connection(value) {
+    write("connection-status", value);
+    const tone = Object.entries(toneFor.connection).find(([prefix]) => value.startsWith(prefix));
+    $("connection-status").dataset.tone = tone ? tone[1] : "warning";
+  }
+  const token = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+  let chartPlot = null;
   function element(tag, value, className) {
     const node = document.createElement(tag);
     if (value !== undefined) node.textContent = text(value);
@@ -34,7 +48,7 @@
   }
   function selectedView(name) {
     view = name;
-    write("view-title", name); write("view-description", description[name]);
+    write("view-title", name); write("view-description", description[name]); write("crumb", name);
     document.querySelectorAll("[data-panel]").forEach(node => { node.hidden = node.dataset.panel !== name; });
     document.querySelectorAll("nav button").forEach(node => {
       if (node.dataset.view === name) node.setAttribute("aria-current", "page");
@@ -62,27 +76,62 @@
     const focused = document.activeElement?.closest(".finding")?.dataset.findingId;
     const nodes = data.findings.slice(0, 8).map(finding => {
       const node = element("article", undefined, "finding"); node.dataset.findingId = finding.finding_id;
-      node.append(element("h3", `${finding.rule_id} · v${finding.rule_version} · ${finding.severity} · ${finding.state}`));
+      node.dataset.tone = severityTone(text(finding.severity)); node.dataset.severity = text(finding.severity);
+      const head = element("div", undefined, "finding-head"), severity = element("span", finding.severity, "pill");
+      severity.dataset.tone = node.dataset.tone;
+      head.append(severity, element("h3", `${finding.rule_id} · v${finding.rule_version} · ${finding.severity} · ${finding.state}`));
+      node.append(head);
       node.append(element("p", finding.explanation));
       node.append(element("p", `Source ${finding.source_id} / generation ${finding.generation} · ${finding.provenance} · ${finding.clock_domain}`));
       node.append(element("p", `Interpretation: ${finding.interpretation}. Last evidence: ${finding.last_ns} ns.`));
       node.append(element("p", `Investigation: ${finding.action}`));
       node.append(element("p", `Limitations: ${finding.limitations}`));
       const details = element("details"); details.open = expanded.has(finding.finding_id);
-      details.append(element("summary", "Evidence, thresholds and identities"), element("pre", pretty({evidence:finding.evidence, threshold:finding.threshold, identities:finding.identities, first_ns:finding.first_ns, last_ns:finding.last_ns})));
+      const evidence = pretty({evidence:finding.evidence, threshold:finding.threshold, identities:finding.identities, first_ns:finding.first_ns, last_ns:finding.last_ns});
+      const copy = element("button", "Copy evidence JSON", "copy"); copy.type = "button";
+      copy.addEventListener("click", () => copyText(copy, evidence));
+      details.append(element("summary", "Evidence, thresholds and identities"), element("pre", evidence), copy);
       node.append(details); return node;
     });
+    updateSeverityOptions(data.findings.slice(0, 8));
     if (!nodes.length) nodes.push(element("p", "No findings in this retained page. This is not proof of fault-free operation."));
     $("findings").replaceChildren(...nodes);
+    filterFindings();
     if (focused) { const node = nodes.find(item => item.dataset.findingId === focused); node?.querySelector("summary")?.focus({preventScroll:true}); }
     write("finding-page", `${data.offset}–${data.offset + data.findings.length} / ${data.retained} retained · ${data.evicted} evicted`);
     $("findings-previous").disabled = busy || stale || offset === 0;
     $("findings-next").disabled = busy || stale || offset + 8 >= data.retained;
     write("diagnostic-summary", `${data.retained} retained findings · ${data.evicted} evicted. Open Diagnostics for actual severity, lifecycle and evidence.`);
   }
+  function updateSeverityOptions(findings) {
+    const select = $("finding-severity"), previous = select.value;
+    const values = [...new Set(findings.map(finding => text(finding.severity)))].sort();
+    if (previous && !values.includes(previous)) values.push(previous);
+    const signature = JSON.stringify(values);
+    if (select.dataset.signature === signature) return;
+    select.dataset.signature = signature;
+    const all = element("option", "All severities"); all.value = "";
+    select.replaceChildren(all, ...values.map(value => { const node = element("option", value); node.value = value; return node; }));
+    select.value = previous;
+  }
+  function filterFindings() {
+    const severity = $("finding-severity").value, query = $("finding-search").value.trim().toLowerCase();
+    const findings = Array.from($("findings").querySelectorAll(".finding"));
+    let shown = 0;
+    findings.forEach(node => {
+      const visible = (!severity || node.dataset.severity === severity) && (!query || node.textContent.toLowerCase().includes(query));
+      node.hidden = !visible; if (visible) shown += 1;
+    });
+    write("finding-filter-status", severity || query ? `${shown} of ${findings.length} findings on this retained page match. Other pages are not searched.` : "Filters apply to the findings of the current retained page only.");
+  }
+  async function copyText(button, value) {
+    try { await navigator.clipboard.writeText(value); write("command-status", "Evidence JSON copied to the clipboard."); }
+    catch { write("command-status", "Clipboard unavailable in this browser context; select the evidence text instead."); }
+    button.focus({preventScroll:true});
+  }
   function renderOutputs(outputs) {
     const nodes = outputs.slice(-16).map(output => {
-      const node = element("article", undefined, "output");
+      const node = element("article", undefined, output.derived ? "output derived" : "output");
       node.append(element("h3", `${output.derived ? "DERIVED EXPERIMENT" : "ORIGINAL DECODED REPLAY"} · output ${text(output.output_sequence)} / source ${text(output.original_sequence)}`));
       node.append(element("p", output.truncated ? "Projection truncated · consult original configured source for full evidence." : "Bounded output projection."));
       node.append(element("pre", pretty(output))); return node;
@@ -95,21 +144,41 @@
     const ratio = window.devicePixelRatio || 1;
     canvas.width = Math.round(rect.width * ratio); canvas.height = Math.round(rect.height * ratio);
     const ctx = canvas.getContext("2d"); ctx.scale(ratio, ratio);
-    const w = rect.width, h = rect.height, left = 40, top = 22, bottom = h - 25;
+    const grid = token("--pb-chart-grid"), axis = token("--pb-chart-axis"), line = token("--pb-chart-1");
+    const w = rect.width, h = rect.height, left = 48, top = 14, bottom = h - 24;
     const maximum = Math.max(1, ...history.map(point => point.rate)) * 1.1;
-    ctx.font = "10px Segoe UI, sans-serif";
+    ctx.font = `10px ${token("--pb-mono")}`;
     for (let i = 0; i < 4; i++) {
       const y = top + (bottom - top) * i / 3;
-      ctx.strokeStyle = "#e3e9f1"; ctx.beginPath(); ctx.moveTo(left, y); ctx.lineTo(w - 10, y); ctx.stroke();
-      ctx.fillStyle = "#58687a"; ctx.fillText((maximum * (1 - i / 3)).toFixed(0), 3, y + 3);
+      ctx.strokeStyle = grid; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(left, y); ctx.lineTo(w - 10, y); ctx.stroke();
+      ctx.fillStyle = axis; ctx.textAlign = "right"; ctx.fillText((maximum * (1 - i / 3)).toFixed(0) + "/s", left - 6, y + 3);
     }
-    if (!history.length) { ctx.fillStyle = "#58687a"; ctx.fillText("No supported rate observations", left + 10, top + 40); return; }
+    ctx.textAlign = "left"; chartPlot = null;
+    if (!history.length) { ctx.fillStyle = axis; ctx.fillText("No supported rate observations", left + 10, top + 40); $("rate-readout").hidden = true; return; }
     const first = history[0].at, span = Math.max(1, history[history.length - 1].at - first);
     const xy = point => [left + (w - left - 12) * (point.at - first) / span, bottom - (bottom - top) * point.rate / maximum];
-    ctx.strokeStyle = "#185aca"; ctx.lineWidth = 2; ctx.beginPath();
-    history.forEach((point, index) => { const [x,y] = xy(point); if (!index || point.at - history[index - 1].at > 4000) ctx.moveTo(x,y); else ctx.lineTo(x,y); }); ctx.stroke();
-    const [x,y] = xy(history[history.length - 1]); ctx.fillStyle = "#185aca"; ctx.beginPath(); ctx.arc(x,y,3,0,Math.PI*2); ctx.fill();
-    ctx.fillStyle = "#58687a"; ctx.fillText("Earlier", left, h - 7); ctx.fillText("Latest", w - 42, h - 7);
+    const segments = [];
+    history.forEach((point, index) => { if (!index || point.at - history[index - 1].at > 4000) segments.push([point]); else segments[segments.length - 1].push(point); });
+    for (const segment of segments) {
+      if (segment.length < 2) continue;
+      const fill = ctx.createLinearGradient(0, top, 0, bottom); fill.addColorStop(0, line + "30"); fill.addColorStop(1, line + "00");
+      ctx.beginPath(); ctx.moveTo(xy(segment[0])[0], bottom); segment.forEach(point => ctx.lineTo(...xy(point))); ctx.lineTo(xy(segment[segment.length - 1])[0], bottom); ctx.closePath(); ctx.fillStyle = fill; ctx.fill();
+    }
+    ctx.strokeStyle = line; ctx.lineWidth = 2; ctx.lineJoin = "round"; ctx.beginPath();
+    segments.forEach(segment => segment.forEach((point, index) => { const [x,y] = xy(point); if (!index) ctx.moveTo(x,y); else ctx.lineTo(x,y); })); ctx.stroke();
+    const [x,y] = xy(history[history.length - 1]); ctx.fillStyle = line; ctx.beginPath(); ctx.arc(x,y,3,0,Math.PI*2); ctx.fill();
+    ctx.fillStyle = axis; ctx.fillText(new Date(first).toLocaleTimeString(), left, h - 6); ctx.textAlign = "right"; ctx.fillText(new Date(history[history.length - 1].at).toLocaleTimeString(), w - 10, h - 6);
+    chartPlot = {xy, width:w};
+  }
+  function chartHover(event) {
+    const readout = $("rate-readout");
+    if (!chartPlot || !history.length) { readout.hidden = true; return; }
+    const px = event.clientX - $("rate-chart").getBoundingClientRect().left;
+    let nearest = history[0];
+    for (const point of history) if (Math.abs(chartPlot.xy(point)[0] - px) < Math.abs(chartPlot.xy(nearest)[0] - px)) nearest = point;
+    readout.textContent = `${new Date(nearest.at).toLocaleTimeString()} · ${nearest.rate.toFixed(1)} records/s (fetch time)`;
+    readout.style.left = Math.min(Math.max(chartPlot.xy(nearest)[0], 110), chartPlot.width - 110) + "px";
+    readout.hidden = false;
   }
   function renderResearch(research) {
     const results = Array.isArray(research?.results) ? research.results.slice(0, 4) : [];
@@ -180,13 +249,17 @@
     snapshot = data; lastFetch = Date.now(); stale = false;
     const acquisition = data.acquisition;
     write("browser-id", `Browser owner ${data.browser.id}`);
-    write("connection-status", "Connected · authenticated local session");
+    connection("Connected · authenticated local session");
     $("freshness").classList.remove("stale");
     write("freshness", `Latest fetch ${new Date(lastFetch).toLocaleTimeString()} · acquisition observation age ${text(data.observation_age_ns)} ns · unavailable values remain unknown.`);
     write("lifecycle", acquisition?.lifecycle);
     write("source-kind", acquisition ? `${acquisition.source_kind}${acquisition.source_kind === "software_fixture" ? " · SIMULATED" : ""}` : "Source unavailable");
     write("delivered", acquisition?.metrics?.delivered);
     write("queue-overview", acquisition ? `${text(acquisition.queue?.occupancy)} / ${text(acquisition.queue?.capacity)}` : "Unavailable");
+    const occupancy = acquisition?.queue?.occupancy, capacity = acquisition?.queue?.capacity;
+    const fraction = Number.isFinite(occupancy) && Number.isFinite(capacity) && capacity > 0 ? Math.min(1, Math.max(0, occupancy / capacity)) : 0;
+    $("queue-meter").style.width = `${(fraction * 100).toFixed(1)}%`;
+    $("queue-meter").dataset.tone = fraction >= 0.9 ? "warning" : "";
     write("experiment-overview", data.experiment ? `${data.experiment.kind} · ${data.experiment.status.state}` : "None");
     const identities = acquisition ? {session_id:acquisition.session_id,generation:acquisition.generation,source_kind:acquisition.source_kind,health:acquisition.health} : null;
     pairs("overview-identities", identities);
@@ -204,8 +277,17 @@
     $("timing-rows").replaceChildren(...timingRows);
     write("events", pretty(data.events));
     renderCatalog(data.captures);
-    if (data.capture_inspection) $("capture-result").replaceChildren(element("pre", pretty(data.capture_inspection)));
+    if (data.capture_inspection) {
+      const state = typeof data.capture_inspection.state === "string" ? data.capture_inspection.state : null;
+      const nodes = [element("pre", pretty(data.capture_inspection))];
+      if (state) {
+        const row = element("div", undefined, "capture-state"), badge = element("span", state, "pill");
+        badge.dataset.tone = toneFor.capture[state] ?? "neutral"; row.append(element("span", "Strict verification result", "subtle"), badge); nodes.unshift(row);
+      }
+      $("capture-result").replaceChildren(...nodes);
+    }
     write("experiment-state", data.experiment?.status?.state ?? "None");
+    $("experiment-state").dataset.tone = toneFor.experiment[data.experiment?.status?.state] ?? "neutral";
     write("experiment-details", data.experiment ? pretty(data.experiment.status) : "No experiment prepared.");
     write("campaign-details", data.experiment ? pretty({kind:data.experiment.kind,id:data.experiment.id,campaign:data.experiment.campaign}) : "No campaign configuration.");
     renderFindings(data.diagnostics); renderOutputs(data.outputs); renderResearch(data.research);
@@ -216,12 +298,13 @@
     if (acquisition && acquisition.timestamp_ns !== lastTimestamp && typeof rate === "number" && Number.isFinite(rate) && Math.abs(rate) <= Number.MAX_SAFE_INTEGER) {
       history.push({rate,at:lastFetch}); history = history.slice(-60); lastTimestamp = acquisition.timestamp_ns;
     }
+    write("rate-latest", history.length ? history[history.length - 1].rate.toFixed(1) : "Unavailable");
     write("chart-note", `${history.length} / 60 retained observations · rolling accepted sample rate · gaps are not interpolated`);
     controls(); if (view === "Overview") drawChart();
   }
   function failure(code) {
     stale = true;
-    write("connection-status", snapshot ? "Stale · backend unavailable" : "Loading failed · no observations");
+    connection(snapshot ? "Stale · backend unavailable" : "Loading failed · no observations");
     $("freshness").classList.add("stale");
     write("freshness", `${snapshot ? `Last observations retained from ${new Date(lastFetch).toLocaleTimeString()}.` : "No observations received."} Request failed (${code}).`);
     controls();
@@ -303,7 +386,8 @@
   function lock() {
     operator = ""; session = ""; snapshot = null; history = []; historyIdentity = "";
     clearTimeout(timer); $("auth-panel").hidden = false; $("studio-content").hidden = true;
-    write("connection-status", "Locked · authentication required"); write("browser-id", "No browser owner");
+    connection("Locked · authentication required"); write("browser-id", "No browser owner");
+    write("rate-latest", "—"); $("rate-readout").hidden = true;
     $("logout").disabled = true; $("operator-token").value = "";
   }
   $("auth-form").addEventListener("submit", async event => {
@@ -315,7 +399,7 @@
       if (!data || typeof data.session_token !== "string") throw new Error("invalid_response");
       session = data.session_token; stopped = false;
       $("auth-panel").hidden = true; $("studio-content").hidden = false; write("auth-message", "");
-      write("connection-status", "Loading authenticated observations…");
+      connection("Loading authenticated observations…");
       await poll();
     } catch { operator = ""; session = ""; write("auth-message", "Authentication failed. Check the operator token and local server."); }
     finally { $("auth-form").querySelector("button").disabled = false; }
@@ -351,6 +435,10 @@
   $("capture-select").addEventListener("change", controls);
   $("findings-previous").addEventListener("click", async () => { offset = Math.max(0,offset-8); await pausePoll(); await poll(); });
   $("findings-next").addEventListener("click", async () => { offset = Math.min(1024,offset+8); await pausePoll(); await poll(); });
+  $("finding-severity").addEventListener("change", filterFindings);
+  $("finding-search").addEventListener("input", filterFindings);
+  $("rate-chart").addEventListener("pointermove", chartHover);
+  $("rate-chart").addEventListener("pointerleave", () => { $("rate-readout").hidden = true; });
   window.addEventListener("resize", drawChart);
   window.addEventListener("pagehide", () => { stopped = true; clearTimeout(timer); if (active) active.controller.abort(); operator = ""; session = ""; });
   window.addEventListener("pageshow", event => { if (event.persisted) lock(); });

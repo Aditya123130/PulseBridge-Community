@@ -4,7 +4,11 @@ let lastState = null;
 let lastFetch = 0;
 const number = (n, digits=0) => n == null ? "—" : Number(n).toLocaleString(undefined, {maximumFractionDigits:digits, minimumFractionDigits:digits});
 const write = (id, value) => { $(id).textContent = value; };
-const colors = ["#46e1ae", "#ff7a8e", "#7ca7ff"];
+// Chart colours come from the shared design tokens in style.css.
+const token = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+const theme = () => ({grid:token("--pb-chart-grid"),axis:token("--pb-chart-axis"),line:token("--pb-chart-1"),track:token("--pb-chart-track"),
+  decisions:[token("--pb-success"),token("--pb-down"),token("--pb-blue")],font:token("--pb-mono")});
+let latencyPlot = null;
 function canvas(id) {
   const element = $(id), rect = element.getBoundingClientRect(), ratio = window.devicePixelRatio || 1;
   element.width = Math.round(rect.width * ratio); element.height = Math.round(rect.height * ratio);
@@ -12,32 +16,51 @@ function canvas(id) {
   return {ctx:context,w:rect.width,h:rect.height};
 }
 function drawLatency(points) {
-  const {ctx,w,h} = canvas("latency-chart");
-  const left=45, right=9, top=10, bottom=22, plotH=h-top-bottom, plotW=w-left-right;
+  const {ctx,w,h} = canvas("latency-chart"), c = theme();
+  const left=52, right=10, top=12, bottom=22, plotH=h-top-bottom, plotW=w-left-right;
   const max = Math.max(1000, ...points.map(p=>p.us))*1.15;
-  ctx.font="9px ui-monospace, monospace";
+  ctx.font=`10px ${c.font}`;
   for(let i=0;i<4;i++) {
     const y=top+plotH*i/3;
-    ctx.strokeStyle="#263448";ctx.lineWidth=.65;ctx.beginPath();ctx.moveTo(left,y);ctx.lineTo(w-right,y);ctx.stroke();
-    ctx.fillStyle="#7890ad";ctx.textAlign="right";ctx.fillText(number(max*(1-i/3)),left-7,y+3);
+    ctx.strokeStyle=c.grid;ctx.lineWidth=1;ctx.beginPath();ctx.moveTo(left,y);ctx.lineTo(w-right,y);ctx.stroke();
+    ctx.fillStyle=c.axis;ctx.textAlign="right";ctx.fillText(number(max*(1-i/3))+" µs",left-6,y+3);
   }
   $("chart-empty").hidden=points.length>0;
-  if (!points.length) return;
+  latencyPlot = null;
+  if (!points.length) { $("latency-readout").hidden=true; return; }
   const t0=points[0].t, t1=Math.max(t0+1,points[points.length-1].t);
   const x=p=>left+(p.t-t0)/(t1-t0)*plotW, y=p=>top+plotH*(1-p.us/max);
-  ctx.strokeStyle="#83afff";ctx.lineWidth=2;ctx.beginPath();
-  points.forEach((p,i)=>{ if(i===0 || p.t-points[i-1].t>2) ctx.moveTo(x(p),y(p)); else ctx.lineTo(x(p),y(p)); });ctx.stroke();
-  if(points.length===1){ctx.fillStyle="#83afff";ctx.beginPath();ctx.arc(x(points[0]),y(points[0]),3,0,Math.PI*2);ctx.fill();}
-  ctx.textAlign="left";ctx.fillStyle="#7890ad";ctx.fillText(new Date(t0*1000).toLocaleTimeString(),left,h-4);
-  ctx.textAlign="right";ctx.fillText(new Date(points[points.length-1].t*1000).toLocaleTimeString(),w-right,h-4);
+  const segments=[];
+  points.forEach((p,i)=>{ if(i===0 || p.t-points[i-1].t>2) segments.push([p]); else segments[segments.length-1].push(p); });
+  segments.forEach(segment=>{
+    if(segment.length<2) return;
+    const fill=ctx.createLinearGradient(0,top,0,top+plotH);fill.addColorStop(0,c.line+"33");fill.addColorStop(1,c.line+"00");
+    ctx.beginPath();ctx.moveTo(x(segment[0]),top+plotH);segment.forEach(p=>ctx.lineTo(x(p),y(p)));ctx.lineTo(x(segment[segment.length-1]),top+plotH);ctx.closePath();ctx.fillStyle=fill;ctx.fill();
+  });
+  ctx.strokeStyle=c.line;ctx.lineWidth=2;ctx.lineJoin="round";ctx.beginPath();
+  segments.forEach(segment=>segment.forEach((p,i)=>{ if(i===0) ctx.moveTo(x(p),y(p)); else ctx.lineTo(x(p),y(p)); }));ctx.stroke();
+  const last=points[points.length-1];ctx.fillStyle=c.line;ctx.beginPath();ctx.arc(x(last),y(last),3,0,Math.PI*2);ctx.fill();
+  ctx.textAlign="left";ctx.fillStyle=c.axis;ctx.fillText(new Date(t0*1000).toLocaleTimeString(),left,h-4);
+  ctx.textAlign="right";ctx.fillText(new Date(last.t*1000).toLocaleTimeString(),w-right,h-4);
+  latencyPlot={points,x,y,top,plotH};
+}
+function latencyHover(event) {
+  const readout=$("latency-readout");
+  if(!latencyPlot){readout.hidden=true;return;}
+  const rect=$("latency-chart").getBoundingClientRect(), px=event.clientX-rect.left;
+  let nearest=latencyPlot.points[0];
+  for(const p of latencyPlot.points) if(Math.abs(latencyPlot.x(p)-px)<Math.abs(latencyPlot.x(nearest)-px)) nearest=p;
+  readout.textContent=`${new Date(nearest.t*1000).toLocaleTimeString()} · ${number(nearest.us)} µs avg · n ${number(nearest.n)}`;
+  readout.style.left=Math.min(Math.max(latencyPlot.x(nearest),90),rect.width-90)+"px";
+  readout.hidden=false;
 }
 function drawDecisions(counts) {
-  const {ctx,w,h}=canvas("decision-chart"), r=Math.min(w,h)*.36, cx=w/2, cy=h/2;
+  const {ctx,w,h}=canvas("decision-chart"), r=Math.min(w,h)*.36, cx=w/2, cy=h/2, c=theme();
   if(w===0 || h===0)return;
   const values=[counts.BUY,counts.SELL,counts.STAY], total=values.reduce((a,b)=>a+b,0);
-  ctx.lineWidth=15;ctx.strokeStyle="#223044";ctx.beginPath();ctx.arc(cx,cy,r,0,Math.PI*2);ctx.stroke();
+  ctx.lineWidth=14;ctx.strokeStyle=c.track;ctx.beginPath();ctx.arc(cx,cy,r,0,Math.PI*2);ctx.stroke();
   let start=-Math.PI/2;
-  values.forEach((value,i)=>{if(!value||!total)return;const angle=value/total*Math.PI*2;ctx.strokeStyle=colors[i];ctx.beginPath();ctx.arc(cx,cy,r,start,start+angle);ctx.stroke();start+=angle;});
+  values.forEach((value,i)=>{if(!value||!total)return;const angle=value/total*Math.PI*2;ctx.strokeStyle=c.decisions[i];ctx.beginPath();ctx.arc(cx,cy,r,start,start+angle);ctx.stroke();start+=angle;});
   write("classified",number(total));
   ["buy","sell","stay"].forEach((k,i)=>write(k+"-percent",total?number(values[i]/total*100,1)+"%":"—"));
 }
@@ -77,7 +100,7 @@ function renderFocus(s, online) {
     write("live-z","z "+(row.z==null?"—":number(row.z,2)));
     write("live-mean","mean "+number(row.mean_pct,3)+"%");write("live-std","σ "+number(row.std_pct,3)+"%");
     write("live-history","history "+row.history_n+"/128");write("live-seq","seq "+row.sequence);
-    write("decision-reason",row.decision==="WARMUP"?"Collecting prior hardware observations before statistical classification.":
+    write("decision-reason",row.decision==="WARMUP"?`Collecting prior ${s.connection_kind==="software_fixture"?"software-fixture":"hardware"} observations before statistical classification.`:
       !row.stats_valid?"Historical variation is too small for a reliable z-score. Variance guard: STAY.":
       row.movement_pct===0?"Zero movement: the direction rule keeps this signal at STAY.":
       Math.abs(row.z)>=s.threshold?`Unusual ${row.movement_pct>0?"positive":"negative"} movement: |z| ${number(Math.abs(row.z),2)} ≥ ${number(s.threshold,2)}.`:
@@ -120,6 +143,12 @@ function render(s) {
   lastState=s;
   write("software-version", s.software_version || "unknown");
   const online=s.status==="CONNECTED"||s.status==="SIMULATED";
+  const fixture=s.connection_kind==="software_fixture";
+  write("console-label",fixture?"SOFTWARE FIXTURE / PERFORMANCE CONSOLE":"LIVE HARDWARE / PERFORMANCE CONSOLE");
+  write("console-detail",fixture?"A measured software pipeline over a simulated serial device. No ESP32 timing is involved.":"A measured pipeline, from the ESP32 edge to the Raspberry Pi engine.");
+  write("source-label",fixture?"SOFTWARE FIXTURE FEED":"DEVICE-GENERATED DEMONSTRATION FEED");
+  write("source-detail",fixture?"Synthetic demonstration movements from the protocol simulator. Not hardware evidence. Prices are not from an exchange. No orders are placed.":"Symbols identify test streams. Prices are not from an exchange. No orders are placed.");
+  write("watchlist-note",fixture?"Latest accepted reading for each software-fixture stream":"Latest accepted reading for each hardware stream");
   document.body.classList.toggle("stale",!online);
   $("status-dot").classList.toggle("offline",!online);
   write("status",s.status);write("reason",s.reason);write("port",s.port||"No port selected");
@@ -150,7 +179,7 @@ function render(s) {
   $("alert").hidden=online&&!warming&&!s.log_warning;
   $("alert").classList.toggle("good",online);
   write("alert",!online?`${s.status}: ${s.reason}. Retained values are past readings; no fallback signals are generated.`:
-    s.log_warning||"Collecting the historical windows from real ESP32 responses. Each symbol starts classifying after its initial 128 readings.");
+    s.log_warning||`Collecting the historical windows from ${fixture?"software-fixture":"real ESP32"} responses. Each symbol starts classifying after its initial ${requiredHistory} readings.`);
   drawLatency(s.chart);drawDecisions(s.counts);renderRows(s.latest);renderFocus(s,online);
 }
 function unreachable() {
@@ -170,5 +199,7 @@ async function poll() {
 setInterval(()=>{write("clock",new Date().toLocaleTimeString());if(lastFetch&&Date.now()-lastFetch>3000)unreachable();},1000);
 window.addEventListener("resize",()=>{if(lastState){drawLatency(lastState.chart);drawDecisions(lastState.counts);}});
 $("decision-filter").addEventListener("change",()=>{if(lastState)renderRows(lastState.latest);});
+$("latency-chart").addEventListener("pointermove",latencyHover);
+$("latency-chart").addEventListener("pointerleave",()=>{$("latency-readout").hidden=true;});
 $("present").addEventListener("click",()=>{const active=document.body.classList.toggle("presentation");write("present",active?"Engineering view":"Presentation view");window.dispatchEvent(new Event("resize"));});
 drawLatency([]);drawDecisions({BUY:0,SELL:0,STAY:0});poll();
