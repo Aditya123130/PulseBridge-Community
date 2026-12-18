@@ -1,13 +1,17 @@
 # Changelog
 
-## 8.4.0.dev1 — Unpublished integration candidate
+## 8.4.0 — Software qualification candidate (not released)
 
-- Integrates the locally correctness-qualified immutable-snapshot experiment in an isolated candidate.
-- Synchronizes documentation and package identity; controlled performance and fresh hosted qualification remain pending.
-- No publication, production promotion or physical hardware qualification is claimed.
-
-## Unreleased V8.4 — performance engineering
-
+- Software qualification candidate for V8.4.0: not released or tagged, and its hosted
+  software qualification has not run. Physical-device validation, hardware-specific
+  performance characterization and extended physical hardware endurance testing are
+  deferred to the consolidated V8.x hardware qualification campaign.
+- Pin every GitHub Action to a full commit SHA and stop persisting the checkout token.
+- Add a manual software qualification workflow that checks the commit it runs, records
+  its environment and keeps its evidence with checksums.
+- Configure portable manylinux_2_28 native wheels for x86-64 and ARM64, checked by
+  `tools/wheel_check.py`. None has been built yet.
+- Add `tools/endurance_criteria.py` for the endurance RSS criteria.
 - Add an optional native capture engine (C++20, Linux) behind the existing capture API,
   with `engine="auto" | "python" | "native"`, `capture_engines()`, `capture record --engine`
   and `capture engines`. The Python engine remains the reference and the fallback.
@@ -38,6 +42,12 @@
 - Local software qualification is source-specific. Controlled performance acceptance,
   fresh hosted qualification and release approval remain unresolved.
 - See [version-specific status](docs/V84_STATUS.md). No V8.4 release is declared.
+
+## 8.4.0.dev1 — Unpublished integration candidate
+
+- Integrates the locally correctness-qualified immutable-snapshot experiment in an isolated candidate.
+- Synchronizes documentation and package identity; controlled performance and fresh hosted qualification remain pending.
+- No publication, production promotion or physical hardware qualification is claimed.
 
 ## 8.3.0 Community — published baseline
 

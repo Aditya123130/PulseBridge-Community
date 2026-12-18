@@ -82,7 +82,7 @@ class DevelopmentVersionTests(unittest.TestCase):
 
     def test_stable_and_development_source_versions(self):
         module = self._module()
-        for version in ("8.3.0", "8.4.0.dev1"):
+        for version in ("8.3.0", "8.4.0.dev1", "8.4.0"):
             with self.subTest(version=version), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp) / "source"
                 for name in module.REQUIRED:

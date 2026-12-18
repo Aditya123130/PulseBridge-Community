@@ -1,4 +1,4 @@
-# PulseBridge Community — V8.3 baseline and unpublished V8.4 work
+# PulseBridge Community — V8.3 baseline and the V8.4.0 software qualification candidate
 
 PulseBridge V8 Community Edition is a focused open-source research toolkit for ESP32-to-Linux USB-serial communication, Protocol 3 framing, CRC-16 validation, deterministic synthetic market-data movement generation, host-side rolling analysis, latency instrumentation, and reproducible protocol testing.
 
@@ -43,8 +43,9 @@ logical replay, controlled faults, diagnostics, evidence tools and the local Stu
 V8.4 is unpublished performance work, with a separately frozen immutable-snapshot
 experiment. Its structural copy/retention observations do not establish throughput,
 CPU or total-RSS improvement. See [version-specific qualification](docs/V84_STATUS.md)
-for exact source identities, retained evidence and unresolved gates. The development
-package identifies as 8.4.0.dev1; frozen Q/E1 remain independently preserved.
+for exact source identities, retained evidence and unresolved gates. The package
+identifies as 8.4.0, a software qualification candidate that is not released; frozen
+Q/E1 remain independently preserved.
 
 Run the Community suite rather than quoting historical workstation totals:
 
@@ -100,7 +101,8 @@ The project is maintained by its developer with coding assistance from OpenAI Co
 
 Licensed under the Apache License, Version 2.0. See `LICENSE`.
 
-## V8.4 integration development identity
+## V8.4.0 software qualification candidate
 
-This isolated candidate identifies as **8.4.0.dev1**. It is not published; E1
-integration approval does not establish performance acceptance or production promotion.
+This source identifies as **8.4.0**, a software qualification candidate. It is not
+released or tagged, and its hosted software qualification has not run. Physical-device validation, hardware-specific performance characterization and extended physical hardware endurance testing are deferred to the consolidated V8.x hardware qualification campaign.
+E1 integration approval does not establish performance acceptance or production promotion.
