@@ -205,6 +205,9 @@ pb_status finish(pb_engine* engine, bool cancel = false) {
     CHECK(pb_engine_join(engine, 30'000'000'000, 1) == 1);
     const auto s = status(engine);
     CHECK(s.pending == 0 && s.pending_bytes == 0 && !s.writer_alive);
+    pb_engine_request_stop(engine, 1);  // Too late: a finished result never changes.
+    const auto after = status(engine);
+    CHECK(after.cancelled == s.cancelled && after.complete == s.complete && after.closed == s.closed);
     CHECK(pb_engine_destroy(engine) == 0);
     return s;
 }
