@@ -21,6 +21,12 @@ class SDKCLITests(unittest.TestCase):
         self.assertEqual(json.loads(output)["rate"], 0)
         self.assertEqual(error, "")
 
+    def test_exported_build_switch_does_not_break_commands(self):
+        with patch.dict("os.environ", {"PULSEBRIDGE_BUILD_NATIVE": "1", "PULSEBRIDGE_RATE": "30"}, clear=True):
+            code, output, error = self.invoke(["config"])
+        self.assertEqual(code, 0, error)
+        self.assertEqual(json.loads(output)["rate"], 30)
+
     def test_config_error_is_machine_output_safe(self):
         code, output, error = self.invoke(["config", "--timeout", "nan"])
         self.assertEqual(code, 2)

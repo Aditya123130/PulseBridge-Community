@@ -11,6 +11,10 @@ from .errors import ConfigurationError
 from .protocol import PROFILES
 
 
+# Read by setup.py when building from source (docs/CAPTURE.md), never by the client.
+# A user who exports it to build must still be able to run the installed package.
+BUILD_ONLY_ENVIRONMENT = frozenset({"PULSEBRIDGE_BUILD_NATIVE"})
+
 @dataclass(frozen=True)
 class ClientConfig:
     """Explicit source selection; defaults preserve the compat CLI profile.
@@ -71,7 +75,9 @@ class ClientConfig:
         """Resolve defaults < JSON file < environment < explicit overrides.
 
         Environment names are PULSEBRIDGE_<UPPERCASE_FIELD>. Numeric fields
-        use JSON numeric syntax. Null is accepted only for profile-derived
+        use JSON numeric syntax. Build-time switches (BUILD_ONLY_ENVIRONMENT)
+        are not configuration and are ignored; every other unknown
+        PULSEBRIDGE_* name is refused. Null is accepted only for profile-derived
         rate fields. Every source is validated before later sources apply, so
         invalid lower-priority inputs are never hidden by an override.
         """
@@ -121,7 +127,7 @@ class ClientConfig:
         for name, raw in env.items():
             if not isinstance(name, str) or not isinstance(raw, str):
                 raise ConfigurationError("Environment names and values must be strings")
-            if not name.startswith("PULSEBRIDGE_"):
+            if not name.startswith("PULSEBRIDGE_") or name in BUILD_ONLY_ENVIRONMENT:
                 continue
             key = name[len("PULSEBRIDGE_"):].lower()
             if key not in allowed:

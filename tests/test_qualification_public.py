@@ -82,6 +82,16 @@ class PublicQualification(unittest.TestCase):
         with self.assertRaises(ConfigurationError):
             ClientConfig.from_sources(environ={"PULSEBRIDGE_RATE": "oops"})
 
+    def test_build_time_switch_is_not_client_configuration(self):
+        # Regression: an exported PULSEBRIDGE_BUILD_NATIVE (the documented source-build
+        # switch) made every command fail with invalid_configuration.
+        for value in ("1", "0", "yes"):
+            with self.subTest(value=value):
+                self.assertEqual(ClientConfig.from_sources(environ={"PULSEBRIDGE_BUILD_NATIVE": value}),
+                                 ClientConfig.from_sources(environ={}))
+        with self.assertRaises(ConfigurationError):
+            ClientConfig.from_sources(environ={"PULSEBRIDGE_BUILD_NATIVE": "1", "PULSEBRIDGE_UNKNOWN": "x"})
+
     def test_diagnostic_float_and_invalid_model_metadata_are_validated(self):
         result = DiagnosticResult(True, {"duration": 1.25, "empty": [], "none": None})
         self.assertEqual(result.details["duration"], 1.25)
