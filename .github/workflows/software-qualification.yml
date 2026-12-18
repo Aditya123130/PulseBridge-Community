@@ -2,14 +2,14 @@ name: Software qualification
 
 # The V8.4 software qualification stages on GitHub-hosted runners. Never runs on its
 # own: it starts only when the owner dispatches it, or pushes a commit to the dedicated
-# branch qualification-run/v8.4.0. GitHub dispatches only workflows that exist on the
-# default branch, so until this file is on main that push is the only way to run it.
+# branch qualification-run/v8.4.0.
 # A push run qualifies the pushed commit (github.sha) without endurance or provenance.
 # Every job checks that it runs the commit named in expected_commit, records its
 # environment, and uploads its evidence; the summary job collects all evidence with
 # SHA256SUMS. Hosted results are not a G5 performance acceptance (shared runners are
 # not a controlled host) and not physical hardware qualification (G7). Wheels built
-# here are qualification artifacts, not release artifacts.
+# here are qualification artifacts; only a provenance run stages, attests and verifies
+# the four release files (release-distribution artifact).
 # Every action is pinned to a full commit SHA; the comment names its release.
 
 on:
@@ -28,7 +28,7 @@ on:
         type: boolean
         default: false
       provenance:
-        description: Attest build provenance for the qualification wheels (grants id-token and attestations write to that job only)
+        description: Stage, attest and verify the four release files (grants id-token and attestations write to that job only)
         required: false
         type: boolean
         default: false
@@ -351,7 +351,7 @@ jobs:
           retention-days: 7
 
   provenance:
-    name: Build provenance of the qualification wheels
+    name: Release staging, build provenance and verification
     if: inputs.provenance
     needs: wheels
     runs-on: ubuntu-24.04
@@ -360,15 +360,92 @@ jobs:
       contents: read
       id-token: write
       attestations: write
+    env:
+      EXPECTED_COMMIT: ${{ inputs.expected_commit }}
+      GH_TOKEN: ${{ github.token }}
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Source identity
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_COMMIT"
+      # One directory per architecture: both builds contain a pure wheel and an sdist with
+      # the same names, so merging them would let one overwrite the other (HD-5).
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
         with:
           pattern: qualification-dist-*
-          path: dist
-          merge-multiple: true
-      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
+          path: built
+      - name: Stage exactly four release files (x86_64 is canonical for the pure wheel and sdist)
+        run: |
+          set -euo pipefail
+          V=$(python3 -c 'import runpy; print(runpy.run_path("pi/version.py")["__version__"])')
+          N=pulsebridge_community-$V
+          for arch in x86_64 aarch64; do
+            diff <(ls "built/qualification-dist-$arch") \
+                 <(printf '%s\n' "$N-py3-none-any.whl" "$N-py3-none-manylinux_2_28_$arch.whl" "$N.tar.gz" | LC_ALL=C sort) \
+              || { echo "unexpected, missing or duplicate files for $arch"; exit 1; }
+          done
+          mkdir release
+          for f in built/qualification-dist-x86_64/$N-py3-none-manylinux_2_28_x86_64.whl \
+                   built/qualification-dist-aarch64/$N-py3-none-manylinux_2_28_aarch64.whl \
+                   built/qualification-dist-x86_64/$N-py3-none-any.whl \
+                   built/qualification-dist-x86_64/$N.tar.gz; do
+            test ! -e "release/$(basename "$f")" || { echo "would overwrite $f"; exit 1; }
+            cp --no-clobber "$f" release/
+          done
+          chmod a-w release/*
+          test "$(ls release | wc -l)" -eq 4
+          python3 - "$V" release <<'PY'
+          import pathlib, sys, tarfile, zipfile
+          version, folder = sys.argv[1], pathlib.Path(sys.argv[2])
+          for path in sorted(folder.iterdir()):
+              if path.suffix == ".whl":
+                  with zipfile.ZipFile(path) as z:
+                      info = next(n for n in z.namelist() if n.endswith(".dist-info/METADATA"))
+                      meta = z.read(info).decode()
+                      tags = [l.split(": ", 1)[1] for l in z.read(info[:-8] + "WHEEL").decode().splitlines() if l.startswith("Tag: ")]
+                  expected = "-".join(path.stem.split("-")[2:])
+                  assert tags == [expected], (path.name, tags)
+              else:
+                  with tarfile.open(path) as t:
+                      meta = t.extractfile(f"pulsebridge_community-{version}/PKG-INFO").read().decode()
+              assert f"\nVersion: {version}\n" in meta, path.name
+              print("ok", path.name)
+          PY
+          (cd release && sha256sum -- *) > SHA256SUMS
+          cat SHA256SUMS
+      - id: attest
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
         with:
-          subject-path: dist/*
+          subject-path: release/*
+      - name: Verify every attestation cryptographically, and the staged bytes
+        run: |
+          set -euo pipefail
+          gh --version | head -1
+          mkdir verify
+          for f in release/*; do
+            gh attestation verify "$f" --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/software-qualification.yml" \
+              --source-digest "$EXPECTED_COMMIT" --source-ref "$GITHUB_REF" \
+              --deny-self-hosted-runners --format json > "verify/$(basename "$f").json"
+            digest=$(sha256sum "$f" | cut -c1-64)
+            jq -e --arg d "$digest" --arg n "$(basename "$f")" \
+              '[.[].verificationResult.statement.subject[] | select(.digest.sha256 == $d and .name == $n)] | length > 0' \
+              "verify/$(basename "$f").json" > /dev/null || { echo "subject mismatch for $f"; exit 1; }
+            echo "verified $f $digest"
+          done
+          (cd release && sha256sum -c ../SHA256SUMS)
+          cp SHA256SUMS release-SHA256SUMS
+          cp "${{ steps.attest.outputs.bundle-path }}" verify/attestation.intoto.jsonl
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: release-distribution
+          path: |
+            release/
+            SHA256SUMS
+            verify/
+          if-no-files-found: error
+          retention-days: 90
 
   benchmark-smoke:
     name: Benchmark smoke run (not an acceptance measurement)

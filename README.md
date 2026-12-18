@@ -1,8 +1,10 @@
-# PulseBridge Community — V8.3 baseline and the V8.4.0 software qualification candidate
+# PulseBridge Community 8.4.0 — hosted-qualified software release
 
 PulseBridge V8 Community Edition is a focused open-source research toolkit for ESP32-to-Linux USB-serial communication, Protocol 3 framing, CRC-16 validation, deterministic synthetic market-data movement generation, host-side rolling analysis, latency instrumentation, and reproducible protocol testing.
 
 > **Scope:** educational and research software. It is not an exchange-grade HFT system, not a live trading product, and does not claim trading profitability.
+
+**Release:** V8.4.0 is prepared as a hosted-qualified software release at tag [`v8.4.0-community`](https://github.com/Aditya123130/PulseBridge-Community/releases/tag/v8.4.0-community). The previous release is [V8.3.0](https://github.com/Aditya123130/PulseBridge-Community/releases/tag/v8.3.0-community).
 
 ## Why this Community Edition exists
 
@@ -67,16 +69,25 @@ For physical hardware, read `INSTALLATION.md`, `docs/USB_SETUP.md`, `PROTOCOL_SP
 
 The published `v8.0.0-community` tag records the initial public release point, which predates the later upload of the complete Community Edition source tree and documentation-alignment commits. The tag is intentionally preserved rather than moved after publication. For the complete current Community Edition source, use the `main` branch. See `CHANGELOG.md` for details.
 
-## Current candidate validation
+## Validation status
 
-The published V8.3.0 Community baseline provides observability, decoded capture,
-logical replay, controlled faults, diagnostics, evidence tools and the local Studio.
-V8.4 is unpublished performance work, with a separately frozen immutable-snapshot
-experiment. Its structural copy/retention observations do not establish throughput,
-CPU or total-RSS improvement. See [version-specific qualification](docs/V84_STATUS.md)
-for exact source identities, retained evidence and unresolved gates. The package
-identifies as 8.4.0, a software qualification candidate that is not released; frozen
-Q/E1 remain independently preserved.
+V8.4.0 adds an optional C++20 native capture engine with the Python engine as reference
+and fallback, capture lifecycle fixes, a modernized dashboard and Studio, and portable
+Linux x86-64 and ARM64 wheels. Protocol 3, the capture format and the public SDK/CLI
+contracts are unchanged, and V8.3 and V8.4 read each other's capture files. Its
+mandatory hosted software and distribution qualification and the one-hour E1 endurance
+run passed; formal performance, E2/E3 endurance, physical hardware, power-loss and
+independent review are deferred by the owner, not passed. Structural copy/retention
+observations do not establish throughput, CPU or total-RSS improvement. See
+[version-specific qualification](docs/V84_STATUS.md) for exact source identities and evidence.
+
+Version 8.3.0 adds observability, bounded decoded capture and recovery,
+logical replay, seeded faults, diagnostics, experiment comparison, evidence export
+and a unified CLI with an authenticated local Studio. Protocol 3 remains unchanged.
+The [release notes](https://github.com/Aditya123130/PulseBridge-Community/releases/tag/v8.3.0-community)
+record the exact released source and its software verification. These are software
+tests: hosted ARM64 and target compilation for V8.3 remain unqualified, and V8.3
+physical hardware and extended endurance qualification have not been done.
 
 Run the Community suite rather than quoting historical workstation totals:
 
@@ -132,8 +143,8 @@ The project is maintained by its developer with coding assistance from OpenAI Co
 
 Licensed under the Apache License, Version 2.0. See `LICENSE`.
 
-## V8.4.0 software qualification candidate
+## V8.4.0 hosted-qualified software release
 
-This source identifies as **8.4.0**, a software qualification candidate. It is not
-released or tagged, and its hosted software qualification has not run. Physical-device validation, hardware-specific performance characterization and extended physical hardware endurance testing are deferred to the consolidated V8.x hardware qualification campaign.
+This source identifies as **8.4.0**, a hosted-qualified software release: its mandatory
+software qualification passed on GitHub-hosted Linux x86-64 and ARM64 runners. Dedicated-host performance acceptance (throughput loss <= 15%, CPU overhead <= 30%), 6-hour and 24-hour endurance, physical ESP32/Raspberry Pi and power-loss qualification, and independent review are deferred to the consolidated campaign after V8.6; they have not passed.
 E1 integration approval does not establish performance acceptance or production promotion.

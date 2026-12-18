@@ -1,23 +1,30 @@
 # Changelog
 
-## 8.4.0 — Software qualification candidate (not released)
+## 8.4.0 — Hosted-qualified software release (2026-12-18)
 
-- Software qualification candidate for V8.4.0: not released or tagged, and its hosted
-  software qualification has not run. Physical-device validation, hardware-specific
-  performance characterization and extended physical hardware endurance testing are
-  deferred to the consolidated V8.x hardware qualification campaign.
+- Hosted-qualified software release. Software qualification passed on GitHub-hosted
+  runners: Python 3.10-3.14 suites, g++ and clang++ builds, ASan/UBSan/TSan, 58 planted
+  defects, 10,000 differential seeds, V8.3/V8.4 file compatibility, x86-64 and ARM64
+  wheels, browser tests, ESP32 compilation and the one-hour endurance run (E1).
+  Dedicated-host performance acceptance (throughput loss <= 15%, CPU overhead <= 30%), 6-hour and 24-hour endurance, physical ESP32/Raspberry Pi and power-loss qualification, and independent review are deferred to the consolidated campaign after V8.6; they have not passed. It is not production-qualified, hardware-certified or formally
+  performance-qualified. See [status](docs/V84_STATUS.md).
+- Stage release artifacts per architecture before attesting them, with checks for
+  duplicates, missing files, platform tags, versions, checksums and attestation subjects,
+  and verify every attestation on the hosted runner.
+- Fix an exported `PULSEBRIDGE_BUILD_NATIVE` build switch making every command fail with
+  `invalid_configuration`.
 - Pin every GitHub Action to a full commit SHA and stop persisting the checkout token.
 - Add a manual software qualification workflow that checks the commit it runs, records
   its environment and keeps its evidence with checksums.
 - Configure portable manylinux_2_28 native wheels for x86-64 and ARM64, checked by
-  `tools/wheel_check.py`. None has been built yet.
+  `tools/wheel_check.py`. Built and checked on hosted x86-64 and ARM64 runners.
 - Add `tools/endurance_criteria.py` for the endurance RSS criteria.
 - Add an optional native capture engine (C++20, Linux) behind the existing capture API,
   with `engine="auto" | "python" | "native"`, `capture_engines()`, `capture record --engine`
   and `capture engines`. The Python engine remains the reference and the fallback.
   Provisional: see [status](docs/V84_STATUS.md).
 - Build the native engine with Clang-based toolchains, including for ARM64 and for older
-  C libraries. ARM64 is tested only under emulation.
+  C libraries. ARM64 is tested on hosted ARM64 runners, not on a Raspberry Pi.
 - Reduce the Python work for each captured sample.
 - Fix `capture record` without `--samples` reporting its planned end as `capture_incomplete`.
 - Fix `capture record` reporting a slow but successful writer finish as a failure.
@@ -39,9 +46,8 @@
 - Preserve Protocol 3, public SDK/CLI contracts, capture format and strict readers.
 - Reduce selected repeated sizing, validation and immutable diagnostic projection work.
 - Integrate the snapshot handoff only in the isolated Option C candidate; production promotion is not authorized.
-- Local software qualification is source-specific. Controlled performance acceptance,
-  fresh hosted qualification and release approval remain unresolved.
-- See [version-specific status](docs/V84_STATUS.md). No V8.4 release is declared.
+- Controlled performance acceptance and extended endurance remain deferred; see
+  [version-specific status](docs/V84_STATUS.md).
 
 ## 8.4.0.dev1 — Unpublished integration candidate
 

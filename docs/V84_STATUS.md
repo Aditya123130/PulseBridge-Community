@@ -3,9 +3,8 @@
 V8.3.0 Community is the published baseline at commit
 `caabe2dfe6fe3c25a79cbf2826d19b0b5cc07194`, tree
 `7d213d3ed2868ff23552fba64cd93bac9dc7fe0c`.
-V8.4 is **unpublished** performance engineering, not a new runtime API release.
-The release-preparation source identifies as **8.4.0**, a software qualification
-candidate: it is not released or tagged. The frozen Q and E1 inputs remain 8.3.0, and
+V8.4.0 is a **hosted-qualified software release** of performance engineering and an
+optional native capture engine, not a new runtime API release. Dedicated-host performance acceptance (throughput loss <= 15%, CPU overhead <= 30%), 6-hour and 24-hour endurance, physical ESP32/Raspberry Pi and power-loss qualification, and independent review are deferred to the consolidated campaign after V8.6; they have not passed. The frozen Q and E1 inputs remain 8.3.0, and
 the earlier integration candidate identified as 8.4.0.dev1.
 
 ## Separate V8.4 source states
@@ -41,15 +40,15 @@ It is not production-qualified and has had no independent review.
 
 | Platform | State |
 |---|---|
-| Linux x86-64, CPython 3.10–3.14 | Built and tested locally, only under WSL2. |
-| Linux ARM64, including 64-bit Raspberry Pi OS | Builds, and runs under emulation. Never run on an ARM64 machine, so not supported yet. |
+| Linux x86-64, CPython 3.10–3.14 | Built and tested on GitHub-hosted ubuntu-24.04 runners (native required). |
+| Linux ARM64 | Built and tested on GitHub-hosted ARM64 runners. Not tested on a Raspberry Pi. |
 | 32-bit ARM, Windows and macOS | No native engine; the Python engine is used. |
 
 A locally built wheel carries the `linux_x86_64` tag and needs the glibc of the machine that
 built it (2.38 or newer on the development machine). [Capture](CAPTURE.md) describes a portable
 build for glibc 2.28, which has been tried on x86-64 and on emulated ARM64. Release wheels are
 configured to be built in the manylinux_2_28 image, on x86-64 and on a native ARM64 runner, and
-checked with `tools/wheel_check.py`; none has been built yet.
+checked with `tools/wheel_check.py`; both were built, inspected and installed without a compiler on hosted runners.
 
 Provisional simulator results on that machine, measured on 17 December 2026 at commit `9616acc`
 with captures on disk, from 72 paired rounds of 1,500 samples and 24 of 6,000, against the V8.4
@@ -93,6 +92,6 @@ cancellation is cooperative; general OOM resilience is not guaranteed. Studio as
 trusted local filesystem providers; integrity hashes do not authenticate an author.
 
 V8.4.0 is prepared as a software-only release. Physical-device validation, hardware-specific performance characterization and extended physical hardware endurance testing are deferred to the consolidated V8.x hardware qualification campaign.
-Until its mandatory software qualification passes, V8.4 acceptance and publication remain **NO-GO**. Writer batching is
+Its mandatory hosted software qualification passed at commit `968e628`; this release source adds only release workflow and documentation changes and is requalified before publication as tag `v8.4.0-community`. Formal performance acceptance, E2/E3 endurance, physical and power-loss qualification and independent review are **DEFERRED**, not passed. Writer batching is
 deferred. V8.5 implementation has not started. Documentation synchronization is not
 an acceptance waiver or a release declaration.
