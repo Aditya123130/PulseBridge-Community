@@ -1054,9 +1054,9 @@ class SelectionTests(unittest.TestCase):
                 handle = self.open(reason)
                 self.assertEqual((handle.engine, handle.engine_fallback), ('python', reason))
                 self.assertEqual(pi.capture_engines()['native_unavailable'], reason)
-                with self.assertRaisesRegex(CaptureError, reason):
-                    self.open('explicit', 'native')
-                self.assertFalse((self.directory / 'explicit').exists())
+                with self.assertRaisesRegex(CaptureError, reason):  # One name per subtest (T-16).
+                    self.open('explicit-' + reason, 'native')
+                self.assertFalse((self.directory / ('explicit-' + reason)).exists())
 
     def test_incompatible_libraries_are_refused(self):
         other = self.directory / 'other.so'

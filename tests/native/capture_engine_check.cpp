@@ -1,7 +1,7 @@
 // Fault injection and concurrency checks for the native capture engine.
 //
 // Allocation is replaced through operator new; write, fsync, close and
-// pthread_create through the linker's --wrap option. The engine itself has no
+// pthread_create, pthread_join and pthread_mutex_lock through the linker's --wrap option. The engine itself has no
 // test hooks. The engine source is included so one rare counter can be preset.
 #include <algorithm>
 #include <array>
@@ -42,7 +42,8 @@ const std::thread::id main_thread = std::this_thread::get_id();
 std::atomic<long> live{0}, writer_allocations{0}, main_allocations{0};
 long fail_allocation = -1;  // Main thread only: countdown to one failure.
 
-std::atomic<int> write_mode{0}, sync_error{0}, close_error{0}, create_error{0};
+std::atomic<int> write_mode{0}, sync_error{0}, close_error{0}, create_error{0}, join_error{0};
+std::atomic<bool> writer_lock_fails{false};  // The writer thread's next mutex lock fails once.
 std::atomic<long> write_budget{0};
 std::atomic<int> gate{0};  // Writes allowed through in kGated mode.
 std::atomic<bool> blocked{false};
@@ -83,6 +84,8 @@ ssize_t __real_write(int, const void*, size_t);
 int __real_fsync(int);
 int __real_close(int);
 int __real_pthread_create(pthread_t*, const pthread_attr_t*, void* (*)(void*), void*);
+int __real_pthread_join(pthread_t, void**);
+int __real_pthread_mutex_lock(pthread_mutex_t*);
 
 ssize_t __wrap_write(int fd, const void* data, size_t size) {
     static std::atomic<unsigned> calls{0};
@@ -145,6 +148,21 @@ int __wrap_close(int fd) {
 int __wrap_pthread_create(pthread_t* thread, const pthread_attr_t* attributes, void* (*run)(void*), void* data) {
     if (const int code = create_error.exchange(0); code != 0) return code;
     return __real_pthread_create(thread, attributes, run, data);
+}
+
+int __wrap_pthread_mutex_lock(pthread_mutex_t* mutex) {
+    if (writer_lock_fails.load()) {
+        char name[16] = {};
+        if (pthread_getname_np(pthread_self(), name, sizeof name) == 0 && std::strcmp(name, "pb-capture") == 0 &&
+            writer_lock_fails.exchange(false))
+            return EINVAL;  // std::mutex::lock then throws std::system_error.
+    }
+    return __real_pthread_mutex_lock(mutex);
+}
+
+int __wrap_pthread_join(pthread_t thread, void** result) {
+    if (const int code = join_error.load(); code != 0) return code;
+    return __real_pthread_join(thread, result);
 }
 }
 
@@ -285,6 +303,39 @@ void start_failures() {
     create_error = EAGAIN;
     CHECK(pb_engine_start(&c, &engine) == EAGAIN && engine == nullptr && live == before);
     CHECK(::fcntl(fd, F_GETFD) >= 0 && ::close(fd) == 0);
+}
+
+// N-01: std::thread::join throws when pthread_join fails. The C ABI must not let
+// that escape: the join reports "not finished", destroy keeps the engine, the
+// result is untouched, and a later join succeeds.
+void failed_thread_join() {
+    auto* engine = start(config(open_file("complete-join")));
+    const auto s = sample(1);
+    CHECK(pb_engine_offer(engine, 3, &s) == 1);
+    pb_engine_request_stop(engine, 0);
+    pb_status before{};
+    do {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        before = status(engine);
+    } while (before.writer_alive);
+    join_error = EINVAL;
+    CHECK(pb_engine_join(engine, 30'000'000'000, 1) == 0);
+    CHECK(pb_engine_destroy(engine) == EBUSY);
+    const auto during = status(engine);
+    CHECK(during.complete && during.shutdown_error == PB_OK && during.written == before.written);
+    join_error = 0;
+    const auto after = finish(engine);
+    CHECK(after.complete && after.shutdown_error == PB_OK && after.primary_error == PB_OK && after.written == before.written);
+}
+
+// N-01: an exception inside the writer's loop must end the capture visibly as
+// failed, never escape the thread (which would terminate the process).
+void writer_exception() {
+    writer_lock_fails = true;
+    auto* engine = start(config(open_file("partial-writer-exception")));
+    const auto s = finish(engine);
+    CHECK(!writer_lock_fails);  // The fault was actually reached.
+    CHECK(!s.complete && s.primary_error == PB_WRITE_FAILED);
 }
 
 void offer_allocation_failure() {
@@ -668,6 +719,8 @@ int main(int argc, char** argv) {
         {"sync_and_close_faults", sync_and_close_faults},
         {"cancel_during_a_batch", cancel_during_a_batch},
         {"late_cancel_after_a_timed_out_stop", late_cancel_after_a_timed_out_stop},
+        {"failed_thread_join", failed_thread_join},
+        {"writer_exception", writer_exception},
         {"counter_limit", counter_limit},
         {"exact_limits", exact_limits},
         {"every_record_wakes_the_writer", every_record_wakes_the_writer},

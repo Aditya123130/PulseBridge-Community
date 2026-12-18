@@ -19,6 +19,8 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 ENGINE, ADAPTER, JSON = 'native/capture_engine.cpp', 'pi/_capture_native.py', 'native/json.h'
 NATIVE, PROGRAM = 'NativeEngineTests.', 'NativeFaultTests.test_fault_injection_program'
+PY, PYTHON = 'PythonEngineTests.', 'pi/capture.py'
+SELECTED = ''  # --select: only defects whose name contains this text
 EXACT, LAYOUT = NATIVE + 'test_session_boundaries_are_exact', 'InterfaceTests.test_header_is_plain_c_and_every_field_matches'
 
 # name, file, original text, defect, test that must fail
@@ -98,6 +100,37 @@ DEFECTS = (
     ('interface version not compared', ADAPTER, '!= ABI_VERSION', '== 0', 'SelectionTests.test_incompatible_libraries_are_refused'),
     ('two status fields swapped', 'native/pb_capture.h', 'offered, admitted, rejected,', 'offered, rejected, admitted,', LAYOUT),
     ('error codes shifted', ADAPTER, "'queue_limit',\n", "'byte_limit',\n", 'InterfaceTests.test_error_codes_match_the_header'),
+    ('failed join escapes the C ABI', ENGINE,
+     '} catch (...) {  // A failed thread join leaves the writer owned, as a timeout does.\n        return 0;',
+     '} catch (...) {  // A failed thread join leaves the writer owned, as a timeout does.\n        throw;', PROGRAM),
+    ('writer exception escapes its thread', ENGINE,
+     '} catch (...) {  // Unexpected: nothing above allocates. Still fail visibly.\n            code = PB_WRITE_FAILED;',
+     '} catch (...) {  // Unexpected: nothing above allocates. Still fail visibly.\n            throw;', PROGRAM),
+    # Python engine. Each defect breaks one property named in the test that must notice it.
+    ('Python: late cancel counts after the footer', PYTHON, 'self._cancelled or (cancel and not self._decided)',
+     'self._cancelled or cancel', PY + 'test_late_cancel_after_a_timed_out_stop_changes_nothing'),
+    ('Python: cancel does not discard queued records', PYTHON,
+     'if self._cancelled or self._primary is not None:\n                        self._discard_locked()',
+     'if self._primary is not None:\n                        self._discard_locked()',
+     PY + 'test_cancel_after_a_timed_out_stop_still_discards'),
+    ('Python: cancelled capture called complete', PYTHON, 'complete=not (self._primary or self._cancelled or',
+     'complete=not (self._primary or', PY + 'test_cancel_with_nothing_left_to_discard_is_still_a_cancel'),
+    ('Python: timed-out stop called complete', PYTHON, 'not self._cleanup and not self._shutdown)',
+     'not self._cleanup)', PY + 'test_late_cancel_after_a_timed_out_stop_changes_nothing'),
+    ('Python: queued records not named in the timeout', PYTHON, "'drain_timeout' if self._pending else 'cleanup_timeout'",
+     "'cleanup_timeout'", PY + 'test_cancel_after_a_timed_out_stop_still_discards'),
+    ('Python: later error replaces the first', PYTHON, '        if self._primary is None:\n            self._primary = code\n',
+     '        self._primary = code\n', PY + 'test_stalled_writer_hits_queue_limit_without_blocking_acquisition'),
+    ('Python: queue limit off by one', PYTHON, 'self._pending >= self.config.max_pending_records',
+     'self._pending > self.config.max_pending_records', PY + 'test_stalled_writer_hits_queue_limit_without_blocking_acquisition'),
+    ('Python: failed fsync blamed on the flush', PYTHON, "stage = 'sync_failed'", "stage = 'flush_failed'",
+     PY + 'test_sync_failure_on_pipe'),
+    ('Python: failed close not reported', PYTHON, "                    self._cleanup = 'close_failed'",
+     '                    pass', PY + 'test_full_device'),
+    ('Python: file left open', PYTHON, '            try:\n                self._file.close()\n',
+     '            try:\n                pass\n', PY + 'test_no_thread_or_descriptor_is_left'),
+    ('Python: error after the footer hidden', PYTHON, "                self._fail_locked(stage)\n                self._discard_locked()",
+     "                self._discard_locked()", PY + 'test_failure_after_the_footer_is_still_reported'),
     ('time stamps truncated', ENGINE, 'number(",\\"received_ns\\":", s.received_ns);',
      'number(",\\"received_ns\\":", static_cast<std::uint32_t>(s.received_ns));',
      'DifferentialTests.test_engines_agree_on_random_captures'),
@@ -111,17 +144,21 @@ def tests(root, names, env=None, timeout=900):
 
 
 def defects(results):
+    chosen = [defect for defect in DEFECTS if SELECTED in defect[0]]
+    if not chosen:
+        raise SystemExit(f'No planted defect name contains {SELECTED!r}')
+    results['defects_selected'] = SELECTED or 'all'
     def copy(tmp):
         for name in ('pi', 'native', 'tests'):
             shutil.copytree(ROOT / name, tmp / name, ignore=shutil.ignore_patterns('__pycache__', '*.so'))
     with tempfile.TemporaryDirectory() as tmp:
         copy(Path(tmp))
-        clean = tests(tmp, sorted({defect[4] for defect in DEFECTS}))
+        clean = tests(tmp, sorted({defect[4] for defect in chosen}))
     results['unchanged_source_passes'] = clean.returncode == 0
     if clean.returncode:
         print(clean.stderr)
     results['defects'] = []
-    for name, file, original, defect, test in DEFECTS:
+    for name, file, original, defect, test in chosen:
         with tempfile.TemporaryDirectory() as tmp:
             copy(Path(tmp))
             path = Path(tmp, file)
@@ -229,7 +266,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--out', type=Path, required=True)
     parser.add_argument('--only', choices=('sanitizers', 'defects', 'coverage'))
+    parser.add_argument('--select', default='', help='with --only defects: only defects whose name contains this')
     args = parser.parse_args()
+    global SELECTED
+    SELECTED = args.select
     started = time.monotonic()
     results = dict(python=platform.python_version(), platform=platform.platform(),
                    compiler=subprocess.run(['g++', '--version'], capture_output=True, text=True,

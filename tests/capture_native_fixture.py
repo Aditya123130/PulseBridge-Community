@@ -59,13 +59,13 @@ def library():
 
 
 def build_check(output, *, sanitize=None, source=ROOT / 'native'):
-    # A static libstdc++ lets --wrap reach the pthread_create call in std::thread.
+    # A static libstdc++ lets --wrap reach the pthread calls in std::thread and std::mutex.
     flags = ['-static-libstdc++']
     if sanitize is not None:
         flags += [f'-fsanitize={sanitize}', '-fno-omit-frame-pointer']
     subprocess.run([*builder().compiler(), '-std=c++20', '-O1', '-g', '-Wall', '-Wextra', '-pthread', *flags, f'-I{source}',
                     str(ROOT / 'tests/native/capture_engine_check.cpp'), '-o', str(output),
-                    *(f'-Wl,--wrap={name}' for name in ('write', 'fsync', 'close', 'pthread_create'))], check=True)
+                    *(f'-Wl,--wrap={name}' for name in ('write', 'fsync', 'close', 'pthread_create', 'pthread_join', 'pthread_mutex_lock'))], check=True)
     return output
 
 

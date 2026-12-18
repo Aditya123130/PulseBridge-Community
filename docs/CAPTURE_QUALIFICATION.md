@@ -23,6 +23,9 @@ seeds; a failure names the seed that repeats it. These test switches were called
 every `PULSEBRIDGE_*` variable as its configuration and refuses unknown names, so the
 old names made every test that runs a command fail. The tests now refuse the old names.
 
+`tools/capture_engine_checks.py --only defects --select TEXT` runs only the planted
+defects whose name contains `TEXT`, for example `--select Python:`.
+
 With the library in `pi/`, the default engine is the native one. Run the whole suite
 twice, with and without it, to cover both defaults:
 
