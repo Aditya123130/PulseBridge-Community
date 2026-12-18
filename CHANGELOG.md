@@ -27,6 +27,8 @@
 - Fix the Python engine reporting a timeout when a wait ended just after the writer had
   finished, while its thread was still returning. A complete capture could carry
   `shutdown_error="cleanup_timeout"`. V8.3 has the same fault.
+- The capture benchmark runs the arms in a balanced order with a warm-up run per arm, and
+  reports each arm's loss by its position. The acceptance statistic and limits are unchanged.
 - Keep the capture file buffer at 8 KiB on Python 3.14, whose larger default delayed
   writes and changed which step reported an error.
 - Remove the unused output file when a capture writer thread cannot start, so a retry can succeed.

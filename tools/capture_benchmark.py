@@ -2,8 +2,14 @@
 """Paired capture benchmark of the integrated engines through the public Client.
 
 Results describe one host, and without --port the simulator, not a device. Every run is a fresh
-process. A round runs each arm once in random order, and the arm "none-again"
-repeats the run without capture: its "loss" is the noise of the host itself.
+process. A round runs each arm once, and the arm "none-again" repeats the run without
+capture: its "loss" is the noise of the host itself.
+
+Order (P-02): by default each block of four rounds is a Williams Latin square, so every arm runs
+once in every position and follows every other arm once; blocks and the arm-to-row mapping are
+drawn from --seed. --order random restores the earlier independent shuffle. Each session starts
+with one warm-up run per arm (rows marked "warmup", round -1), which the report skips. Every row records its position. The acceptance statistic and limits are unchanged;
+the report adds the loss by the arm's position, for reading only.
 
     run      one JSON line per run, appended to --out
     report   distributions, paired differences and confidence intervals
@@ -27,6 +33,18 @@ ARMS = ('none', 'none-again', 'python', 'native')
 LIMITS = (15, 10, 5)
 SCREENS = dict(throughput_loss=15, cpu_overhead=30, complete_cpu_overhead=30)  # V8.4 acceptance limits S01 and S02.
 PERCENTILES = (50, 95, 99, 99.9)
+WILLIAMS = ((0, 1, 3, 2), (1, 2, 0, 3), (2, 3, 1, 0), (3, 0, 2, 1))  # Balanced for position and first-order carryover.
+
+
+def orders(arms, rounds, order, rng):
+    """The arm order of each round: a list of tuples."""
+    if order == 'random' or len(arms) != 4:
+        return [tuple(rng.sample(arms, len(arms))) for _ in range(rounds)]
+    mapping, out = rng.sample(arms, 4), []
+    while len(out) < rounds:
+        for row in rng.sample(WILLIAMS, 4):
+            out.append(tuple(mapping[i] for i in row))
+    return out[:rounds]
 
 
 def percentile(values, p):
@@ -127,21 +145,26 @@ def offer_run(engine, samples):
 def run(args):
     random.seed(args.seed)
     arms = ARMS if args.mode == 'client' else ('python', 'native')
+    if args.order == 'balanced' and len(arms) == 4 and args.rounds % 4:
+        raise SystemExit('--order balanced needs a multiple of 4 rounds')
+    plan = orders(arms, args.rounds, args.order, random)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     with args.out.open('a') as out:
         print(json.dumps(dict(mode=args.mode, seed=args.seed, samples=args.samples, python=platform.python_version(),
                               platform=platform.platform(), cpus=os.cpu_count(), load=os.getloadavg(),
-                              started=time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()))), file=out, flush=True)
-        for number in range(args.rounds):
-            for position, arm in enumerate(random.sample(arms, len(arms))):
-                load = os.getloadavg()[0]
-                child = subprocess.run([sys.executable, '-B', __file__, 'one', '--mode', args.mode, '--arm', arm,
-                                        '--samples', str(args.samples)] + (['--port', args.port] if args.port else []),
-                                       capture_output=True, text=True, timeout=300)
-                if child.returncode:
-                    raise SystemExit(child.stderr)
-                print(json.dumps(dict(round=number, position=position, arm=arm, load=load,
-                                      **json.loads(child.stdout))), file=out, flush=True)
+                              started=time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
+                              order=args.order, warmup=args.warmup)), file=out, flush=True)
+        warmup = [(-1, position, arm) for _ in range(args.warmup) for position, arm in enumerate(arms)]
+        for number, position, arm in warmup + [(n, p, a) for n, row in enumerate(plan) for p, a in enumerate(row)]:
+            load = os.getloadavg()[0]
+            child = subprocess.run([sys.executable, '-B', __file__, 'one', '--mode', args.mode, '--arm', arm,
+                                    '--samples', str(args.samples)] + (['--port', args.port] if args.port else []),
+                                   capture_output=True, text=True, timeout=300)
+            if child.returncode:
+                raise SystemExit(child.stderr)
+            extra = dict(warmup=True) if number < 0 else {}
+            print(json.dumps(dict(round=number, position=position, arm=arm, load=load, **extra,
+                                  **json.loads(child.stdout))), file=out, flush=True)
 
 
 def interval(values, statistic=statistics.median):
@@ -163,6 +186,8 @@ def report(args):
     for path in args.files:
         for line in path.read_text().splitlines():
             item = json.loads(line)
+            if item.get('warmup') is True:
+                continue  # Warm-up runs are never part of the statistics.
             if 'arm' in item:
                 rounds.setdefault((len(sessions), item['round']), {})[item['arm']] = item
             else:
@@ -173,7 +198,7 @@ def report(args):
         rows = [item[arm] for item in rounds]
         out['arms'][arm] = {key: dict(p5=round(percentile(values, 5), 3), median=round(statistics.median(values), 3),
                                       p95=round(percentile(values, 95), 3), max=round(max(values), 3))
-                            for key in rows[0] if key not in ('arm', 'round', 'position', 'load')
+                            for key in rows[0] if key not in ('arm', 'round', 'position', 'load', 'warmup')
                             for values in [[row[key] for row in rows]]}
     if 'none' in rounds[0]:
         out['throughput_loss_pct'] = {}
@@ -186,6 +211,14 @@ def report(args):
                 min=round(min(loss), 2), p90=round(percentile(loss, 90), 2), max=round(max(loss), 2),
                 rounds_over={str(limit): sum(value > limit for value in loss) for limit in LIMITS},
                 rounds=[round(value, 2) for value in loss])
+            # P-02: reading only. The acceptance screens below use every round, as before.
+            by_position = {}
+            for item, value in zip(rounds, loss):
+                by_position.setdefault(str(item[arm]['position']), []).append(value)
+            out['throughput_loss_pct'][arm]['by_position'] = {
+                position: dict(rounds=len(values), median=round(statistics.median(values), 2),
+                               max=round(max(values), 2), over_15=sum(value > 15 for value in values))
+                for position, values in sorted(by_position.items())}
             if arm != 'none-again':
                 # CPU time excludes most waiting, so it shows the engine's own cost.
                 extra = [100 * (item[arm]['cpu_us'] / item['none']['cpu_us'] - 1) for item in rounds]
@@ -223,6 +256,9 @@ def main():
             command.add_argument('--rounds', type=int, default=24)
             command.add_argument('--seed', type=int, default=1)
             command.add_argument('--out', type=Path, required=True)
+            command.add_argument('--order', choices=('balanced', 'random'), default='balanced',
+                                 help='balanced: Williams squares of 4 rounds (default); random: the earlier shuffle')
+            command.add_argument('--warmup', type=int, default=1, help='warm-up runs per arm, excluded from the report')
         else:
             command.add_argument('--arm', choices=ARMS, required=True)
     commands.add_parser('report').add_argument('files', type=Path, nargs='+')

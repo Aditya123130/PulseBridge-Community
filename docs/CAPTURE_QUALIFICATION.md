@@ -55,6 +55,13 @@ python tools/capture_benchmark.py report bench.jsonl
 The arm `none-again` repeats the run without capture. If its loss is not close to zero,
 the machine is too noisy to decide anything. Emulated runs have no performance meaning.
 
+Each block of four rounds runs every arm once in every position (`--order balanced`, the
+default, so `--rounds` must be a multiple of 4), and each session begins with one warm-up
+run per arm that the report leaves out. The report also gives each arm's loss by its
+position in the round. That breakdown is for reading only: the acceptance bound still
+uses every round. If the first position is much worse, that is a first-capture cost and
+belongs in the qualification notes, not a reason to drop rounds.
+
 ## 3. With a device
 
 Flash the firmware and find the port as described in [USB setup](USB_SETUP.md). These
