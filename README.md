@@ -8,6 +8,37 @@ PulseBridge V8 Community Edition is a focused open-source research toolkit for E
 
 The full PulseBridge V8 workstation contains broader research, paper-trading and optional hosted-AI workflows. This public edition deliberately focuses on the embedded USB/UART and protocol toolchain so that it can be installed, tested and understood independently. Hosted AI functionality is not advertised as a working feature here.
 
+## Interfaces
+
+![Illustrative PulseBridge dashboard rendering a software-fixture feed](docs/images/dashboard-software-fixture.jpeg)
+
+*Illustrative screenshot. The dashboard is rendering the explicit software fixture
+(`pulsebridge simulate`). Its synthetic values are not hardware, latency or
+performance evidence.*
+
+PulseBridge has two local browser interfaces, both static HTML, CSS and JavaScript
+served by the existing Python servers. They use no framework, CDN, web font or
+runtime package.
+
+- **Dashboard** (`pulsebridge run` / `pulsebridge simulate`). Live acquisition
+  status, the latest and most recent unusual signal, and cumulative decision
+  counters with throughput. It also shows request-to-decision latency in µs, stage
+  timing, a watchlist, a filterable signal tape, system health and snapshot export.
+  Software-fixture runs are labelled as such throughout.
+- **Engineering Studio** (`python -m pulsebridge.studio`; see [docs/STUDIO.md](docs/STUDIO.md)).
+  An authenticated loopback workspace over captures, logical replay, controlled
+  decoded faults, diagnostics, evidence and retained research results.
+
+![Illustrative Engineering Studio overview over the simulator backend](docs/images/studio-overview-simulator.jpeg)
+
+*Illustrative screenshot of Studio over the explicit simulator backend.*
+
+Both pages share one dark design system: tokens, a keyboard focus ring, reduced-motion
+support, and state that never relies on colour alone. They target WCAG 2.2 AA, but
+this has not been audited or certified. Capture-engine identity (requested or
+selected engine, fallback, native ABI) is not exposed by either HTTP API, so neither
+page displays it.
+
 ## Python SDK
 
 See the [public SDK guide](docs/SDK.md) for typed configuration, context-managed

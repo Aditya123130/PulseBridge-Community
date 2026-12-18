@@ -64,6 +64,19 @@ Summary fields unavailable in the current SDK remain unavailable; no timestamps,
 device origin, temperature or physical latency are fabricated. Integrity hashes
 are not authentication. Original evidence is never rewritten.
 
+## Interface conventions
+
+Every state shown with colour (connection, experiment, capture verification,
+finding severity) is also written as text. The Diagnostics view can filter the
+current retained page of eight findings by severity and free text. The filter does
+not search other pages or the server. Each finding's evidence JSON can be copied;
+if the clipboard is unavailable, the page says so. The throughput chart plots
+only the rolling accepted-sample rates this page actually fetched. It does not
+join gaps, and its hover readout reports the fetch time of the nearest real
+observation. Studio does not expose capture-engine identity, live capture
+start or stop, or its own software version. The Configuration view states this
+instead of inferring values.
+
 ## Version-one local HTTP contract
 
 Static allowlist: `/`, `/studio`, `/studio.js`, `/studio.css`. There are only three
