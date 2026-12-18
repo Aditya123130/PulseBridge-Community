@@ -34,6 +34,28 @@ pulsebridge = ["static/*.html", "static/*.js", "static/*.css"]
 # A development build in pi/ must not enter the pure Python wheel.
 pulsebridge = ["*.so"]
 
+[tool.cibuildwheel]
+# Portable native wheels (K-01), built by .github/workflows/software-qualification.yml.
+# The engine uses no Python API, so one build per architecture serves every supported
+# Python; setup.py tags the wheel py3-none. Each runner builds its own architecture:
+# nothing is emulated. manylinux_2_28 (glibc 2.28: RHEL 8, Debian 11, Ubuntu 20.04 and
+# later) is the policy; the repair step claims exactly that tag and tools/wheel_check.py
+# refuses the wheel if the library needs a newer glibc symbol.
+build = "cp312-manylinux_*"
+archs = ["native"]
+manylinux-x86_64-image = "manylinux_2_28"
+manylinux-aarch64-image = "manylinux_2_28"
+environment = { PULSEBRIDGE_BUILD_NATIVE = "1" }
+test-command = "python {project}/tools/wheel_check.py installed --engine native"
+
+[[tool.cibuildwheel.overrides]]
+select = "*-manylinux_x86_64"
+repair-wheel-command = "auditwheel repair --plat manylinux_2_28_x86_64 --only-plat -w {dest_dir} {wheel}"
+
+[[tool.cibuildwheel.overrides]]
+select = "*-manylinux_aarch64"
+repair-wheel-command = "auditwheel repair --plat manylinux_2_28_aarch64 --only-plat -w {dest_dir} {wheel}"
+
 [tool.ruff]
 target-version = "py310"
 
