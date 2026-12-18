@@ -50,6 +50,8 @@ DEFECTS = (
     ('stale generation admitted', ENGINE, 'generation != config_.generation || closed_', 'generation == 0 || closed_',
      NATIVE + 'test_direct_stale_generation_is_refused'),
     ('late cancel rewrites a finished result', ENGINE, '        if (exited_) return;\n', '', PROGRAM),
+    ('finished writer called timed out', 'pi/capture.py', 'if not ended and self._shutdown is None:',
+     'if self._thread.is_alive() and self._shutdown is None:', 'PythonEngineTests.test_a_finished_writer_is_not_timed_out'),
     ('late cancel relabels a complete capture', ADAPTER, "'complete' if s.complete else 'cancelled' if s.cancelled else",
      "'cancelled' if s.cancelled else 'complete' if s.complete else",
      NATIVE + 'test_cancel_after_the_footer_keeps_a_complete_capture'),

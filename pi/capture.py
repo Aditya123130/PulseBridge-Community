@@ -447,6 +447,12 @@ class CaptureHandle:
             raise RuntimeError('writer cannot join itself')
         self._thread.join(timeout)
         with self._condition:
-            if self._thread.is_alive() and self._shutdown is None:
+            # A writer that marked itself terminated has finished and is only
+            # returning, so the deadline did not cut it short. The native engine
+            # decides on the same flag.
+            ended = self._terminated
+            if not ended and self._shutdown is None:
                 self._shutdown = 'drain_timeout' if self._pending else 'cleanup_timeout'
+        if ended:
+            self._thread.join()
         return self.status()

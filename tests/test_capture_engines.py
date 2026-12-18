@@ -662,6 +662,26 @@ class PythonEngineTests(EngineContract, unittest.TestCase):
             return CaptureHandle(path, **options)
 
 
+    def test_a_finished_writer_is_not_timed_out(self):
+        """A deadline that ends while the finished writer is still returning is no timeout."""
+        handle = self.make()
+        handle._request_stop(False)
+        handle._thread.join(10)
+
+        class Returning:
+            """The writer's thread just after its last step: alive until joined without a deadline."""
+            alive = True
+
+            def is_alive(self):
+                return self.alive
+
+            def join(self, timeout=None):
+                self.alive = self.alive and timeout is not None
+        handle._thread = Returning()
+        s = handle.wait(timeout=0)
+        self.assertEqual((s.state, s.complete, s.shutdown_error), ('complete', True, None))
+
+
 class NativeEngineTests(EngineContract, unittest.TestCase):
     @classmethod
     def setUpClass(cls):

@@ -20,6 +20,9 @@
 - Fix the status of a capture cancelled after its footer was written, usually during a disk
   sync. It said `cancelled` although the file was complete and nothing was discarded; it now
   says `complete`. V8.3 has the same fault.
+- Fix the Python engine reporting a timeout when a wait ended just after the writer had
+  finished, while its thread was still returning. A complete capture could carry
+  `shutdown_error="cleanup_timeout"`. V8.3 has the same fault.
 - Keep the capture file buffer at 8 KiB on Python 3.14, whose larger default delayed
   writes and changed which step reported an error.
 - Remove the unused output file when a capture writer thread cannot start, so a retry can succeed.
