@@ -29,7 +29,7 @@ jobs:
       - name: Complete regression suite
         shell: bash
         env:
-          PULSEBRIDGE_REQUIRE_NATIVE: '1'
+          PB_TEST_REQUIRE_NATIVE: '1'
         run: python -m coverage run --branch --source=pi -m unittest discover -s tests -p 'test_*.py' -v 2>&1 | tee test-results.log
       - run: python -m coverage report
       - run: python -m coverage json
@@ -121,7 +121,7 @@ jobs:
             compiler: clang++
     env:
       CXX: ${{ matrix.compiler }}
-      PULSEBRIDGE_REQUIRE_NATIVE: '1'
+      PB_TEST_REQUIRE_NATIVE: '1'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -205,7 +205,7 @@ jobs:
         run: python -m unittest discover -s tests -p 'test_*.py' -v 2>&1 | tee arm64-test-results.log
       - name: ARM64 native capture engine, as default for the whole suite
         env:
-          PULSEBRIDGE_REQUIRE_NATIVE: '1'
+          PB_TEST_REQUIRE_NATIVE: '1'
         shell: bash
         run: |
           python native/build.py

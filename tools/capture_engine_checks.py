@@ -156,7 +156,7 @@ def sanitizers(results):
             # CPython itself keeps allocations until exit, so leaks are checked by the program above.
             contract = tests(ROOT, ['NativeEngineTests', 'DifferentialTests'], {
                 **env, 'ASAN_OPTIONS': 'detect_leaks=0:halt_on_error=1', 'LD_PRELOAD': preload,
-                'PULSEBRIDGE_TEST_CAPTURE_LIBRARY': str(library)})
+                'PB_TEST_CAPTURE_LIBRARY': str(library)})
             shutil.copytree(ROOT / 'native', tmp / 'native')
             source = tmp / ENGINE
             text = source.read_text()
@@ -194,7 +194,7 @@ def coverage(results):
             subprocess.run(['g++', *flags, f'{label}/unit.o', *extra, '-o', f'{label}/output'], cwd=tmp, check=True)
         program = fixture.run_check(tmp / 'program/output', tmp / 'files')
         contract = tests(ROOT, ['NativeEngineTests', 'DifferentialTests'],
-                         {'PULSEBRIDGE_TEST_CAPTURE_LIBRARY': str(tmp / 'library/output')})
+                         {'PB_TEST_CAPTURE_LIBRARY': str(tmp / 'library/output')})
         lines, branches = {}, {}
         for label in ('library', 'program'):
             output = subprocess.run(['gcov', '-b', '-c', '--json-format', '--stdout', 'unit.o'], cwd=tmp / label, check=True,

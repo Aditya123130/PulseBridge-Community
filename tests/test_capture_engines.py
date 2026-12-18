@@ -839,7 +839,7 @@ class InterfaceTests(unittest.TestCase):
 
 
 class DifferentialTests(unittest.TestCase):
-    """Random captures through both engines. PULSEBRIDGE_DIFFERENTIAL=first:count selects seeds."""
+    """Random captures through both engines. PB_TEST_DIFFERENTIAL=first:count selects seeds."""
     def capture(self, engine, path, seed):
         choose = random.Random(seed)
         config = CaptureConfig(max_pending_records=choose.choice((4096, 65536)), flush_records=choose.choice((1, 3, 64)),
@@ -883,7 +883,7 @@ class DifferentialTests(unittest.TestCase):
 
     def test_engines_agree_on_random_captures(self):
         library = fixture.library()
-        first, count = map(int, os.environ.get('PULSEBRIDGE_DIFFERENTIAL', '0:60').split(':'))
+        first, count = map(int, os.environ.get('PB_TEST_DIFFERENTIAL', '0:60').split(':'))
         states = set()
         for seed in range(first, first + count):
             with self.subTest(seed=seed), tempfile.TemporaryDirectory() as tmp:
@@ -1043,8 +1043,11 @@ class SelectionTests(unittest.TestCase):
         with self.packaged(fixture.library_path()), patch.object(native, '_open_output', lambda _: file), \
                 redirect_stdout(out), redirect_stderr(error):
             slow.start()
-            code = main('capture', ['record', '--backend', 'simulator', '--profile', 'fast', '--boot-wait', '0',
-                                    '--samples', '2', '--output', str(self.directory / 'x'), '--engine', 'native'])
+            try:
+                code = main('capture', ['record', '--backend', 'simulator', '--profile', 'fast', '--boot-wait', '0',
+                                        '--samples', '2', '--output', str(self.directory / 'x'), '--engine', 'native'])
+            finally:
+                file.close()  # The adapter closes it; if the CLI failed first, the drain still ends.
         slow.join()
         data = json.loads(out.getvalue())['data']
         self.assertEqual((code, data['complete'], data['shutdown_error']), (0, True, None))

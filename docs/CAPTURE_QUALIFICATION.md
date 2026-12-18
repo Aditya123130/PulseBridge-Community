@@ -11,14 +11,17 @@ your platform.
 uname -m; getconf LONG_BIT                # aarch64 and 64 are needed on a Raspberry Pi
 python native/build.py                    # prints the library's SHA-256
 python -c "import pi; print(pi.capture_engines())"
-PULSEBRIDGE_REQUIRE_NATIVE=1 python -m unittest tests.test_capture_engines -v
-PULSEBRIDGE_DIFFERENTIAL=0:2000 python -m unittest tests.test_capture_engines.DifferentialTests
+PB_TEST_REQUIRE_NATIVE=1 python -m unittest tests.test_capture_engines -v
+PB_TEST_DIFFERENTIAL=0:2000 python -m unittest tests.test_capture_engines.DifferentialTests
 python tools/capture_engine_checks.py --out checks.json    # sanitizers, planted defects, coverage
 ```
 
-`PULSEBRIDGE_REQUIRE_NATIVE=1` turns a missing compiler into a failure, so a run cannot
-pass by skipping the native engine. `PULSEBRIDGE_DIFFERENTIAL=first:count` selects
-seeds; a failure names the seed that repeats it.
+`PB_TEST_REQUIRE_NATIVE=1` turns a missing compiler into a failure, so a run cannot
+pass by skipping the native engine. `PB_TEST_DIFFERENTIAL=first:count` selects
+seeds; a failure names the seed that repeats it. These test switches were called
+`PULSEBRIDGE_REQUIRE_NATIVE` and `PULSEBRIDGE_DIFFERENTIAL` before. The client reads
+every `PULSEBRIDGE_*` variable as its configuration and refuses unknown names, so the
+old names made every test that runs a command fail. The tests now refuse the old names.
 
 With the library in `pi/`, the default engine is the native one. Run the whole suite
 twice, with and without it, to cover both defaults:

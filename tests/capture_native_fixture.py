@@ -1,7 +1,11 @@
 """Builds the native capture engine and its C++ check for the tests.
 
-PULSEBRIDGE_TEST_CAPTURE_LIBRARY names a prebuilt library instead, which is how
+PB_TEST_CAPTURE_LIBRARY names a prebuilt library instead, which is how
 the sanitizer and defect-injection runs reuse the ordinary tests.
+
+The test switches are named outside PULSEBRIDGE_*: the client reads every
+PULSEBRIDGE_* variable as its configuration and refuses unknown names, so a
+switch with such a name broke every test that runs a command.
 """
 import atexit
 from functools import lru_cache
@@ -20,6 +24,11 @@ from pi.capture_format import _canonical_body, make_header
 
 ROOT = Path(__file__).resolve().parents[1]
 IDENTITY = '12345678-1234-5678-1234-567812345678'
+RENAMED = {'PULSEBRIDGE_REQUIRE_NATIVE': 'PB_TEST_REQUIRE_NATIVE', 'PULSEBRIDGE_DIFFERENTIAL': 'PB_TEST_DIFFERENTIAL',
+           'PULSEBRIDGE_TEST_CAPTURE_LIBRARY': 'PB_TEST_CAPTURE_LIBRARY'}
+for old, new in RENAMED.items():
+    if old in os.environ:  # Fail loudly: ignoring it could quietly skip the native engine.
+        raise RuntimeError(f'The test switch {old} is now called {new}')
 
 
 def builder():
@@ -27,7 +36,7 @@ def builder():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     if not sys.platform.startswith('linux') or not shutil.which(module.compiler()[0]):
-        if os.environ.get('PULSEBRIDGE_REQUIRE_NATIVE') == '1':
+        if os.environ.get('PB_TEST_REQUIRE_NATIVE') == '1':
             raise RuntimeError('This run must test the native capture engine, but there is no compiler for it')
         raise unittest.SkipTest('Building the native capture engine needs Linux and a C++20 compiler')
     return module
@@ -35,7 +44,7 @@ def builder():
 
 @lru_cache(maxsize=1)
 def library_path():
-    ready = os.environ.get('PULSEBRIDGE_TEST_CAPTURE_LIBRARY')
+    ready = os.environ.get('PB_TEST_CAPTURE_LIBRARY')
     if ready:
         return Path(ready)
     module = builder()
