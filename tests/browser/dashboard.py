@@ -153,5 +153,33 @@ class DashboardTests(unittest.TestCase):
             page.close()
 
 
+    def test_source_aware_labels_and_chart_readout(self):
+        page = self.browser.new_page(viewport={"width": 1440, "height": 900})
+        errors = []
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        try:
+            page.goto(self.url)
+            expect(page.locator("#source-label")).to_have_text("DEVICE-GENERATED DEMONSTRATION FEED")
+            item = parse_response(encode("D,3,00000001,1,00000001,1,1,0,25,1,0"))
+            item.update(Analyzer().process(item["symbol"], item["movement_pct"]))
+            item.update(decision="STAY", z=0., stats_valid=True, latency_us=10., analysis_us=1.)
+            self.state.add(item, {"RELIANCE": 128})
+            self.state.stale_seconds = 100
+            self.state.connection_kind = "software_fixture"
+            self.state.status("CONNECTED", "fixture")
+            expect(page.locator("#status")).to_have_text("SIMULATED")
+            expect(page.locator("#console-label")).to_contain_text("SOFTWARE FIXTURE")
+            expect(page.locator("#source-label")).to_have_text("SOFTWARE FIXTURE FEED")
+            expect(page.locator("#source-detail")).to_contain_text("Not hardware evidence")
+            self.assertNotIn("real ESP32", page.locator("#alert").inner_text())
+            page.locator("#latency-chart").hover()
+            if page.locator("#chart-empty").is_visible():
+                expect(page.locator("#latency-readout")).to_be_hidden()
+            else:
+                expect(page.locator("#latency-readout")).to_contain_text("µs")
+            self.assertEqual(errors, [])
+        finally:
+            page.close()
+
 if __name__ == "__main__":
     unittest.main()

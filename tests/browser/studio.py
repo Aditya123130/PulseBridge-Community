@@ -95,6 +95,30 @@ class StudioBrowserTests(unittest.TestCase):
             self.assertLessEqual(self.page.locator("body").evaluate("e => e.scrollWidth"), width)
         self.assertEqual(self.errors, [])
 
+    def test_diagnostics_filter_severity_badge_and_shell_state(self):
+        self.login()
+        expect(self.page.locator("#connection-status")).to_have_attribute("data-tone", "success")
+        expect(self.page.locator("#experiment-state")).to_have_attribute("data-tone", "neutral")
+        self.nav("Diagnostics")
+        expect(self.page.locator("#crumb")).to_have_text("Diagnostics")
+        first = self.page.locator("#findings .finding").first
+        expect(first).to_be_visible(timeout=20000)
+        severity = first.get_attribute("data-severity")
+        expect(first.locator(".finding-head .pill")).to_have_text(severity)
+        options = self.page.locator("#finding-severity option").all_inner_texts()
+        self.assertIn(severity, options)
+        self.page.get_by_label("Search this page", exact=True).fill("no-such-rule-text-zz")
+        expect(self.page.locator("#findings .finding:visible")).to_have_count(0)
+        expect(self.page.locator("#finding-filter-status")).to_contain_text("0 of")
+        self.page.get_by_label("Search this page", exact=True).fill("")
+        self.page.locator("#finding-severity").select_option(severity)
+        expect(self.page.locator("#finding-filter-status")).to_contain_text("match")
+        expect(first).to_be_visible()
+        first.locator("summary").click()
+        first.get_by_role("button", name="Copy evidence JSON", exact=True).click()
+        expect(self.page.locator("#command-status")).to_contain_text("lipboard")
+        self.assertEqual(self.errors, [])
+
     def test_capture_verification_and_invalid_source(self):
         self.login()
         self.nav("Captures")
