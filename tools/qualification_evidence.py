@@ -5,11 +5,14 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import shutil
 import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
+# The version being qualified, read rather than imported: the check is that the installed copy matches it.
+VERSION = re.search(r'^__version__ = "([^"]+)"$', (ROOT / 'pi/version.py').read_text(), re.M).group(1)
 
 
 def command(args, cwd):
@@ -71,7 +74,7 @@ def research(out):
                       'origin=pulsebridge.__file__,version=pulsebridge.__version__)))'], out)
     origin = json.loads(origin)
     location = Path(origin['origin']).resolve()
-    if location == ROOT or ROOT in location.parents or origin['version'] != '8.4.0.dev1':
+    if location == ROOT or ROOT in location.parents or origin['version'] != VERSION:
         raise ValueError('incorrect installed package origin or version')
     commands = [
         ['--version'],
