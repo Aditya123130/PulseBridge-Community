@@ -1,0 +1,88 @@
+"""tools/wheel_check.py on synthetic wheels around a freshly built engine library."""
+import importlib.util
+from pathlib import Path
+import platform
+import shutil
+import sys
+import tempfile
+import unittest
+import zipfile
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import capture_native_fixture as fixture  # noqa: E402
+
+spec = importlib.util.spec_from_file_location('wheel_check', ROOT / 'tools/wheel_check.py')
+assert spec is not None and spec.loader is not None
+wheel_check = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(wheel_check)
+VERSION = wheel_check.source_value('pi/version.py', r'^__version__ = "([^"]+)"$')
+
+
+class WheelCheckTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if shutil.which('readelf') is None or platform.machine() not in wheel_check.MACHINES:
+            raise unittest.SkipTest('needs readelf on x86_64 or aarch64 Linux')
+        cls.library = fixture.library_path()
+        cls.facts = wheel_check.library_facts(cls.library)
+        cls.temp = tempfile.TemporaryDirectory()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.temp.cleanup()
+
+    def wheel(self, tag, *, library=True, version=VERSION):
+        path = Path(self.temp.name, f'pulsebridge_community-{version}-{tag}.whl')
+        info = f'pulsebridge_community-{version}.dist-info'
+        with zipfile.ZipFile(path, 'w') as archive:
+            archive.writestr('pulsebridge/__init__.py', '')
+            if library:
+                archive.write(self.library, 'pulsebridge/' + wheel_check.LIBRARY)
+            archive.writestr(f'{info}/WHEEL', f'Wheel-Version: 1.0\nRoot-Is-Purelib: {"false" if library else "true"}\nTag: {tag}\n')
+            archive.writestr(f'{info}/METADATA', f'Metadata-Version: 2.4\nName: pulsebridge-community\nVersion: {version}\n')
+        return path
+
+    def check(self, tag, **options):
+        allow = options.pop('allow_linux_tag', False)
+        return wheel_check.inspect(self.wheel(tag, **options), allow)
+
+    def test_the_built_library_is_what_the_check_expects(self):
+        self.assertEqual(self.facts['exported'], wheel_check.expected_exports())
+        self.assertEqual(len(self.facts['exported']), 8)
+        self.assertFalse(set(self.facts['needed']) - wheel_check.SYSTEM_LIBRARIES, self.facts['needed'])
+        self.assertNotIn('libstdc++.so.6', self.facts['needed'])
+        self.assertEqual(wheel_check.abi_version(self.library), 2)
+
+    def test_pure_wheel(self):
+        self.assertEqual(self.check('py3-none-any', library=False)[1], [])
+        self.assertIn('a pure wheel carries native code', self.check('py3-none-any')[1][0])
+
+    def test_platform_wheel_needs_a_glibc_floor(self):
+        machine = platform.machine()
+        self.assertIn('names no portable glibc floor', self.check(f'py3-none-linux_{machine}')[1][0])
+        report, failures = self.check(f'py3-none-linux_{machine}', allow_linux_tag=True)
+        self.assertEqual(failures, [])
+        self.assertEqual(report['library']['abi_version'], 2)
+
+    def test_manylinux_tag_must_cover_the_library(self):
+        major, minor = map(int, self.facts['glibc_max'].split('.'))
+        machine = platform.machine()
+        self.assertEqual(self.check(f'py3-none-manylinux_{major}_{minor}_{machine}')[1], [])
+        failures = self.check(f'py3-none-manylinux_{major}_{minor - 1}_{machine}')[1]
+        self.assertEqual(len(failures), 1)
+        self.assertIn(f'promises glibc {major}.{minor - 1}', failures[0])
+
+    def test_architecture_and_version_must_match(self):
+        other = 'aarch64' if platform.machine() == 'x86_64' else 'x86_64'
+        self.assertIn('does not match the library machine', self.check(f'py3-none-manylinux_2_99_{other}')[1][0])
+        failures = self.check(f'py3-none-manylinux_2_99_{platform.machine()}', version='0.0.1')[1]
+        self.assertEqual(failures, [f'version 0.0.1 differs from pi/version.py {VERSION}'])
+
+    def test_a_platform_wheel_without_its_library_is_refused(self):
+        failures = self.check(f'py3-none-manylinux_2_99_{platform.machine()}', library=False)[1]
+        self.assertIn('must carry exactly', failures[0])
+
+
+if __name__ == '__main__':
+    unittest.main()
