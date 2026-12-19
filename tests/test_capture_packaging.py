@@ -68,12 +68,13 @@ class CapturePackagingTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn('-py3-none-linux_', files[0].name)
             with zipfile.ZipFile(files[0]) as archive:
-                contents.append(archive.read(LIBRARY))
+                contents.append(archive.read(LIBRARY) + archive.read('pulsebridge/libpulsebridge_dataplane.so'))
                 self.assertIn('Root-Is-Purelib: false', archive.read(
                     next(n for n in archive.namelist() if n.endswith('/WHEEL'))).decode())
         self.assertEqual(*contents)
         library = self.directory / 'exports.so'
-        library.write_bytes(contents[0])
+        with zipfile.ZipFile(files[0]) as archive:
+            library.write_bytes(archive.read(LIBRARY))
         listed = subprocess.run(['nm', '-D', '--defined-only', str(library)], check=True, capture_output=True, text=True)
         header = (ROOT / 'native/pb_capture.h').read_text()
         self.assertEqual({line.split()[-1] for line in listed.stdout.splitlines()},

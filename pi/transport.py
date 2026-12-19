@@ -33,6 +33,22 @@ else:
     from protocol import BASE_BAUD, MAX_READ, IDLE_SECONDS, RECOVERY_SECONDS, handshake, parse_ack
 
 
+if __package__:
+    from .protocol import SYMBOLS as _SYMBOLS, VERSION as _VERSION
+    from . import dataplane_selection as _dataplane_selection  # noqa: F401  captures the reference Analyzer.process at import
+else:
+    from protocol import SYMBOLS as _SYMBOLS, VERSION as _VERSION
+_NO_ADAPTER = object()  # sentinel: nothing confirmed yet
+_FEED_ERRORS = (None, 'format_errors', 'crc_errors', 'parser_overflows')
+_DECISIONS = ('WARMUP', 'STAY', 'BUY', 'SELL')
+
+
+def _analysis_dict(v):
+    """Analyzer.process's mapping from the native (n, decision, has_mean, has_std, has_z, valid, mean, std, z)."""
+    return {"history_n": v[0], "mean_pct": v[6] if v[2] else None, "std_pct": v[7] if v[3] else None,
+            "z": v[8] if v[4] else None, "decision": _DECISIONS[v[1]], "stats_valid": bool(v[5])}
+
+
 class _ResponseTimeouts(serial.SerialException):
     """A timeout recovery trigger, not an additional transport IO failure."""
 
@@ -104,6 +120,10 @@ class SerialWorker(threading.Thread):
         self.cleanup_errors = []
         self.pending_cleanup = []
         self.analyzer = analyzer or Analyzer(args.threshold, args.history)
+        # A supplied analyzer is used as is unless args.adopt_analyzer lets the worker
+        # adopt it (V8.5). The four-argument constructor is unchanged.
+        self._select_data_plane(getattr(args, "data_plane", "auto"), getattr(args, "protocol", "3"),
+                                analyzer is not None and getattr(args, "adopt_analyzer", False) is not True)
         self.state.history_source = self.analyzer.source
         self.state.history = {s: len(w) for s, w in self.analyzer.windows.items()}
         self.state.baud = args.baud
@@ -176,6 +196,107 @@ class SerialWorker(threading.Thread):
             self.observations.event("transport_failure", component="transport",
                                    severity="warning", reason="timeout" if timeout else "io_error")
 
+    def _select_data_plane(self, choice, protocol, supplied=False):
+        """Choose once, before any byte is read; a session never switches (V8.5 M10).
+
+        The native data plane reproduces only the reference Analyzer, so an analyzer the
+        caller supplied, subclassed or patched keeps the Python data plane.
+        """
+        self._native = None
+        if __package__:
+            from .dataplane_selection import select, custom_analyzer
+            library, reason = select(choice, protocol, getattr(self.args, "profile", "compat") != "compat")
+            if library is not None:
+                reason = "supplied_analyzer" if supplied else custom_analyzer(self.analyzer)
+                if reason is not None:
+                    library = None
+                    if choice == "native":
+                        from .errors import ConfigurationError
+                        raise ConfigurationError("native data plane cannot use this analyzer: " + reason)
+        else:
+            if choice == "native":
+                raise ValueError("native data plane needs the installed package")
+            library, reason = None, None if choice == "python" else "not_installed"
+        if library is not None:
+            from ._dataplane_native import NativeAnalyzer, NativeBinaryPath
+            self.analyzer = NativeAnalyzer(library, source=self.analyzer)
+            self._native = NativeBinaryPath(self.analyzer)
+        self.data_plane = "native" if self._native is not None else "python"
+        self.data_plane_fallback = reason
+        self.state.data_plane = self.data_plane
+        self.state.data_plane_fallback = reason
+
+    def _reset_parsers(self):
+        self.frames, self.lines = self.wire.BinaryFrames(), self.wire.Lines()
+        if self._native is not None:
+            self._native.reset()
+
+    def _native_chunk(self, chunk, start_ns, written_ns, received_ns, read_total_ns, parser_started_ns):
+        """The binary branch of exchange() with the native data plane.
+
+        Side effects match the Python branch call for call, in the same order:
+        feed errors by kind in first-occurrence order, then each rejected frame,
+        then the accepted frame's sequence accounting. Stage timestamps are the
+        native ones, on the clock of time.perf_counter_ns.
+        """
+        native = self._native
+        assert native is not None  # only called when the native data plane was selected
+        fields, codes = native.feed(chunk, self.nonce, self.request_id, self.expected_boot,
+                                          self.boot, self.sequence)
+        if fields[1]:
+            counts = (0, fields[5], fields[6], fields[7])
+            for kind in fields[2:2 + fields[1]]:
+                self.state.error(_FEED_ERRORS[kind], "Binary framing/CRC rejection", counts[kind])
+        observations = self.observations
+        if observations is not None:
+            observations.timing("parser", max(0, fields[26] - parser_started_ns))
+        for code in codes:
+            if code == 1:
+                self.state.error("stale_replies", "Discarded response for a different request")
+            elif code == 2:
+                self.state.error('stale_replies', 'Boot identity differs from handshake; re-negotiate')
+            else:
+                if code == 3 and observations is not None:
+                    observations.increment("duplicate_frames")
+                self.state.error("duplicate_sequences", "Duplicate/out-of-order sequence rejected")
+        if not fields[0]:
+            return None
+        gap = fields[17]
+        if gap:
+            with self.state.lock:
+                self.state.sequence_gaps += gap
+            if observations is not None:
+                observations.increment("sequence_gaps", gap)
+        elif fields[18]:
+            with self.state.lock:
+                self.state.resets += 1
+        boot, sequence, symbol = f"{fields[12]:08X}", fields[13], fields[16]
+        self.boot, self.sequence = boot, sequence
+        if observations is not None:
+            observations.increment("frames_valid")
+        score_start, finish_ns = fields[27], fields[28]
+        if observations is not None:
+            observations.timing("request_classification", finish_ns - start_ns)
+        # protocol.packet() key order, then Analyzer.process's.
+        packet = {"nonce": fields[10], "request_id": fields[11], "boot_id": boot, "sequence": sequence,
+                  "esp_us": fields[14], "symbol_id": symbol, "symbol": _SYMBOLS[symbol],
+                  "movement_pct": fields[15] / 10000, "flags": 1, "source": "SYNTHETIC",
+                  "protocol_version": _VERSION}
+        packet.update(_analysis_dict(fields[29:38]))
+        packet["latency_us"] = (finish_ns - start_ns) / 1000
+        packet["analysis_us"] = (finish_ns - score_start) / 1000
+        packet["write_us"] = (written_ns - start_ns) / 1000
+        packet["wait_us"] = (received_ns - written_ns) / 1000
+        packet["host_us"] = (finish_ns - received_ns) / 1000
+        packet['read_us'] = read_total_ns / 1000
+        packet['poll_wait_us'] = max(0, (received_ns-written_ns-read_total_ns)/1000)
+        packet['validate_us'] = (score_start-received_ns)/1000
+        self.last_exchange = time.monotonic()
+        packet["request_started_ns"] = start_ns
+        packet["received_ns"] = received_ns
+        packet["classified_ns"] = finish_ns
+        return packet
+
     def _write(self, connection, data):
         if self._adapter(connection):
             return self._adapter_write(connection, data, self.args.timeout, self.stop)
@@ -188,12 +309,18 @@ class SerialWorker(threading.Thread):
         # Runtime Protocol checks before Python 3.12 consult __getattr__,
         # which can manufacture every member (for example a legacy Mock).
         # Require explicitly defined members consistently on supported Python.
+        # V8.5: a positive answer is remembered for that exact object (two
+        # getattr_static sweeps per exchange cost about 28 us); a negative one,
+        # such as a serial.Serial, is checked again each time.
+        if connection is self.__dict__.get("_adapter_known", _NO_ADAPTER):
+            return True
         try:
             for name in ("source_kind", "open", "read", "write", "configure",
                          "reset_input", "close"):
                 inspect.getattr_static(connection, name)
         except AttributeError:
             return False
+        self._adapter_known = connection
         return True
 
     def _adapter_write(self, connection, data, timeout, stop):
@@ -280,7 +407,7 @@ class SerialWorker(threading.Thread):
                     self._configure(connection, self.args.baud)
                     if self.stop.wait(.08): return
                 self._reset(connection)
-                self.frames, self.lines = self.wire.BinaryFrames(), self.wire.Lines()
+                self._reset_parsers()
                 self.last_exchange = time.monotonic()
                 self.notice(f"[LINK] Protocol 3 {'binary' if self.binary else 'ASCII'} / {self.args.baud} / SYNTHETIC")
                 return
@@ -330,6 +457,12 @@ class SerialWorker(threading.Thread):
             if not chunk:
                 continue
             parser_started_ns = time.perf_counter_ns() if self.observations is not None else 0
+            if self.binary and self._native is not None:
+                packet = self._native_chunk(chunk, start_ns, written_ns, received_ns, read_total_ns,
+                                            parser_started_ns)
+                if packet is not None:
+                    return packet
+                continue
             if self.binary:
                 packets, errors = self.frames.feed(chunk)
                 for kind, count in errors.items(): self.state.error(kind, "Binary framing/CRC rejection", count)
@@ -390,7 +523,7 @@ class SerialWorker(threading.Thread):
                 return packet
         if not self.stop.is_set():
             self.state.error("timeouts", "No valid matching response before timeout")
-            self.frames, self.lines = self.wire.BinaryFrames(), self.wire.Lines()
+            self._reset_parsers()
             self.state.protocol_resets += 1
         return None
 
@@ -540,7 +673,7 @@ class SerialWorker(threading.Thread):
                     self._reset(connection)
                     self._write(connection, b"\n")
                     self.nonce, self.request_id = secrets.randbits(32), 0
-                    self.lines, self.frames = self.wire.Lines(), self.wire.BinaryFrames()
+                    self._reset_parsers()
                     self.state.protocol_resets += 1
                     self.negotiate(connection)
                     if self.stop.is_set():

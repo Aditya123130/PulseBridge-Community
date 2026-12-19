@@ -57,6 +57,15 @@ def library_path():
 
 
 @lru_cache(maxsize=1)
+def dataplane_path():
+    """The V8.5 data plane library built next to the capture engine (native/build.py builds both)."""
+    ready = os.environ.get('PB_TEST_DATAPLANE_LIBRARY')
+    if ready:
+        return Path(ready)
+    return library_path().parent / builder().DATAPLANE
+
+
+@lru_cache(maxsize=1)
 def library():
     return load(library_path())
 

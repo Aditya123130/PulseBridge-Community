@@ -25,6 +25,7 @@ class WheelCheckTests(unittest.TestCase):
         if shutil.which('readelf') is None or platform.machine() not in wheel_check.MACHINES:
             raise unittest.SkipTest('needs readelf on x86_64 or aarch64 Linux')
         cls.library = fixture.library_path()
+        cls.dataplane = fixture.dataplane_path()
         cls.facts = wheel_check.library_facts(cls.library)
         cls.temp = tempfile.TemporaryDirectory()
 
@@ -32,13 +33,15 @@ class WheelCheckTests(unittest.TestCase):
     def tearDownClass(cls):
         cls.temp.cleanup()
 
-    def wheel(self, tag, *, library=True, version=VERSION):
+    def wheel(self, tag, *, library=True, version=VERSION, dataplane=None):
         path = Path(self.temp.name, f'pulsebridge_community-{version}-{tag}.whl')
         info = f'pulsebridge_community-{version}.dist-info'
         with zipfile.ZipFile(path, 'w') as archive:
             archive.writestr('pulsebridge/__init__.py', '')
             if library:
                 archive.write(self.library, 'pulsebridge/' + wheel_check.LIBRARY)
+                if dataplane is not False:
+                    archive.write(dataplane or self.dataplane, 'pulsebridge/' + wheel_check.DATAPLANE)
             archive.writestr(f'{info}/WHEEL', f'Wheel-Version: 1.0\nRoot-Is-Purelib: {"false" if library else "true"}\nTag: {tag}\n')
             archive.writestr(f'{info}/METADATA', f'Metadata-Version: 2.4\nName: pulsebridge-community\nVersion: {version}\n')
         return path
@@ -66,12 +69,15 @@ class WheelCheckTests(unittest.TestCase):
         self.assertEqual(report['library']['abi_version'], 2)
 
     def test_manylinux_tag_must_cover_the_library(self):
-        major, minor = map(int, self.facts['glibc_max'].split('.'))
+        # The tag must cover the newer glibc of the two libraries the wheel carries.
+        floors = [tuple(map(int, facts['glibc_max'].split('.')))
+                  for facts in (self.facts, wheel_check.library_facts(self.dataplane)) if facts['glibc_max']]
+        major, minor = max(floors)
         machine = platform.machine()
         self.assertEqual(self.check(f'py3-none-manylinux_{major}_{minor}_{machine}')[1], [])
         failures = self.check(f'py3-none-manylinux_{major}_{minor - 1}_{machine}')[1]
-        self.assertEqual(len(failures), 1)
-        self.assertIn(f'promises glibc {major}.{minor - 1}', failures[0])
+        self.assertEqual(len(failures), sum(floor == (major, minor) for floor in floors))
+        self.assertTrue(all(f'promises glibc {major}.{minor - 1}' in failure for failure in failures), failures)
 
     def test_architecture_and_version_must_match(self):
         other = 'aarch64' if platform.machine() == 'x86_64' else 'x86_64'
@@ -82,6 +88,23 @@ class WheelCheckTests(unittest.TestCase):
     def test_a_platform_wheel_without_its_library_is_refused(self):
         failures = self.check(f'py3-none-manylinux_2_99_{platform.machine()}', library=False)[1]
         self.assertIn('must carry exactly', failures[0])
+
+    def test_a_platform_wheel_carries_the_data_plane_with_its_own_contract(self):
+        tag = f'py3-none-manylinux_2_99_{platform.machine()}'
+        failures = self.check(tag, dataplane=False)[1]
+        self.assertIn('must carry exactly', failures[0])
+        self.assertIn(wheel_check.DATAPLANE, failures[0])
+        report, failures = self.check(tag)
+        self.assertEqual(failures, [])
+        facts = report['native_libraries'][wheel_check.DATAPLANE]
+        self.assertEqual(facts['abi_version'], 1)
+        self.assertEqual(facts['exported'], wheel_check.expected_exports('native/pb_dataplane.h'))
+        self.assertFalse(set(facts['needed']) - wheel_check.SYSTEM_LIBRARIES, facts['needed'])
+        self.assertIs(report['library'], report['native_libraries'][wheel_check.LIBRARY])
+        # The capture engine in the data plane slot breaks the data plane contract, and says which library.
+        failures = self.check(tag, dataplane=self.library)[1]
+        self.assertTrue(failures)
+        self.assertTrue(all(f.startswith(wheel_check.DATAPLANE + ': ') for f in failures), failures)
 
 
 if __name__ == '__main__':

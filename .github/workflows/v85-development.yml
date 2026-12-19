@@ -1,0 +1,131 @@
+name: V8.5 development checks
+
+# Hosted checks for the V8.5 native data plane on its development branch. Results
+# are "hosted-verified" development evidence: shared runners are not a controlled
+# host, so nothing here is a performance acceptance, and nothing here is a release
+# qualification (that stays in software-qualification.yml). It never publishes.
+# Every action is pinned to a full commit SHA; the comment names its release.
+
+on:
+  push:
+    branches:
+      - development/v8.5-low-latency-architecture
+  workflow_dispatch:
+    inputs:
+      seeds:
+        description: Differential seeds per test
+        required: false
+        type: string
+        default: '3000'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: v85-development-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash  # bash -eo pipefail, so a failing command before tee fails the step
+
+env:
+  PIP_DISABLE_PIP_VERSION_CHECK: '1'
+  PYTHONUNBUFFERED: '1'
+  SEEDS: ${{ inputs.seeds || '3000' }}
+
+jobs:
+  dataplane:
+    name: Data plane with ${{ matrix.compiler }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [g++, clang++]
+    env:
+      CXX: ${{ matrix.compiler }}
+      PB_TEST_REQUIRE_NATIVE: '1'
+      OUT: evidence/dataplane-${{ matrix.compiler }}
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8  # v5.0.0 (node24)
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@e797f83bcb11b83ae66e0230d6156d7c80228e7c  # v6.0.0 (node24)
+        with:
+          python-version: '3.12'
+      - run: python -m pip install '.[test]'
+      - name: Strict build of both libraries (all warnings are errors)
+        run: |
+          mkdir -p "$OUT"
+          "$CXX" --version | tee "$OUT/compiler.txt"
+          python native/build.py 2>&1 | tee "$OUT/build.log"
+      - name: Built data plane interface
+        run: |
+          readelf -W --dyn-syms pi/libpulsebridge_dataplane.so > "$OUT/dyn-syms.txt"
+          readelf -W -d pi/libpulsebridge_dataplane.so > "$OUT/dynamic.txt"
+      - name: Differential and conformance tests (${{ env.SEEDS }} seeds per test)
+        run: PB_TEST_DIFFERENTIAL_SEEDS="$SEEDS" python -m unittest -v tests.test_dataplane_native 2>&1 | tee "$OUT/differential.log"
+      - name: Every planted defect must be detected
+        run: python tools/dataplane_checks.py --only defects --out "$OUT" 2>&1 | tee "$OUT/defects.log"
+      - name: ASan+UBSan with a positive control
+        if: matrix.compiler == 'g++'
+        run: python tools/dataplane_checks.py --only sanitizers --out "$OUT" 2>&1 | tee "$OUT/sanitizers.log"
+      - if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f  # v6.0.0 (node24)
+        with:
+          name: v85-evidence-dataplane-${{ matrix.compiler }}
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 14
+
+  suite:
+    name: Suite on Python ${{ matrix.python }} with the native data plane installed
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.10', '3.14']
+    env:
+      PB_TEST_REQUIRE_NATIVE: '1'
+      OUT: evidence/suite-${{ matrix.python }}
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8  # v5.0.0 (node24)
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@e797f83bcb11b83ae66e0230d6156d7c80228e7c  # v6.0.0 (node24)
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m pip install '.[test]'
+      - run: python native/build.py
+      - name: auto selects both native engines
+        run: |
+          mkdir -p "$OUT"
+          python -c "import pi; e=pi.capture_engines(); print(e); assert e['auto'] == 'native'" | tee "$OUT/engines.txt"
+          python -c "from pi import dataplane_selection as d; r=d.select('auto','3'); print(r); assert r[1] is None" | tee "$OUT/data-plane.txt"
+      - name: Complete suite under coverage
+        run: python -m coverage run --branch --source=pi -m unittest discover -s tests -p 'test_*.py' 2>&1 | tee "$OUT/suite.log"
+      - name: Coverage gates (98% lines, 95% branches, 95% protocol lines)
+        run: |
+          python -m coverage json -o "$OUT/coverage.json"
+          python -m coverage report | tee "$OUT/coverage.txt"
+          python - "$OUT/coverage.json" <<'PY'
+          import json, sys
+          data = json.load(open(sys.argv[1]))
+          totals, protocol = data['totals'], data['files']['pi/protocol.py']['summary']
+          checks = dict(lines=totals['covered_lines'] / totals['num_statements'] >= .98,
+                        branches=totals['covered_branches'] / totals['num_branches'] >= .95,
+                        protocol=protocol['covered_lines'] / protocol['num_statements'] >= .95)
+          print(checks)
+          sys.exit(0 if all(checks.values()) else 1)
+          PY
+      - name: Host-path benchmark smoke (functional only, not a performance result)
+        run: python tools/hostpath_bench.py --engines python,native --captures off --events 3000 --warmup 300 --blocks 1 --out "$OUT/hostpath-smoke.json" 2>&1 | tail -5
+      - if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f  # v6.0.0 (node24)
+        with:
+          name: v85-evidence-suite-${{ matrix.python }}
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 14
