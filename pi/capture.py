@@ -8,10 +8,12 @@ import threading
 import time
 import uuid
 
-from .capture_models import CaptureConfig, CaptureStatus, CaptureFormatError
+from .capture_models import WAKE_POLICIES, CaptureConfig, CaptureStatus, CaptureFormatError
 from .capture_format import ZERO_HASH, encode_line, make_header, _payload
 
 _COUNTER_MAX = (1 << 64) - 1
+_WAKE_COUNTERS = ('notifies', 'wakes_notified', 'wakes_timed', 'batches', 'batched_records', 'max_batch_taken',
+                  'target_changes', 'max_queue_wait_ns', 'held_waits')
 
 
 def _string_size(text):
@@ -206,6 +208,7 @@ class CaptureHandle:
         self._origin = time.monotonic_ns()
         self._last_logical = 0
         self._previous = ZERO_HASH
+        self._init_wake()
         self._reserved = 0
         self._file = _open_output(self.path)
         self._thread = threading.Thread(target=self._consume, name='pulsebridge-capture', daemon=True)
@@ -283,13 +286,89 @@ class CaptureHandle:
                 self._reserved += size
                 self._high_records = max(self._high_records, self._pending)
                 self._high_bytes = max(self._high_bytes, self._pending_bytes)
+                if self._wake_mode == 2:
+                    self._observe_gap(logical)
                 self._last_logical = logical
                 self._queue.append((body, size))
-                self._condition.notify()
+                if self._waiting and (self._wake_mode == 0 or self._must_wake()):
+                    # One notify per wait: the writer re-reads the queue when it runs.
+                    self._waiting = False
+                    self._wake_counts['notifies'] += 1
+                    self._condition.notify()
                 return True
             self._rejected += 1
             self._fail_locked(code)
             return False
+
+    # --- writer wake policy (V8.5 M08); mirrors native/pb_capture.h ---
+
+    def _init_wake(self):
+        config = self.config
+        self._wake_mode = WAKE_POLICIES.index(config.wake_policy)
+        self._wake_budget_ns = max(1, int(config.wake_budget_s * 1e9))
+        self._wake_max = config.wake_batch_records
+        self._target = self._wake_max if self._wake_mode == 1 else 1
+        self._ewma_gap = self._wake_budget_ns
+        self._last_admit = self._since_target = 0
+        self._waiting = self._armed = False
+        self._linger_until = 0
+        self._wake_counts = dict.fromkeys(_WAKE_COUNTERS, 0)
+
+    def _pressure(self):
+        return (self._pending * 2 >= self.config.max_pending_records or
+                self._pending_bytes * 2 >= self.config.max_pending_bytes)
+
+    def _must_wake(self):
+        return not self._armed or len(self._queue) >= self._target or self._pressure()
+
+    def _observe_gap(self, logical):
+        # Integer arithmetic identical to the native engine, truncating like C++.
+        gap = min(logical - min(logical, self._last_admit), 1_000_000_000)
+        self._last_admit = logical
+        self._ewma_gap = self._ewma_gap + int((gap - self._ewma_gap) / 16)
+        expected = self._wake_budget_ns // 2 // max(self._ewma_gap, 1)
+        wanted = min(max(expected, 1), self._wake_max)
+        self._since_target += 1
+        step = max(1, self._target // 4)
+        collapse = wanted == 1 and self._target != 1
+        if collapse or (self._since_target >= 32 and
+                        (wanted >= self._target + step or wanted + step <= self._target)):
+            self._target, self._since_target = wanted, 0
+            self._wake_counts['target_changes'] += 1
+
+    def _hold_locked(self, now):
+        # Whether the writer may keep queued records waiting for a fuller batch.
+        if self._wake_mode == 0 or self._closed or len(self._queue) >= self._target or self._pressure():
+            return False
+        return now < self._origin + self._queue[0][0]['logical_ns'] + self._wake_budget_ns
+
+    def _wait_locked(self, timeout, armed, held):
+        self._waiting, self._armed = True, armed
+        counts = self._wake_counts
+        if held:
+            counts['held_waits'] += 1
+        counts['wakes_notified' if self._condition.wait(max(0, timeout)) else 'wakes_timed'] += 1
+        self._waiting = self._armed = False
+
+    def _take_locked(self, now):
+        # The Python writer drains record by record until the queue is empty, so
+        # a batch is one such run; batched_records and max_batch_taken are
+        # counted per record taken in _consume.
+        counts, queued = self._wake_counts, len(self._queue)
+        first = self._origin + self._queue[0][0]['logical_ns']
+        counts['batches'] += 1
+        counts['max_queue_wait_ns'] = max(counts['max_queue_wait_ns'], now - first)
+        # Two or more records within a budget suggest more are coming: stay
+        # armed for one budget before sleeping without a deadline.
+        self._linger_until = now + self._wake_budget_ns if self._wake_mode != 0 and queued >= 2 else 0
+
+    def wake_counters(self):
+        """Writer wake policy counters; names and meanings as pb_wake_stats."""
+        with self._condition:
+            counters: dict[str, int | str] = {**self._wake_counts, 'target_batch': self._target,
+                                              'ewma_gap_ns': self._ewma_gap}
+            counters['policy'] = self.config.wake_policy
+            return counters
 
     def _offer_sample(self, row, source_kind, generation):
         if type(row) is _SampleSnapshot:
@@ -339,21 +418,45 @@ class CaptureHandle:
             self._line(make_header(self.capture_id, self.session_id, self.generation, self.config))
             since_flush = 0
             last_flush = time.monotonic()
+            draining, run = False, 0  # Taking queued records one by one until the queue is empty.
             while True:
                 with self._condition:
                     if self._cancelled or self._primary is not None:
                         self._discard_locked()
+                    now = time.monotonic_ns()
                     if not self._queue:
+                        draining = False
                         if self._closed:
                             break
-                        remaining = self.config.max_duration_s - (time.monotonic_ns() - self._origin) / 1e9
+                        remaining = self.config.max_duration_s - (now - self._origin) / 1e9
                         if remaining <= 0:
                             self._fail_locked('duration_limit')
                             continue
-                        self._condition.wait(min(self.config.flush_interval_s, remaining))
+                        timeout = min(self.config.flush_interval_s, remaining)
+                        # While lingering, a record admitted now is due after the linger.
+                        linger = self._linger_until > now
+                        if linger:
+                            timeout = min(timeout, (self._linger_until - now) / 1e9)
+                        else:
+                            self._linger_until = 0
+                        self._wait_locked(timeout, linger, False)
+                        item = None
+                    elif not draining and self._hold_locked(now):
+                        due = self._origin + self._queue[0][0]['logical_ns'] + self._wake_budget_ns
+                        timeout = (due - now) / 1e9
+                        if since_flush:
+                            timeout = min(timeout, last_flush + self.config.flush_interval_s - time.monotonic())
+                        self._wait_locked(timeout, True, True)
                         item = None
                     else:
+                        if not draining:
+                            self._take_locked(now)
+                            draining, run = True, 0
                         item = self._queue.popleft()
+                        run += 1
+                        counts = self._wake_counts
+                        counts['batched_records'] += 1
+                        counts['max_batch_taken'] = max(counts['max_batch_taken'], run)
                 if item is not None:
                     body, size = item
                     try:

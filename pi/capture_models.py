@@ -37,6 +37,9 @@ def _duration(name, value, upper):
         raise ValueError(f"{name} must be positive, finite and at most {upper}")
 
 
+WAKE_POLICIES = ('immediate', 'batch', 'adaptive')
+
+
 @dataclass(frozen=True, slots=True)
 class CaptureConfig:
     max_pending_records: int = 1024
@@ -47,6 +50,10 @@ class CaptureConfig:
     flush_records: int = 64
     flush_interval_s: float = .05
     fsync: bool = False
+    # V8.5 writer wake policy; "immediate" is the V8.4 behaviour. See CAPTURE.md.
+    wake_policy: str = 'immediate'
+    wake_batch_records: int = 16
+    wake_budget_s: float = .002
 
     def __post_init__(self):
         for name, lower, upper in (
@@ -61,6 +68,14 @@ class CaptureConfig:
         _duration('flush_interval_s', self.flush_interval_s, 60)
         if type(self.fsync) is not bool:
             raise ValueError('fsync must be boolean')
+        if type(self.wake_policy) is not str or self.wake_policy not in WAKE_POLICIES:
+            raise ValueError(f'wake_policy must be one of {", ".join(WAKE_POLICIES)}')
+        _integer('wake_batch_records', self.wake_batch_records, 1, 65536)
+        _duration('wake_budget_s', self.wake_budget_s, 60)
+        # A held record waits up to the budget, then up to a flush interval in
+        # the file buffer; this keeps admission to flush within two intervals.
+        if self.wake_policy != 'immediate' and self.wake_budget_s > self.flush_interval_s:
+            raise ValueError('wake_budget_s must not exceed flush_interval_s')
 
 
 @dataclass(frozen=True, slots=True)

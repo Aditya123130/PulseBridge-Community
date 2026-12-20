@@ -14,6 +14,7 @@ import struct
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import uuid
 
@@ -489,6 +490,90 @@ class WorkerDifferential(unittest.TestCase):
             self.assertEqual((python.pop('data_plane'), native.pop('data_plane')), ('python', 'native'))
             for key in python:
                 self.assertEqual(bits(native[key]), bits(python[key]), f'seed {seed}: {key}')
+
+
+class LateDevice:
+    """Real-clock Transport: listed exchanges answer only after the exchange deadline.
+
+    A late frame is delivered at the start of the next exchange, ahead of that
+    exchange's own frame, so the stale response must be discarded there.
+    """
+    source_kind = 'custom'
+
+    def __init__(self, nonce, boot, late):
+        self.nonce, self.boot, self.late = nonce, boot, late
+        self.exchange, self.sequence, self.held, self.chunks = -1, 0, b'', []
+
+    def open(self, stop): pass
+    def configure(self, baud): pass
+    def reset_input(self): self.chunks = []
+    def close(self): pass
+
+    def write(self, data, timeout, stop):
+        request = int.from_bytes(data[8:12], 'little')
+        self.exchange += 1
+        self.sequence = (self.sequence + 1) & 0xFFFFFFFF
+        response = frame(self.nonce, request, self.boot, self.sequence, 1000 * self.exchange, self.exchange % 6)
+        if self.exchange in self.late:
+            self.chunks, self.held = [], self.held + response
+        else:
+            self.chunks, self.held = [self.held, response], b''
+        return 14
+
+    def read(self, maximum, timeout, stop):
+        while self.chunks:
+            chunk = self.chunks.pop(0)[:maximum]
+            if chunk:
+                return chunk
+        time.sleep(min(timeout, .005))  # Nothing arrives: the real deadline must end the exchange.
+        return b''
+
+
+def run_real_clock_worker(engine, late, exchanges=24, timeout=.25):
+    from pi.app import RunConfig
+    from pi.transport import SerialWorker
+    with tempfile.TemporaryDirectory() as folder:
+        args = RunConfig(port='auto', profile='fast', baud=460800, rate=0, warmup_rate=0, threshold=2.0,
+                         timeout=timeout, boot_wait=0, board_profile=1, protocol='3', history=None, device_seed=0,
+                         log='off', quiet=True, target_us=9000, terminal='tape', run_dir=Path(folder),
+                         data_plane=engine)
+        state, stop = State(0, 2.0), threading.Event()
+        worker = SerialWorker(state, args, stop)
+        worker.observations = ObservationStore(str(uuid.uuid4()), 1)
+        worker.nonce, worker.request_id = 0x1234ABCD, 0
+        worker.expected_boot = worker.boot = f'{0xB007:08X}'
+        worker.idle_seconds = float('inf')
+        device = LateDevice(0x1234ABCD, 0xB007, late)
+        rows, spans = [], []
+        try:
+            for _ in range(exchanges):
+                started = time.monotonic()
+                row = worker.exchange(device)
+                spans.append(time.monotonic() - started)
+                rows.append(None if row is None else {k: v for k, v in row.items() if k not in TIMING_KEYS})
+        finally:
+            worker.close_outputs()
+        return dict(rows=rows, errors=dict(state.errors), gaps=state.sequence_gaps, requests=state.requests,
+                    data_plane=worker.data_plane), spans
+
+
+@needs_native
+class RealClockDeadline(unittest.TestCase):
+    """The scripted clock above cannot show a deadline defect; this uses the real one."""
+    def test_late_responses_time_out_and_are_discarded_alike(self):
+        late, timeout = {3, 4, 11, 17}, .25
+        results = {}
+        for engine in ('python', 'native'):
+            result, spans = run_real_clock_worker(engine, late, timeout=timeout)
+            self.assertEqual(result.pop('data_plane'), engine)
+            self.assertEqual([i for i, row in enumerate(result['rows']) if row is None], sorted(late), engine)
+            for index in late:  # Each late exchange lasted at least its deadline, on the real clock.
+                self.assertGreaterEqual(spans[index], timeout * .9, (engine, index))
+            # The stale frame never becomes the next exchange's row.
+            self.assertEqual([row['request_id'] for i, row in enumerate(result['rows']) if row is not None],
+                             [i + 1 for i in range(len(result['rows'])) if i not in late], engine)
+            results[engine] = result
+        self.assertEqual(bits(results['native']), bits(results['python']))
 
 
 class Selection(unittest.TestCase):

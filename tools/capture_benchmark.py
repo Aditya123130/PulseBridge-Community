@@ -13,6 +13,10 @@ the report adds the loss by the arm's position, for reading only.
 
     run      one JSON line per run, appended to --out
     report   distributions, paired differences and confidence intervals
+
+--wake POLICY[:RECORDS[:BUDGET_US]] sets the writer wake policy of both capture arms (V8.5;
+default "immediate", the V8.4 behaviour). It is recorded in the session line, and a report
+refuses to pool sessions with different policies.
 """
 import argparse
 import json
@@ -61,7 +65,28 @@ def native(handle):
     return handle.native_counters() if handle is not None and handle.engine == 'native' else {}
 
 
-def client_run(engine, samples, port=None):
+def wake_config(text):
+    """CaptureConfig for POLICY[:RECORDS[:BUDGET_US]]; every other field keeps its default."""
+    from pi import CaptureConfig
+    policy, *rest = text.split(':')
+    options = dict(wake_policy=policy)
+    if rest:
+        options['wake_batch_records'] = int(rest[0])
+    if len(rest) > 1:
+        options['wake_budget_s'] = int(rest[1]) / 1e6
+    if len(rest) > 2:
+        raise argparse.ArgumentTypeError('--wake is POLICY[:RECORDS[:BUDGET_US]]')
+    try:
+        return CaptureConfig(**options)
+    except ValueError as e:
+        raise argparse.ArgumentTypeError(str(e)) from e
+
+
+def wake(handle):
+    return {f'wake_{k}': v for k, v in handle.wake_counters().items() if k != 'policy'}
+
+
+def client_run(engine, samples, port=None, config=None):
     """Unpaced acquisition: cost per sample between two observed sample indexes."""
     from pi import CaptureReader, Client, ClientConfig
     with tempfile.TemporaryDirectory() as directory:
@@ -71,7 +96,7 @@ def client_run(engine, samples, port=None):
             client.open()
             path = Path(directory) / 'capture'
             total_cpu, accepted = time.process_time(), client.metrics().accepted
-            handle = client.start_capture(path, engine=engine) if engine else None
+            handle = client.start_capture(path, engine=engine, config=config) if engine else None
             for _ in range(300):
                 client.read_sample(5)
             before, first = native(handle), client.read_sample(5).index
@@ -97,7 +122,7 @@ def client_run(engine, samples, port=None):
                 if not status.complete or CaptureReader(path).verify().records != status.written:
                     raise RuntimeError(f'incomplete capture: {status}')
                 result.update(high_water=status.high_water_records, offered=status.offered, written=status.written,
-                              lost=status.rejected + status.failed + status.discarded)
+                              lost=status.rejected + status.failed + status.discarded, **wake(handle))
                 if counters:
                     result.update(wakes_per_record=(counters['writer_waits'] - before['writer_waits']) / count,
                                   flushes=counters['flushes'],
@@ -108,7 +133,7 @@ def client_run(engine, samples, port=None):
             client.close()
 
 
-def offer_run(engine, samples):
+def offer_run(engine, samples, config=None):
     """Time the acquisition thread spends per record at a steady 1,000 records a second."""
     from pi.capture import _snapshot_from_row
     from pi.capture_selection import open_capture
@@ -117,7 +142,7 @@ def offer_run(engine, samples):
     snapshot = _snapshot_from_row(row, 'software_fixture', 1)
     with tempfile.TemporaryDirectory() as directory:
         handle = open_capture(Path(directory) / 'c', session_id='12345678-1234-5678-1234-567812345678', generation=1,
-                              engine=engine)
+                              engine=engine, config=config)
         costs, late, cpu, due = [], 0, time.process_time(), time.perf_counter_ns()
         for _ in range(samples):
             due += 1_000_000
@@ -133,7 +158,7 @@ def offer_run(engine, samples):
         result = {f'offer_p{p}_us': percentile(costs, p) for p in PERCENTILES}
         result.update(offer_max_us=max(costs), cpu_us=cpu * 1e6 / samples, late=late,
                       stop_ms=(time.perf_counter() - begin) * 1e3, high_water=status.high_water_records,
-                      lost=status.rejected + status.failed + status.discarded)
+                      lost=status.rejected + status.failed + status.discarded, **wake(handle))
         if counters:
             result.update(wakes_per_record=counters['writer_waits'] / samples, flushes=counters['flushes'],
                           max_flush_delay_ms=counters['max_flush_delay_ns'] / 1e6)
@@ -153,12 +178,13 @@ def run(args):
         print(json.dumps(dict(mode=args.mode, seed=args.seed, samples=args.samples, python=platform.python_version(),
                               platform=platform.platform(), cpus=os.cpu_count(), load=os.getloadavg(),
                               started=time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
-                              order=args.order, warmup=args.warmup)), file=out, flush=True)
+                              order=args.order, warmup=args.warmup, wake=args.wake)), file=out, flush=True)
         warmup = [(-1, position, arm) for _ in range(args.warmup) for position, arm in enumerate(arms)]
         for number, position, arm in warmup + [(n, p, a) for n, row in enumerate(plan) for p, a in enumerate(row)]:
             load = os.getloadavg()[0]
             child = subprocess.run([sys.executable, '-B', __file__, 'one', '--mode', args.mode, '--arm', arm,
-                                    '--samples', str(args.samples)] + (['--port', args.port] if args.port else []),
+                                    '--samples', str(args.samples), '--wake', args.wake]
+                                   + (['--port', args.port] if args.port else []),
                                    capture_output=True, text=True, timeout=300)
             if child.returncode:
                 raise SystemExit(child.stderr)
@@ -192,6 +218,8 @@ def report(args):
                 rounds.setdefault((len(sessions), item['round']), {})[item['arm']] = item
             else:
                 sessions.append(item)
+    if len({session.get('wake', 'immediate') for session in sessions}) > 1:
+        raise SystemExit('sessions with different --wake policies cannot be pooled')
     rounds = [item for item in rounds.values() if len(item) == (4 if 'none' in item else 2)]
     out = dict(sessions=sessions, rounds=len(rounds), arms={})
     for arm in rounds[0]:
@@ -252,6 +280,7 @@ def main():
         command.add_argument('--mode', choices=('client', 'offer'), default='client')
         command.add_argument('--samples', type=int, default=3000)
         command.add_argument('--port', help='serial port of a device for client mode; default is the simulator')
+        command.add_argument('--wake', default='immediate', help='POLICY[:RECORDS[:BUDGET_US]] of both capture arms')
         if name == 'run':
             command.add_argument('--rounds', type=int, default=24)
             command.add_argument('--seed', type=int, default=1)
@@ -263,10 +292,16 @@ def main():
             command.add_argument('--arm', choices=ARMS, required=True)
     commands.add_parser('report').add_argument('files', type=Path, nargs='+')
     args = parser.parse_args()
+    if args.command == 'run':
+        try:
+            wake_config(args.wake)  # Refuse an invalid policy before the first run.
+        except argparse.ArgumentTypeError as e:
+            parser.error(str(e))
     if args.command == 'one':
         engine = None if args.arm.startswith('none') else args.arm
-        print(json.dumps(client_run(engine, args.samples, args.port) if args.mode == 'client'
-                         else offer_run(engine, args.samples)))
+        config = wake_config(args.wake)
+        print(json.dumps(client_run(engine, args.samples, args.port, config) if args.mode == 'client'
+                         else offer_run(engine, args.samples, config)))
     else:
         (run if args.command == 'run' else report)(args)
 

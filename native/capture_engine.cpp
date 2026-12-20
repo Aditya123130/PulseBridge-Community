@@ -233,8 +233,62 @@ public:
                .shutdown_error = shutdown_, .cleanup_error = cleanup_, .os_error = os_error_};
     }
 
+    bool set_wake(const pb_wake_config& wake) noexcept {
+        if (wake.policy > PB_WAKE_ADAPTIVE || wake.max_batch < 1 || wake.max_batch > 65536 ||
+            wake.budget_ns < 1 || wake.budget_ns > config_.flush_interval_ns)
+            return false;
+        const std::lock_guard lock(mutex_);
+        policy_ = wake;
+        // Adaptive starts as immediate and grows only from measured gaps.
+        target_ = wake.policy == PB_WAKE_BATCH ? wake.max_batch : 1;
+        ewma_gap_ = wake.budget_ns;
+        since_target_ = 0;
+        linger_until_ = {};
+        // A new policy applies to records admitted after it: those already
+        // queued (the header, at least) were admitted under the old one and
+        // are taken at once, never held for the new budget.
+        take_queued_ = !incoming_.sizes.empty();
+        wake_.notify_all();  // A waiting writer re-reads its deadline.
+        return true;
+    }
+
+    void wake_stats(pb_wake_stats& out) noexcept {
+        const std::lock_guard lock(mutex_);
+        out = wake_stats_;
+        out.target_batch = target_;
+        out.ewma_gap_ns = ewma_gap_;
+    }
+
 private:
     // --- admission; every function below runs with mutex_ held ---
+
+    [[nodiscard]] bool pressure() const noexcept {
+        return pending_ * 2 >= config_.max_pending_records || pending_bytes_ * 2 >= config_.max_pending_bytes;
+    }
+
+    // Adaptive batch size from admission gaps; see pb_wake_config.
+    void observe_gap(std::uint64_t logical) noexcept {
+        constexpr std::uint64_t kSecond = 1'000'000'000;
+        const std::uint64_t gap = std::min(logical - std::min(logical, last_admit_), kSecond);
+        last_admit_ = logical;
+        const auto ewma = static_cast<std::int64_t>(ewma_gap_);
+        ewma_gap_ = static_cast<std::uint64_t>(ewma + (static_cast<std::int64_t>(gap) - ewma) / 16);
+        const std::uint64_t expected = policy_.budget_ns / 2 / std::max<std::uint64_t>(ewma_gap_, 1);
+        const std::uint64_t wanted = std::clamp<std::uint64_t>(expected, 1, policy_.max_batch);
+        ++since_target_;
+        const std::uint64_t step = std::max<std::uint64_t>(1, target_ / 4);
+        const bool collapse = wanted == 1 && target_ != 1;
+        if (collapse || (since_target_ >= 32 && (wanted >= target_ + step || wanted + step <= target_))) {
+            target_ = wanted;
+            since_target_ = 0;
+            ++wake_stats_.target_changes;
+        }
+    }
+
+    // Whether a waiting writer must run now for this admission.
+    [[nodiscard]] bool must_wake() const noexcept {
+        return policy_.policy == PB_WAKE_IMMEDIATE || !armed_ || incoming_.sizes.size() >= target_ || pressure();
+    }
 
     bool open_offer(std::uint64_t& logical) noexcept {
         if (offered_ == std::numeric_limits<std::uint64_t>::max()) {
@@ -337,9 +391,15 @@ private:
         reserved_ += size;
         high_records_ = std::max(high_records_, pending_);
         high_bytes_ = std::max(high_bytes_, pending_bytes_);
+        if (policy_.policy == PB_WAKE_ADAPTIVE) observe_gap(logical);
         last_logical_ = logical;
         if (incoming_.sizes.size() == 1) first_queued_ = logical;
-        if (waiting_) wake_.notify_one();
+        if (waiting_ && must_wake()) {
+            // One notify per wait: the writer re-reads the queue when it runs.
+            waiting_ = false;
+            ++wake_stats_.notifies;
+            wake_.notify_one();
+        }
         return true;
     }
 
@@ -404,27 +464,62 @@ private:
         incoming_.clear();
     }
 
+    // One wait of the writer. armed says whether the writer will wake by itself
+    // in time for every record already queued; until it is, admission notifies.
+    void wait_locked(std::unique_lock<std::mutex>& lock, Clock::time_point until, bool armed, bool held) {
+        waiting_ = true;
+        armed_ = armed;
+        ++waits_;
+        if (held) ++wake_stats_.held_waits;
+        const bool timed = wake_.wait_until(lock, until) == std::cv_status::timeout;
+        ++(timed ? wake_stats_.wakes_timed : wake_stats_.wakes_notified);
+        waiting_ = armed_ = false;
+    }
+
     // Waits for work. Returns false once admission is closed and nothing is left.
     bool take_batch() {
         const auto limit = origin_ + nanoseconds(config_.max_duration_ns);
         std::unique_lock lock(mutex_);
         for (;;) {
             if (cancelled_ || primary_ != PB_OK) discard_locked(0);
-            if (!incoming_.sizes.empty()) {
-                batch_first_ = origin_ + nanoseconds(first_queued_);
-                std::swap(incoming_, outgoing_);
-                return true;
+            const auto now = Clock::now();
+            if (const std::size_t queued = incoming_.sizes.size(); queued != 0) {
+                const auto first = origin_ + nanoseconds(first_queued_);
+                const auto due = first + nanoseconds(policy_.budget_ns);
+                if (closed_ || take_queued_ || policy_.policy == PB_WAKE_IMMEDIATE || queued >= target_ ||
+                    pressure() || now >= due || now >= limit) {
+                    take_queued_ = false;
+                    batch_first_ = first;
+                    wake_stats_.max_queue_wait_ns = std::max(wake_stats_.max_queue_wait_ns, elapsed_ns(first, now));
+                    ++wake_stats_.batches;
+                    wake_stats_.batched_records += queued;
+                    wake_stats_.max_batch_taken = std::max<std::uint64_t>(wake_stats_.max_batch_taken, queued);
+                    // Two or more records within a budget suggest more are coming:
+                    // stay armed for one budget, so the next record needs no notify,
+                    // before sleeping without a deadline.
+                    linger_until_ = policy_.policy != PB_WAKE_IMMEDIATE && queued >= 2
+                                        ? now + nanoseconds(policy_.budget_ns) : Clock::time_point{};
+                    std::swap(incoming_, outgoing_);
+                    return true;
+                }
+                if (flush_due()) return true;  // Written records reach the file on time.
+                auto until = std::min(due, limit);
+                if (since_flush_ != 0) until = std::min(until, flush_deadline());
+                wait_locked(lock, until, true, true);
+                continue;
             }
             if (closed_) return false;
-            if (Clock::now() >= limit) {
+            if (now >= limit) {
                 fail(PB_DURATION_LIMIT);
                 continue;
             }
             if (flush_due()) return true;
-            waiting_ = true;
-            ++waits_;
-            wake_.wait_until(lock, since_flush_ != 0 ? std::min(limit, flush_deadline()) : limit);
-            waiting_ = false;
+            auto until = since_flush_ != 0 ? std::min(limit, flush_deadline()) : limit;
+            // While lingering, a record admitted now is due after linger_until_.
+            const bool linger = linger_until_ > now;
+            if (linger) until = std::min(until, linger_until_);
+            else linger_until_ = {};
+            wait_locked(lock, until, linger, false);
         }
     }
 
@@ -553,7 +648,13 @@ private:
     std::uint64_t last_logical_ = 0, first_queued_ = 0, reserved_ = 0;
     std::uint64_t waits_ = 0, flushes_ = 0, os_writes_ = 0, os_bytes_ = 0, max_flush_delay_ = 0;
     std::uint32_t primary_ = PB_OK, shutdown_ = PB_OK, cleanup_ = PB_OK, os_error_ = 0;
+    bool take_queued_ = false;
     bool closed_ = false, cancelled_ = false, waiting_ = false, exited_ = false, decided_ = false;
+    bool armed_ = false;  // The waiting writer has a deadline covering every queued record.
+    pb_wake_config policy_{PB_WAKE_IMMEDIATE, 1, 1};
+    std::uint64_t target_ = 1, ewma_gap_ = 0, last_admit_ = 0, since_target_ = 0;
+    pb_wake_stats wake_stats_{};
+    Clock::time_point linger_until_{};
     bool complete_ = false, synced_ = false;
 
     // Writer thread only, after start.
@@ -647,6 +748,17 @@ int pb_engine_join(pb_engine* engine, int64_t timeout_ns, int record_timeout) no
 
 void pb_engine_status(pb_engine* engine, pb_status* out) noexcept {
     if (engine != nullptr && out != nullptr) engine->status(*out);
+}
+
+int pb_engine_set_wake(pb_engine* engine, const pb_wake_config* config, size_t size) noexcept {
+    if (engine == nullptr || config == nullptr || size != sizeof(pb_wake_config)) return EINVAL;
+    return engine->set_wake(*config) ? 0 : EINVAL;
+}
+
+int pb_engine_wake_stats(pb_engine* engine, pb_wake_stats* out, size_t size) noexcept {
+    if (engine == nullptr || out == nullptr || size != sizeof(pb_wake_stats)) return EINVAL;
+    engine->wake_stats(*out);
+    return 0;
 }
 
 int pb_engine_destroy(pb_engine* engine) noexcept {

@@ -10,17 +10,10 @@ Nothing deferred is reported as passed.
 
 ## Register
 
-| Module | Status | Files | Tests and verification | Evidence | Open risks / next action |
-|---|---|---|---|---|---|
-| M01 data-path trace and V8.4 baseline | Done | `tools/hostpath_bench.py` | V8.4 suite 1,053 OK at the base commit | provisional | Formal baseline on a dedicated host: deferred |
-| M03–M05 native parser, CRC, frame buffer, identity, analysis | Done | `native/pb_dataplane.h`, `native/dataplane.cpp`, `pi/_dataplane_native.py` | 22 conformance/differential tests, 3,000 seeds; ASan+UBSan with positive control; 11/11 planted defects detected | provisional | Hosted GCC/Clang run pending |
-| M06–M07 selection and integration | Done | `pi/dataplane_selection.py`, `pi/transport.py`, `pi/app.py`, `pi/engine.py` | Worker-level differential on the real `exchange()`; selection and fallback tests; full suite OK with `auto` selecting native | provisional | — |
-| M10–M12 host-path costs | In progress | `pi/transport.py` (adapter check cached per connection), `pi/observability.py` (single-lock counters), `pi/engine.py` (`utc_now` once per millisecond) | Format and clock test for `utc_now`; adapter cache test; observability suites | provisional | `State.add`, publish and capture offer costs remain; see budget below |
-| M08 capture writer wake policy | Not started | — | — | — | Compare per-event, fixed-size, fixed-time, hybrid, occupancy and deadline-aware wakes without weakening flush bounds |
-| M14 verification tooling | Partly done | `tools/dataplane_checks.py`, `tools/wheel_check.py`, `tests/capture_native_fixture.py` | Sanitizers, planted defects, wheel contract for both libraries | provisional | TSan not applicable to the data plane (single owner thread); model checking not started |
-| CI | Done, not yet run | `.github/workflows/v85-development.yml`; Node 24 action pins in all workflows | Workflow YAML parses; pins resolve to the tagged commits | — | First hosted run on push |
-| Studio candidate label, sensor/robotics workloads | Not started | — | — | — | Phase 5 |
-| Docs and release preparation | Not started | — | — | — | Phase 7; publication needs owner approval |
+Per-requirement status lives in one place, the
+[traceability matrix](V85_MASTER_PLAN_TRACEABILITY_MATRIX.md) (M01–M16, P0–P7, with source,
+tests, commits and evidence). Defects are in the [defect register](V85_DEFECT_REGISTER.md).
+This file keeps the investigations, the early performance snapshot and the handoff.
 
 ## Performance so far (provisional)
 
@@ -41,9 +34,12 @@ The V8.5 Python data plane, with the same host-path fixes, measures 11,915 eps, 
 work, and the native data plane adds about 8 % throughput and 16 % lower p99 on top.
 
 Against the proposed targets: capture-off results are inside or beyond the proposed ranges.
-With capture on, p99 does not improve and capture still costs about 64 % of throughput (the
-stretch goal is at most 5 %), so the capture path (M08) is the main open item. Loss accounting
-was not measured by this benchmark.
+With capture on, this benchmark shows about 64 % lower throughput. That figure is **not** the
+V8.4 capture-loss metric: `hostpath_bench` drives a zero-cost loopback transport, so capture is
+compared with a pipeline that does almost nothing else. The historical metric
+(`tools/capture_benchmark.py`, client mode with the simulator) gives 10.1 % for the native engine
+and 32.2 % for the Python engine at 0cdd01f; see the
+[capture bottleneck analysis](V85_CAPTURE_BOTTLENECK_ANALYSIS.md).
 
 ## Investigations
 
@@ -71,8 +67,9 @@ To resume:
 2. `python native/build.py` builds both libraries into `pi/`.
 3. Fast check: `python -m unittest discover -s tests -p "test_dataplane_native.py"`;
    full: `python -m unittest discover -s tests -p "test_*.py"`.
-4. Evidence outside the repository: `~/pulsebridge-v85-evidence/` (baseline, m03, m14).
-5. Next work: M08 wake-policy experiments, remaining host-path costs, Phase 5 items.
+4. Evidence outside the repository: `~/pulsebridge-v85-evidence/` (baseline, m03, m08, m14),
+   described by the [raw evidence manifest](V85_BENCHMARK_RAW_EVIDENCE_MANIFEST.md).
+5. Next work: the "Remaining work" column of the traceability matrix.
 
 Approval is still required for: merging into main, tags, releases, publication, breaking
 compatibility, threshold changes, paid infrastructure, another native language, and V8.6.

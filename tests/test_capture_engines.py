@@ -36,6 +36,7 @@ import pi  # noqa: E402
 from pi import CaptureConfig, CaptureError, CaptureReader, Client, ClientConfig  # noqa: E402
 from pi import _capture_native as native, capture  # noqa: E402
 from pi.capture import CaptureHandle, _snapshot_from_row  # noqa: E402
+from pi.capture_models import WAKE_POLICIES  # noqa: E402
 from pi.capture_selection import open_capture  # noqa: E402
 from pi.capture_format import ZERO_HASH, encode_line, recover_capture  # noqa: E402
 from pi.session import SampleBuffer  # noqa: E402
@@ -927,7 +928,8 @@ class InterfaceTests(unittest.TestCase):
         compiler = os.environ.get('CC', 'gcc')
         if not shutil.which(compiler):
             self.skipTest('Checking the C header needs a C compiler')
-        structures = (('pb_config', native._Config), ('pb_sample', native._Sample), ('pb_status', native._Status))
+        structures = (('pb_config', native._Config), ('pb_sample', native._Sample), ('pb_status', native._Status),
+                      ('pb_wake_config', native._WakeConfig), ('pb_wake_stats', native._WakeStats))
         source = '#include <stdio.h>\n#include "pb_capture.h"\nint main(void) {\n' + ''.join(
             f'printf("{name} {field} %zu %zu\\n", offsetof({name}, {field}), sizeof((({name} *)0)->{field}));\n'
             for name, structure in structures for field, _ in structure._fields_) + 'return 0;\n}\n'
@@ -946,6 +948,8 @@ class InterfaceTests(unittest.TestCase):
             self.assertEqual(codes['OK' if name is None else name.upper()], str(number))
         for name, number in native._SOURCES.items():
             self.assertEqual(codes['SOURCE_' + name.upper()], str(number))
+        for number, name in enumerate(WAKE_POLICIES):
+            self.assertEqual(codes.pop('WAKE_' + name.upper()), str(number))
         self.assertEqual(len(codes), len(native._ERRORS) + len(native._SOURCES))
 
 

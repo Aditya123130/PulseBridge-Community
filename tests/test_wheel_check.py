@@ -52,7 +52,9 @@ class WheelCheckTests(unittest.TestCase):
 
     def test_the_built_library_is_what_the_check_expects(self):
         self.assertEqual(self.facts['exported'], wheel_check.expected_exports())
-        self.assertEqual(len(self.facts['exported']), 8)
+        # The eight V8.4 functions plus V8.5's additive wake functions; ABI version unchanged.
+        self.assertEqual(len(self.facts['exported']), 10)
+        self.assertLessEqual({'pb_engine_set_wake', 'pb_engine_wake_stats'}, set(self.facts['exported']))
         self.assertFalse(set(self.facts['needed']) - wheel_check.SYSTEM_LIBRARIES, self.facts['needed'])
         self.assertNotIn('libstdc++.so.6', self.facts['needed'])
         self.assertEqual(wheel_check.abi_version(self.library), 2)

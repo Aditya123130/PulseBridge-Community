@@ -1,0 +1,60 @@
+# V8.5 master plan traceability matrix
+
+Maps each workstream (M01–M16) and phase (P0–P7) of the V8.5 master plan to source, tests,
+commits and evidence. Kept current with the [implementation register](V85_IMPLEMENTATION_REGISTER.md);
+where the two disagree, this matrix is newer.
+
+Classifications:
+
+- **Hosted-verified**: implemented, and the exact commit passed on GitHub-hosted runners.
+- **Locally verified, provisional**: implemented and passing locally (WSL2 laptop) only.
+- **Partially implemented** or **Not implemented**.
+- **Rejected with evidence**: an optional optimization measured and not adopted.
+- **Blocked**, or **Explicitly deferred**: deferred items need hardware or a dedicated host, and are never reported as passed.
+
+Commits on `development/v8.5-low-latency-architecture`:
+
+- b30ee26: native data plane, host-path fixes and Node 24 pins.
+- 0cdd01f: test sequence wrap and deterministic worker differential. Hosted-verified, runs 50599804679 and 50599804720.
+- Later commits are listed in the rows they change.
+
+## Workstreams
+
+| Req. | Requirement (plan) | Status | Source | Tests | Commit | Evidence | Remaining work |
+|---|---|---|---|---|---|---|---|
+| M01 | Baseline, inventory, stage profiles | Locally verified, provisional | `tools/hostpath_bench.py`, `tools/capture_benchmark.py` | V8.4 suite at base | b30ee26 | WSL2 baseline and stage profiles; formal host baseline deferred | Dedicated-host baseline (deferred, section 13 of the campaign) |
+| M02 | Native ingress | Partially implemented | `native/dataplane.cpp` (bounded native buffer ingestion per chunk); Python transport retained | `tests/test_dataplane_native.py` (split points, chunking, reconnect) | b30ee26 | Differential at 10,000 seeds | Native Linux transport not justified by profiles; full native transport migration needs separate approval |
+| M03 | Incremental Protocol 3 parser | Hosted-verified | `native/dataplane.cpp`, `native/pb_dataplane.h` | Exhaustive split points, malformed corpus, resync, differential | b30ee26, 0cdd01f | Hosted g++/clang++ jobs at 0cdd01f | Coverage-guided fuzz harness (M14) |
+| M04 | Endian-safe decoding, exact CRC | Hosted-verified | `native/dataplane.cpp` (scalar table CRC-16/CCITT-FALSE) | Known vectors, randomized CRC differential, truncated input | b30ee26 | Hosted; SIMD not attempted (CRC is not a measured cost) | ARM64 parity on hosted ARM64 (M14 matrix) |
+| M05 | Allocation control | Locally verified, provisional | Reusable frame buffer, no per-event heap allocation in the data plane | ASan/UBSan with planted control | b30ee26 | Sanitizer logs | Allocations/event and bytes copied/event in the performance report |
+| M06 | Bounded queues, topology | Hosted-verified (single owner thread; existing bounded queues) | `pi/dataplane_selection.py`, `pi/session.py` | Selection, fallback, worker differential | b30ee26, 0cdd01f | No thread added to the data plane, so no SPSC ring | Capture queue semantics: M08 |
+| M07 | Native analysis | Hosted-verified | `native/dataplane.cpp` (windows, half-even 128-bit ratio) | Python/C++ replay differential, exact integers | b30ee26 | Hosted | — |
+| M08 | Capture wake scheduling: per-event, batch, timeout, adaptive | Locally verified, provisional (in progress) | `native/capture_engine.cpp`, `native/pb_capture.h` (additive `pb_engine_set_wake`, `pb_engine_wake_stats`), `pi/capture.py`, `pi/capture_models.py`, `pi/_capture_native.py` | `tests/test_capture_wake_policy.py` (both engines, real clock) | pending | `m08/` evidence: bottleneck profiles and paired client benchmark | Paired results per policy; sanitizers; architecture decision; default unchanged until owner approval |
+| M09 | Capture writer: coalescing, buffer reuse, notification reduction | Partially implemented | as M08 | as M08 | pending | Per-record writer wake identified as the dominant writer-side cost | Writer per-record lock and hash costs (measure before changing) |
+| M10 | ABI, Python integration, bulk boundary | Partially implemented | `pi/_dataplane_native.py` (one fused call per chunk); capture ABI 2 plus additive wake functions | ABI layout tests, symbol checks | b30ee26 | — | Bulk capture offer only if profiles justify it; concurrent close and interpreter shutdown review |
+| M11 | Stage timestamps T0–T5, instrumentation overhead | Not implemented | — | — | — | — | T0–T5 definitions, sampled histograms, unavailable ≠ zero |
+| M12 | Overload and recovery policy | Partially implemented | Existing capture accounting (queue full is a terminal `queue_limit` failure) | `test_capture_resource_faults.py`, `test_capture_wake_policy.py` | — | — | Per-workload block/reject/drop policy statement; ENOSPC, slow disk and repeated sessions under the new policies |
+| M13 | Performance workspace, Studio label | Not implemented | — | — | — | — | P5 |
+| M14 | Verification engineering | Partially implemented | `tools/dataplane_checks.py`, `tools/wheel_check.py`, `tests/capture_native_fixture.py` | Sanitizers with planted controls, mutation controls, differential | b30ee26, 0cdd01f | Hosted sanitizer and differential jobs at 0cdd01f | TSan on the capture wake paths, fuzz harness, invariant model, full matrix |
+| M15 | Research, workloads, hypothesis | Not implemented | — | — | — | — | Workloads and pre-registered hypothesis |
+| M16 | Delivery, docs, distribution | Partially implemented | Node 24 action pins; license investigation | Workflow parse | b30ee26 | License: Apache-2.0 detected by the GitHub API | Docs set, wheel and sdist staging, hosted annotation check for Node 20 |
+
+## Phases
+
+| Phase | Scope | Status |
+|---|---|---|
+| P0 | M01 audit, profiles, budgets | Locally verified; superseded by the implementation authorization |
+| P1 | M02–M05 | M03–M05 hosted-verified; M02 partial (native transport needs approval) |
+| P2 | M06–M07 | Hosted-verified |
+| P3 | M08–M09 | In progress |
+| P4 | M10–M12 | Partial |
+| P5 | M13, workloads, docs | Not started |
+| P6 | M14–M15 | Partial (M14) |
+| P7 | M16, hosted qualification, release decision | Not started; stops at the owner's release-candidate decision |
+
+## Deferred (never reported as passed)
+
+Physical ESP32 and Raspberry Pi tests, dedicated-host formal performance, E2 (6 h) and E3 (24 h)
+endurance for both capture engines, physical power-loss tests and independent review. Hosted ARM64
+is not a Raspberry Pi, a hosted firmware compile is not an ESP32 test, and WSL2 measurements are
+not formal results.

@@ -17,7 +17,7 @@ import uuid
 from ._sample_snapshot import _CAPTURE_KEYS, _SampleSnapshot
 from .capture import CaptureHandle, _capture_values_valid, _open_output, _remove_unused_output, _timeout
 from .capture_format import _canonical_body, make_header
-from .capture_models import CaptureConfig, CaptureStatus
+from .capture_models import WAKE_POLICIES, CaptureConfig, CaptureStatus
 
 ABI_VERSION = 2
 LIBRARY = Path(__file__).with_name('libpulsebridge_capture.so')
@@ -53,6 +53,18 @@ class _Status(ctypes.Structure):
             'primary_error', 'shutdown_error', 'cleanup_error', 'os_error')]
 
 
+class _WakeConfig(ctypes.Structure):
+    _fields_ = [('policy', c_uint32), ('max_batch', c_uint32), ('budget_ns', c_uint64)]
+
+
+_WAKE_STATS = ('notifies', 'wakes_notified', 'wakes_timed', 'batches', 'batched_records', 'max_batch_taken',
+               'target_batch', 'target_changes', 'ewma_gap_ns', 'max_queue_wait_ns', 'held_waits')
+
+
+class _WakeStats(ctypes.Structure):
+    _fields_ = [(name, c_uint64) for name in _WAKE_STATS]
+
+
 class EngineUnavailable(Exception):
     """The native engine cannot be used here; the argument is a finite code."""
 
@@ -81,6 +93,8 @@ class Library:
             self.start = bind(released, 'pb_engine_start', c_int, c_void_p, c_void_p)
             self.join = bind(released, 'pb_engine_join', c_int, c_void_p, c_int64, c_int)
             self.destroy = bind(released, 'pb_engine_destroy', c_int, c_void_p)
+            self.set_wake = bind(held, 'pb_engine_set_wake', c_int, c_void_p, c_void_p, c_size_t)
+            self.wake_stats = bind(held, 'pb_engine_wake_stats', c_int, c_void_p, c_void_p, c_size_t)
         except AttributeError:  # Some other shared library.
             raise EngineUnavailable('incompatible') from None
 
@@ -166,6 +180,13 @@ class NativeCaptureHandle(CaptureHandle):
             error = self._library.start(ctypes.byref(native), ctypes.byref(self._engine))
             if error:
                 raise OSError(error, 'native capture engine could not start')
+            # Same policy and limits as the Python engine; the budget of the
+            # immediate policy is unused, so it is clamped to the flush interval.
+            budget = max(1, int(c.wake_budget_s * 1e9))
+            wake = _WakeConfig(WAKE_POLICIES.index(c.wake_policy), c.wake_batch_records,
+                               min(budget, native.flush_interval_ns))
+            if self._library.set_wake(self._engine, ctypes.byref(wake), ctypes.sizeof(wake)):
+                raise ValueError('native capture engine refused the wake policy')
         except BaseException:
             # Ctrl-C can arrive after a successful start, when the engine already
             # owns the descriptor. Only the engine pointer says who closes it.
@@ -215,6 +236,14 @@ class NativeCaptureHandle(CaptureHandle):
         status = _Status()
         self._library.status(self._engine, ctypes.byref(status))
         return status
+
+    def wake_counters(self):
+        """Writer wake policy counters, as CaptureHandle.wake_counters."""
+        stats = _WakeStats()
+        self._library.wake_stats(self._engine, ctypes.byref(stats), ctypes.sizeof(stats))
+        counters: dict[str, int | str] = {name: getattr(stats, name) for name in _WAKE_STATS}
+        counters['policy'] = self.config.wake_policy
+        return counters
 
     def native_counters(self):
         """Engine counters beyond CaptureStatus, including the first errno, for diagnostics."""

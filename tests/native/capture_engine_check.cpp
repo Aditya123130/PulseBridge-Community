@@ -555,6 +555,93 @@ void every_record_wakes_the_writer() {
     CHECK(s.complete && s.written == 5001 && s.writer_waits > 0);
 }
 
+// V8.5 wake policies: a held record is still taken within its budget, a stop
+// takes a partial batch, and concurrent producers lose no wakeup.
+void set_wake(pb_engine* engine, std::uint32_t policy, std::uint32_t batch, std::uint64_t budget_ns) {
+    const pb_wake_config wake{policy, batch, budget_ns};
+    CHECK(pb_engine_set_wake(engine, &wake, sizeof wake) == 0);
+}
+
+pb_wake_stats wake_stats(pb_engine* engine) {
+    pb_wake_stats s{};
+    CHECK(pb_engine_wake_stats(engine, &s, sizeof s) == 0);
+    return s;
+}
+
+void wake_policies() {
+    auto c = config(open_file("complete-wake-budget"));
+    auto* engine = start(c);
+    pb_wake_config bad{PB_WAKE_BATCH, 16, c.flush_interval_ns + 1};
+    CHECK(pb_engine_set_wake(engine, &bad, sizeof bad) == EINVAL);
+    bad = {3, 16, 1'000'000};
+    CHECK(pb_engine_set_wake(engine, &bad, sizeof bad) == EINVAL);
+    CHECK(pb_engine_set_wake(engine, &bad, sizeof bad - 1) == EINVAL);
+    pb_wake_stats stats{};
+    CHECK(pb_engine_wake_stats(engine, &stats, sizeof stats - 1) == EINVAL);
+    set_wake(engine, PB_WAKE_BATCH, 1000, 2'000'000);
+    for (std::uint64_t i = 0; i < 20; ++i) {
+        const auto s = sample(i);
+        CHECK(pb_engine_offer(engine, 3, &s) == 1);
+        const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+        while (status(engine).pending != 0) {
+            CHECK(std::chrono::steady_clock::now() < limit);
+            std::this_thread::sleep_for(std::chrono::microseconds(100));
+        }
+    }
+    // Every batch was held for its budget, except that sample 0 may share the
+    // header's batch when it arrives before the writer took the header.
+    const auto w = wake_stats(engine);
+    CHECK(w.wakes_timed > 0 && w.batches >= 20 && w.batches <= 21 && w.held_waits + 1 >= w.batches);
+    auto s = finish(engine);
+    CHECK(s.complete && s.written == 21);
+
+    // A stop takes a partial batch at once.
+    engine = start(config(open_file("complete-wake-stop")));
+    set_wake(engine, PB_WAKE_BATCH, 1000, 50'000'000);
+    for (std::uint64_t i = 0; i < 3; ++i) {
+        const auto one = sample(i);
+        CHECK(pb_engine_offer(engine, 3, &one) == 1);
+    }
+    s = finish(engine);
+    CHECK(s.complete && s.written == 4);
+}
+
+void concurrent_use_with_wake_policies() {
+    for (int round = 0; round < 30; ++round) {
+        const bool cancel = round % 3 == 0;
+        auto c = config(open_file((cancel ? "partial-wake-race-" : "complete-wake-race-") + std::to_string(round)));
+        c.max_pending_records = 65536;
+        c.max_pending_bytes = 1u << 28;
+        c.flush_interval_ns = 2'000'000;
+        auto* engine = start(c);
+        set_wake(engine, round % 2 ? PB_WAKE_BATCH : PB_WAKE_ADAPTIVE, 1 + round % 64, 1 + 100'000 * (round % 20));
+        std::atomic<std::uint64_t> accepted{0};
+        std::vector<std::thread> threads;
+        for (int slot = 0; slot < 3; ++slot)
+            threads.emplace_back([&, slot] {
+                const auto s = sample(static_cast<std::uint64_t>(slot));
+                for (int n = 0; pb_engine_offer(engine, 3, &s) != 0; ++n) {
+                    ++accepted;
+                    if (n % 97 == 0) std::this_thread::sleep_for(std::chrono::microseconds(n % 300));
+                    while (status(engine).pending > 30000) std::this_thread::yield();
+                }
+            });
+        threads.emplace_back([&] {  // Policy changes while records wait.
+            for (int n = 0; n < 20 && status(engine).writer_alive; ++n) {
+                set_wake(engine, static_cast<std::uint32_t>(n % 3), 1 + n, 1'000'000);
+                (void)wake_stats(engine);
+                std::this_thread::sleep_for(std::chrono::microseconds(200));
+            }
+        });
+        std::this_thread::sleep_for(std::chrono::microseconds(500 * (round % 10)));
+        pb_engine_request_stop(engine, cancel);
+        for (auto& thread : threads) thread.join();
+        const auto s = finish(engine);
+        CHECK(s.admitted == accepted + 1);
+        CHECK((s.complete != 0) == !cancel);
+    }
+}
+
 void malformed_samples() {
     const std::vector<std::function<void(pb_sample&)>> breaks = {
         [](auto& s) { s.source_kind = 3; },
@@ -727,7 +814,9 @@ int main(int argc, char** argv) {
         {"malformed_samples", malformed_samples},
         {"ownership_and_signals", ownership_and_signals},
         {"many_lifecycles", many_lifecycles},
-        {"concurrent_use", concurrent_use}};
+        {"concurrent_use", concurrent_use},
+        {"wake_policies", wake_policies},
+        {"concurrent_use_with_wake_policies", concurrent_use_with_wake_policies}};
     for (const auto& [name, run] : checks) {
         run();
         std::printf("ok %s\n", name);

@@ -125,6 +125,53 @@ void pb_engine_status(pb_engine *engine, pb_status *out) PB_NOEXCEPT;
 /* Returns 0, or EBUSY while the writer is still running. */
 int pb_engine_destroy(pb_engine *engine) PB_NOEXCEPT;
 
+/* Writer wake policy (V8.5). Additive to ABI 2: a host detects these symbols
+ * and passes the size of the struct it was compiled with.
+ *
+ * IMMEDIATE wakes a waiting writer for every admitted record. It is the V8.4
+ * behaviour and the default until pb_engine_set_wake is called. BATCH wakes
+ * the writer once max_batch records are queued. ADAPTIVE sizes the batch from
+ * an EWMA of admission gaps (weight 1/16): the records expected in half the
+ * budget, at least 1 and at most max_batch. The size changes only after 32
+ * admissions and by at least a quarter, except that it drops to 1 at once when
+ * the rate falls below one record per budget.
+ *
+ * After taking two or more records the writer keeps a deadline one budget
+ * ahead, so the records that follow need no notify. Under every policy a
+ * waiting writer is also woken for the first record it has no deadline for, at half the record or byte limit, and on stop, cancel
+ * and failure. It takes the queue no later than budget_ns after the oldest
+ * queued record was admitted, plus scheduling delay, which a general-purpose
+ * OS does not bound. After that the record follows the unchanged flush rule,
+ * so the time from admission to a flush grows from at most the flush interval
+ * (IMMEDIATE, when the writer keeps up) to at most the budget plus the flush
+ * interval; budget_ns may not exceed the flush interval. Admission, ordering,
+ * accounting, flushing, sync and the file format are unchanged. */
+enum { PB_WAKE_IMMEDIATE = 0, PB_WAKE_BATCH = 1, PB_WAKE_ADAPTIVE = 2 };
+
+typedef struct {
+    uint32_t policy;    /* PB_WAKE_* */
+    uint32_t max_batch; /* 1..65536 */
+    uint64_t budget_ns; /* 1..flush interval */
+} pb_wake_config;
+
+/* Counters since start. notifies counts notify calls by producers. The wakes_*
+ * counters count the writer's returns from waiting, so a notify that found no
+ * waiter, or two notifies merged into one wake, are not wakes. A timed return
+ * may also be spurious. held_waits counts waits taken with records queued.
+ * max_queue_wait_ns is the longest time from admitting a batch's oldest record
+ * to the writer taking the batch. */
+typedef struct {
+    uint64_t notifies, wakes_notified, wakes_timed, batches, batched_records, max_batch_taken;
+    uint64_t target_batch, target_changes, ewma_gap_ns, max_queue_wait_ns, held_waits;
+} pb_wake_stats;
+
+/* Returns 0, or EINVAL for an invalid policy or size. May be called at any
+ * time; a waiting writer is woken to apply it. */
+int pb_engine_set_wake(pb_engine *engine, const pb_wake_config *config, size_t size) PB_NOEXCEPT;
+
+/* Returns 0, or EINVAL if size is not sizeof(pb_wake_stats). */
+int pb_engine_wake_stats(pb_engine *engine, pb_wake_stats *out, size_t size) PB_NOEXCEPT;
+
 #pragma GCC visibility pop
 
 #ifdef __cplusplus
