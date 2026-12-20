@@ -1,5 +1,6 @@
 """M15 workload study: arrival generators, accounting and hypothesis checks without running a study."""
 import contextlib
+import importlib.util
 import io
 import json
 from pathlib import Path
@@ -8,8 +9,11 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'tools'))
-import workload_study as study  # noqa: E402
+# Loaded by path: putting tools/ on sys.path would shadow pi modules of the same
+# name (tools/software_benchmark.py) for every test in the run (V85-D14).
+_spec = importlib.util.spec_from_file_location('workload_study', ROOT / 'tools/workload_study.py')
+study = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(study)
 
 
 class Arrivals(unittest.TestCase):

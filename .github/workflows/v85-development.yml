@@ -152,7 +152,7 @@ jobs:
       - name: Positive control - a planted parser defect must be found
         run: |
           mkdir -p planted
-          sed "s/buffer\[end - 1\] == P ? 1 : 0/0/" native/dataplane.cpp > planted/dataplane.cpp
+          sed "s/buffer\[end - 1\] == .P. ? 1 : 0/0/" native/dataplane.cpp > planted/dataplane.cpp  # .P. matches the quoted character
           if cmp -s native/dataplane.cpp planted/dataplane.cpp; then echo "defect not planted"; exit 1; fi
           cp native/pb_dataplane.h planted/
           mkdir -p planted/fuzz && cp native/fuzz/dataplane_fuzz.cpp planted/fuzz/

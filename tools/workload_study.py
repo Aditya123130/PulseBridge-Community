@@ -13,6 +13,7 @@ a fresh process. Results describe one host and are provisional.
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import math
 from pathlib import Path
@@ -25,8 +26,18 @@ import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT), str(ROOT / 'tools')]
-from capture_benchmark import interval, orders, percentile, wake_config  # noqa: E402
+sys.path.insert(0, str(ROOT))  # the pi package; tools/ stays off sys.path (V85-D14)
+
+
+def _sibling(name):
+    spec = importlib.util.spec_from_file_location(f'_workload_study_{name}', ROOT / 'tools' / f'{name}.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+_bench = _sibling('capture_benchmark')
+interval, orders, percentile, wake_config = _bench.interval, _bench.orders, _bench.percentile, _bench.wake_config
 
 ARMS = ('immediate', 'batch:16:2000', 'batch:64:10000', 'adaptive:64:10000')
 WORKLOADS = ('sensor', 'robotics', 'burst', 'mixed', 'low-rate', 'overload', 'synthetic-market')
