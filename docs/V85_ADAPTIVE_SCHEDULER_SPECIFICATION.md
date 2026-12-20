@@ -99,9 +99,9 @@ discards queued records exactly as before.
 
 **Changing the policy while running.** `pb_engine_set_wake` takes the mutex, resets the adaptive
 state and wakes a waiting writer, which re-evaluates its deadline. A policy applies only to
-records admitted after it: records already queued (at least the session header, which
+records admitted after it: records already queued (at least the lifecycle `active` record, which
 `pb_engine_start` queues before the binding can set a policy) are taken at once (V85-D06). The
-Python engine fixes the policy at construction and writes its header directly.
+Python engine fixes the policy at construction, so its lifecycle record is under it from the start.
 
 ## Why each record is taken within its budget
 

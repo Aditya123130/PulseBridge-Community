@@ -172,6 +172,41 @@ int pb_engine_set_wake(pb_engine *engine, const pb_wake_config *config, size_t s
 /* Returns 0, or EINVAL if size is not sizeof(pb_wake_stats). */
 int pb_engine_wake_stats(pb_engine *engine, pb_wake_stats *out, size_t size) PB_NOEXCEPT;
 
+/* Capture stage timing (V8.5 M11). Additive to ABI 2, like the wake policy.
+ *
+ * While timing is on, every record is timed from its admission (the logical
+ * time it carries) to three points on the writer thread:
+ *   queue_wait  the writer takes the record from the queue;
+ *   write       its line is in the writer's buffer;
+ *   flush       the flush that hands that buffer to the operating system
+ *               returns. This is when the record becomes visible to readers.
+ * Flush times are kept for at most PB_STAGE_FLUSH_CAPACITY records between two
+ * flushes; a record beyond that is counted in dropped instead of timed. A
+ * histogram bucket k counts durations d with bit width k: d == 0 for k == 0,
+ * otherwise 2^(k-1) <= d < 2^k ns. sync_ns is the final fsync's duration and is
+ * valid only when synced is 1; without fsync durability is not measured. Stages
+ * are measured on the monotonic clock, whose resolution is reported. Timing is
+ * on from start. Turning it off discards what was measured, so a capture
+ * without timing reports none; turning it on again times only later records. */
+#define PB_STAGE_BUCKETS 65
+#define PB_STAGE_FLUSH_CAPACITY 4096
+
+typedef struct {
+    uint64_t count, sum_ns, max_ns;
+    uint64_t buckets[PB_STAGE_BUCKETS];
+} pb_stage_histogram;
+
+typedef struct {
+    uint64_t enabled, clock_resolution_ns, dropped, synced, sync_ns;
+    pb_stage_histogram queue_wait, write, flush;
+} pb_stage_stats;
+
+/* Returns 0. May be called at any time. */
+int pb_engine_set_timing(pb_engine *engine, int enabled) PB_NOEXCEPT;
+
+/* Returns 0, or EINVAL if size is not sizeof(pb_stage_stats). */
+int pb_engine_stage_stats(pb_engine *engine, pb_stage_stats *out, size_t size) PB_NOEXCEPT;
+
 #pragma GCC visibility pop
 
 #ifdef __cplusplus

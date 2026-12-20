@@ -17,7 +17,7 @@ import uuid
 from ._sample_snapshot import _CAPTURE_KEYS, _SampleSnapshot
 from .capture import CaptureHandle, _capture_values_valid, _open_output, _remove_unused_output, _timeout
 from .capture_format import _canonical_body, make_header
-from .capture_models import WAKE_POLICIES, CaptureConfig, CaptureStatus
+from .capture_models import STAGE_BUCKETS, STAGE_NAMES, WAKE_POLICIES, CaptureConfig, CaptureStatus, summarize_stages
 
 ABI_VERSION = 2
 LIBRARY = Path(__file__).with_name('libpulsebridge_capture.so')
@@ -65,6 +65,16 @@ class _WakeStats(ctypes.Structure):
     _fields_ = [(name, c_uint64) for name in _WAKE_STATS]
 
 
+class _StageHistogram(ctypes.Structure):
+    _fields_ = [('count', c_uint64), ('sum_ns', c_uint64), ('max_ns', c_uint64),
+                ('buckets', c_uint64 * STAGE_BUCKETS)]
+
+
+class _StageStats(ctypes.Structure):
+    _fields_ = [(name, c_uint64) for name in ('enabled', 'clock_resolution_ns', 'dropped', 'synced', 'sync_ns')] + [
+        (name, _StageHistogram) for name in STAGE_NAMES]
+
+
 class EngineUnavailable(Exception):
     """The native engine cannot be used here; the argument is a finite code."""
 
@@ -95,6 +105,8 @@ class Library:
             self.destroy = bind(released, 'pb_engine_destroy', c_int, c_void_p)
             self.set_wake = bind(held, 'pb_engine_set_wake', c_int, c_void_p, c_void_p, c_size_t)
             self.wake_stats = bind(held, 'pb_engine_wake_stats', c_int, c_void_p, c_void_p, c_size_t)
+            self.set_timing = bind(held, 'pb_engine_set_timing', c_int, c_void_p, c_int)
+            self.stage_stats = bind(held, 'pb_engine_stage_stats', c_int, c_void_p, c_void_p, c_size_t)
         except AttributeError:  # Some other shared library.
             raise EngineUnavailable('incompatible') from None
 
@@ -187,6 +199,8 @@ class NativeCaptureHandle(CaptureHandle):
                                min(budget, native.flush_interval_ns))
             if self._library.set_wake(self._engine, ctypes.byref(wake), ctypes.sizeof(wake)):
                 raise ValueError('native capture engine refused the wake policy')
+            if self._library.set_timing(self._engine, int(c.stage_timing)):
+                raise ValueError('native capture engine refused stage timing')
         except BaseException:
             # Ctrl-C can arrive after a successful start, when the engine already
             # owns the descriptor. Only the engine pointer says who closes it.
@@ -244,6 +258,16 @@ class NativeCaptureHandle(CaptureHandle):
         counters: dict[str, int | str] = {name: getattr(stats, name) for name in _WAKE_STATS}
         counters['policy'] = self.config.wake_policy
         return counters
+
+    def stage_timing(self):
+        """Capture stage timing since start, as CaptureHandle.stage_timing."""
+        stats = _StageStats()
+        self._library.stage_stats(self._engine, ctypes.byref(stats), ctypes.sizeof(stats))
+        raw = {name: getattr(stats, name) for name in ('enabled', 'clock_resolution_ns', 'dropped', 'synced', 'sync_ns')}
+        for name in STAGE_NAMES:
+            h = getattr(stats, name)
+            raw[name] = dict(count=h.count, sum_ns=h.sum_ns, max_ns=h.max_ns, buckets=list(h.buckets))
+        return summarize_stages(raw)
 
     def native_counters(self):
         """Engine counters beyond CaptureStatus, including the first errno, for diagnostics."""

@@ -5,6 +5,7 @@ between the engines cannot hide behind an engine-specific expectation.
 """
 from contextlib import redirect_stderr, redirect_stdout
 import ctypes
+import dataclasses
 from decimal import Decimal
 import gc
 import io
@@ -60,7 +61,10 @@ def expected(value, kind):
 
 
 class EngineContract:
-    """Mixed into one TestCase per engine."""
+    """Mixed into one TestCase per engine and writer wake policy."""
+    # Wake policy for every handle that make() builds: empty keeps the default (immediate).
+    WAKE: dict = {}
+
     def create(self, path, **options):
         raise NotImplementedError
 
@@ -73,9 +77,21 @@ class EngineContract:
         self.count += 1
         self.path = Path(self.directory.name) / str(self.count)
         options = {} if _fd is None else {'_fd': _fd}
+        if self.WAKE and 'wake_policy' not in config:
+            # A held record waits at most one budget, which may not exceed the flush interval.
+            interval = config.get('flush_interval_s', CaptureConfig().flush_interval_s)
+            config = {**self.WAKE, 'wake_budget_s': min(self.WAKE['wake_budget_s'], interval), **config}
         handle = self.create(self.path, session_id=SID, generation=3, config=CaptureConfig(**config), **options)
         self.addCleanup(lambda: handle.stop(timeout=10, cancel=True))
         return handle
+
+    def test_the_configured_wake_policy_is_in_force(self):
+        handle = self.make()
+        counters = handle.wake_counters()
+        self.assertEqual(counters['policy'], self.WAKE.get('wake_policy', 'immediate'))
+        if self.WAKE:
+            self.assertEqual(counters['target_batch'], 1 if self.WAKE['wake_policy'] == 'adaptive'
+                             else self.WAKE['wake_batch_records'])
 
     def offer(self, handle, value, kind='software_fixture'):
         snapshot = _snapshot_from_row(value, kind, 3)
@@ -922,6 +938,27 @@ class NativeEngineTests(EngineContract, unittest.TestCase):
         self.assertEqual(*files)
 
 
+BATCH = dict(wake_policy='batch', wake_batch_records=16, wake_budget_s=.002)
+ADAPTIVE = dict(wake_policy='adaptive', wake_batch_records=64, wake_budget_s=.002)
+
+
+class PythonBatchEngineTests(PythonEngineTests):
+    """The whole engine contract again with records held for a batch (V8.5 M08)."""
+    WAKE = BATCH
+
+
+class PythonAdaptiveEngineTests(PythonEngineTests):
+    WAKE = ADAPTIVE
+
+
+class NativeBatchEngineTests(NativeEngineTests):
+    WAKE = BATCH
+
+
+class NativeAdaptiveEngineTests(NativeEngineTests):
+    WAKE = ADAPTIVE
+
+
 class InterfaceTests(unittest.TestCase):
     def test_header_is_plain_c_and_every_field_matches(self):
         """Equal struct sizes alone would not notice two swapped fields."""
@@ -960,6 +997,10 @@ class DifferentialTests(unittest.TestCase):
         config = CaptureConfig(max_pending_records=choose.choice((4096, 65536)), flush_records=choose.choice((1, 3, 64)),
                                flush_interval_s=choose.choice((.0005, .05, 5)), fsync=choose.random() < .1,
                                max_record_bytes=choose.choice((2048, 65536)))
+        wake = random.Random(seed ^ 0x85).choice((None, ('batch', 4), ('batch', 64), ('adaptive', 64)))
+        if wake:
+            config = dataclasses.replace(config, wake_policy=wake[0], wake_batch_records=wake[1],
+                                         wake_budget_s=min(.002, config.flush_interval_s))
         handle = engine(path, session_id=SID, generation=1 << choose.randrange(64), config=config)
         outcomes = []
         alphabet = 'aZ09 "\\/\b\f\n\r\t\0\x1f\x7f\x80é\u2028\ud7ff\ue000\uffff\U0001f600\U0010ffff\ud800'
@@ -1288,21 +1329,27 @@ class InterpreterExitTests(unittest.TestCase):
         code = """if True:
             import sys
             sys.path[:0] = sys.argv[1:3]
-            from pi import _capture_native as native
+            from pi import CaptureConfig, _capture_native as native
             from test_capture_engines import SID, row
-            handle = native.NativeCaptureHandle(native.load(sys.argv[3]), sys.argv[4], session_id=SID, generation=3)
+            config = CaptureConfig(**eval(sys.argv[5]))
+            handle = native.NativeCaptureHandle(native.load(sys.argv[3]), sys.argv[4], session_id=SID, generation=3,
+                                                config=config)
             for i in range(400):
                 assert handle._offer_sample(row(i), 'custom', 3)
             %s
         """
-        for number, (ending, status) in enumerate((('', 0), ('raise SystemExit(7)', 7), ('1 / 0', 1),
-                                                   ('handle.cycle = handle', 0))):
-            with self.subTest(ending=ending), tempfile.TemporaryDirectory() as tmp:
+        # The held policy keeps every record queued for 30 s: exit must write them without waiting.
+        held = dict(wake_policy='batch', wake_batch_records=1000, wake_budget_s=30, flush_interval_s=30)
+        endings = (('', 0), ('raise SystemExit(7)', 7), ('1 / 0', 1), ('handle.cycle = handle', 0))
+        for number, ((ending, status), config) in enumerate([(e, {}) for e in endings] + [(e, held) for e in endings]):
+            with self.subTest(ending=ending, config=config), tempfile.TemporaryDirectory() as tmp:
                 path = Path(tmp) / str(number)
+                started = time.monotonic()
                 result = subprocess.run([sys.executable, '-c', code % ending, str(ROOT), str(ROOT / 'tests'),
-                                         str(fixture.library_path()), str(path)],
+                                         str(fixture.library_path()), str(path), repr(config)],
                                         capture_output=True, text=True, timeout=60)
                 self.assertEqual(result.returncode, status, result.stderr)
+                self.assertLess(time.monotonic() - started, 15)
                 self.assertEqual(recover_capture(path).last_sequence, 401)
 
 

@@ -581,17 +581,23 @@ void wake_policies() {
     set_wake(engine, PB_WAKE_BATCH, 1000, 2'000'000);
     for (std::uint64_t i = 0; i < 20; ++i) {
         const auto s = sample(i);
+        const auto offered = std::chrono::steady_clock::now();
         CHECK(pb_engine_offer(engine, 3, &s) == 1);
-        const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+        const auto limit = offered + std::chrono::seconds(20);
         while (status(engine).pending != 0) {
             CHECK(std::chrono::steady_clock::now() < limit);
             std::this_thread::sleep_for(std::chrono::microseconds(100));
         }
+        // Held for the budget: a late writer only makes this longer. Sample 0
+        // may share the batch of the lifecycle record, which the policy change
+        // takes at once.
+        CHECK(i == 0 || std::chrono::steady_clock::now() - offered >= std::chrono::milliseconds(2));
     }
-    // Every batch was held for its budget, except that sample 0 may share the
-    // header's batch when it arrives before the writer took the header.
+    // One batch per sample, and one more when sample 0 missed the lifecycle
+    // record's batch. How each was taken (a held wait that timed out, or a late
+    // wake that found the budget spent) depends on scheduling, so it is not checked.
     const auto w = wake_stats(engine);
-    CHECK(w.wakes_timed > 0 && w.batches >= 20 && w.batches <= 21 && w.held_waits + 1 >= w.batches);
+    CHECK(w.batches >= 20 && w.batches <= 21 && w.batched_records == 21);
     auto s = finish(engine);
     CHECK(s.complete && s.written == 21);
 

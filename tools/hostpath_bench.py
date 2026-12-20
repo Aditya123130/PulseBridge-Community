@@ -96,7 +96,7 @@ class LoopbackDevice:
         return data
 
 
-# Writer wake policy for every capture (--wake); empty keeps the CaptureConfig default.
+# CaptureConfig fields for every capture (--wake, --stage-timing); empty keeps the defaults.
 WAKE: dict = {}
 
 
@@ -273,10 +273,13 @@ def main(argv=None):
     parser.add_argument('--allocations', action='store_true')
     parser.add_argument('--wake', type=parse_wake, default=None, metavar='POLICY[:RECORDS[:BUDGET_US]]',
                         help='capture writer wake policy (default: the CaptureConfig default, immediate)')
+    parser.add_argument('--stage-timing', choices=('on', 'off'), default='on',
+                        help='capture stage timing (V8.5 M11); off measures its overhead')
     parser.add_argument('--out', type=Path, required=True)
     args = parser.parse_args(argv)
     WAKE.clear()
     WAKE.update(args.wake or {})
+    WAKE['stage_timing'] = args.stage_timing == 'on'
     engines = args.engines.split(',')
     captures = [None if c == 'off' else c for c in args.captures.split(',')]
     variants = [(e, c) for e in engines for c in captures]

@@ -39,6 +39,42 @@ def _duration(name, value, upper):
 
 WAKE_POLICIES = ('immediate', 'batch', 'adaptive')
 
+# Capture stage timing (V8.5 M11), as pb_stage_stats in native/pb_capture.h.
+STAGE_NAMES = ('queue_wait', 'write', 'flush')
+STAGE_BUCKETS = 65
+STAGE_FLUSH_CAPACITY = 4096
+# A percentile is reported only from enough samples to contain it.
+_STAGE_PERCENTILES = (('p50', .5, 1), ('p99', .99, 100), ('p999', .999, 1000))
+
+
+def summarize_stages(raw):
+    """Summary of raw stage timing from either engine.
+
+    Percentiles come from bit-length buckets, so each is an upper bound: the
+    largest duration in the bucket that holds the rank. A value that was not
+    measured is None, never zero: a stage with too few records for a
+    percentile, durability without fsync, and every stage while timing is off.
+    """
+    stages = {}
+    for name in STAGE_NAMES:
+        count, total, longest, buckets = (raw[name][key] for key in ('count', 'sum_ns', 'max_ns', 'buckets'))
+        stage = dict(count=count, mean_ns=total / count if count else None, max_ns=longest if count else None)
+        for label, fraction, needed in _STAGE_PERCENTILES:
+            value = None
+            if count >= needed:
+                rank, seen = max(1, -(-count * fraction // 1)), 0
+                for bit, number in enumerate(buckets):
+                    seen += number
+                    if seen >= rank:
+                        value = (1 << bit) - 1
+                        break
+            stage[f'{label}_upper_ns'] = value
+        stage['buckets'] = list(buckets)
+        stages[name] = stage
+    return dict(enabled=bool(raw['enabled']), clock_resolution_ns=raw['clock_resolution_ns'] or None,
+                dropped=raw['dropped'], sync_ns=raw['sync_ns'] if raw['synced'] else None,
+                flush_capacity=STAGE_FLUSH_CAPACITY, stages=stages)
+
 
 @dataclass(frozen=True, slots=True)
 class CaptureConfig:
@@ -54,6 +90,8 @@ class CaptureConfig:
     wake_policy: str = 'immediate'
     wake_batch_records: int = 16
     wake_budget_s: float = .002
+    # V8.5 capture stage timing (queue wait, write, flush, sync); see CAPTURE.md.
+    stage_timing: bool = True
 
     def __post_init__(self):
         for name, lower, upper in (
@@ -68,6 +106,8 @@ class CaptureConfig:
         _duration('flush_interval_s', self.flush_interval_s, 60)
         if type(self.fsync) is not bool:
             raise ValueError('fsync must be boolean')
+        if type(self.stage_timing) is not bool:
+            raise ValueError('stage_timing must be boolean')
         if type(self.wake_policy) is not str or self.wake_policy not in WAKE_POLICIES:
             raise ValueError(f'wake_policy must be one of {", ".join(WAKE_POLICIES)}')
         _integer('wake_batch_records', self.wake_batch_records, 1, 65536)

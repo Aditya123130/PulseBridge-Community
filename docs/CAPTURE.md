@@ -88,9 +88,37 @@ report the same without starting a capture.
 
 The choice is final once a capture starts. If the native engine is usable but fails
 to start or fails while recording, that failure is reported; the capture is never
-moved to the other engine. Both engines wake the writer for every record. A native
-handle also has `native_counters()`, with writer waits, flushes and the first system
-error number.
+moved to the other engine. A native handle also has `native_counters()`, with
+writer waits, flushes and the first system error number.
+
+### Writer wake policy and stage timing (V8.5)
+
+By default both engines wake the writer for every record, as in V8.4. The opt-in
+`batch` and `adaptive` policies let records wait up to `wake_budget_s` so that one wake
+takes several. Records are written in the same order to the same file, and the
+accounting is unchanged. The cost is latency: the time from admission to a flush grows
+from at most the flush interval to at most the budget plus the flush interval.
+`handle.wake_counters()` reports wakes, notifies and batch sizes. For the rules and
+measurements, see the [scheduler specification](V85_ADAPTIVE_SCHEDULER_SPECIFICATION.md)
+and the [bottleneck analysis](V85_CAPTURE_BOTTLENECK_ANALYSIS.md). `adaptive` is
+experimental.
+
+`handle.stage_timing()` reports, for every written record, the time from admission to:
+
+| Stage | Ends when |
+|---|---|
+| `queue_wait` | the writer takes the record from the queue |
+| `write` | its line is in the writer's buffer |
+| `flush` | the flush that hands the buffer to the operating system returns; readers can see the record from then |
+
+There is also `sync_ns`, the final `fsync`, which is `None` without `fsync`.
+
+- Each stage has a count, mean, maximum and bit-length histogram.
+- Percentiles are the upper bounds of their histogram bucket. A percentile is `None`
+  until enough records exist to show it: 1 for p50, 100 for p99 and 1,000 for p99.9.
+- Flush times are kept for at most 4,096 records between two flushes. A record beyond
+  that is counted in `dropped`, not timed.
+- With `stage_timing=False`, nothing is measured and every value is `None`.
 
 The default wheel is pure Python and needs no compiler. To add the native engine:
 
@@ -172,8 +200,15 @@ See [qualification](CAPTURE_QUALIFICATION.md) for the tests and how to repeat th
 | flush_records | 64 | integer 1..65536 |
 | flush_interval_s | 0.05 | finite positive, at most 60 |
 | fsync | false | boolean |
+| wake_policy | immediate | `immediate`, `batch` or `adaptive` |
+| wake_batch_records | 16 | integer 1..65536; the batch size, or the adaptive maximum |
+| wake_budget_s | 0.002 | finite positive, at most 60; unless the policy is `immediate`, at most `flush_interval_s` |
+| stage_timing | true | boolean |
 
-Queue count and byte limits include an in-flight record. Encoded reservation sizes
+The native engine reserves its memory at start, including 16 bytes per
+`max_pending_records` for admission times and 32 KiB of flush times for stage timing.
+After start the writer allocates nothing. Queue count and byte limits include an
+in-flight record. Encoded reservation sizes
 are conservative logical limits, not exact Python heap/RSS bounds. Queue, record,
 file and duration exhaustion use visible fail-stop, never silent drop or indefinite
 backpressure. File reservation includes bounded header/footer space. Retained

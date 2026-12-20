@@ -2,8 +2,11 @@
 // writer thread, flush policy, accounting, cancellation and shutdown.
 #include "pb_capture.h"
 
+#include <time.h>
+
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cerrno>
 #include <chrono>
 #include <condition_variable>
@@ -114,11 +117,29 @@ private:
 struct Batch {
     std::string bytes;
     std::vector<std::uint32_t> sizes;
+    std::vector<std::uint64_t> admitted;  // Logical admission time of each record.
     void clear() noexcept {
         bytes.clear();
         sizes.clear();
+        admitted.clear();
     }
 };
+
+void observe(pb_stage_histogram& h, std::uint64_t ns) noexcept {
+    ++h.count;
+    h.sum_ns += ns;
+    h.max_ns = std::max(h.max_ns, ns);
+    ++h.buckets[std::bit_width(ns)];
+}
+
+std::uint64_t since(std::uint64_t later, std::uint64_t earlier) noexcept {
+    return later > earlier ? later - earlier : 0;
+}
+
+std::uint64_t clock_resolution() noexcept {
+    timespec r{};
+    return ::clock_getres(CLOCK_MONOTONIC, &r) == 0 ? static_cast<std::uint64_t>(r.tv_sec) * 1000000000u + static_cast<std::uint64_t>(r.tv_nsec) : 0;
+}
 
 // Blocks asynchronous signals while the writer is created, so it inherits the
 // mask. The host's own threads keep receiving Ctrl-C and timers. Faults such as
@@ -168,6 +189,9 @@ public:
             output_.reserve(kSpill + line + kEnvelope);
             incoming_.sizes.reserve(config_.max_pending_records);
             outgoing_.sizes.reserve(config_.max_pending_records);
+            incoming_.admitted.reserve(config_.max_pending_records);
+            outgoing_.admitted.reserve(config_.max_pending_records);
+            unflushed_.reserve(PB_STAGE_FLUSH_CAPACITY);
             offer_started();
             const WriterSignals blocked;
             writer_ = std::thread([this] { run(); });
@@ -245,11 +269,24 @@ public:
         since_target_ = 0;
         linger_until_ = {};
         // A new policy applies to records admitted after it: those already
-        // queued (the header, at least) were admitted under the old one and
+        // queued (the lifecycle record, at least) were admitted under the old one and
         // are taken at once, never held for the new budget.
         take_queued_ = !incoming_.sizes.empty();
         wake_.notify_all();  // A waiting writer re-reads its deadline.
         return true;
+    }
+
+    void set_timing(bool enabled) noexcept {
+        const std::lock_guard lock(mutex_);
+        timing_ = enabled;
+        if (!enabled) stages_ = {};
+    }
+
+    void stage_stats(pb_stage_stats& out) noexcept {
+        const std::lock_guard lock(mutex_);
+        out = stages_;
+        out.enabled = timing_;
+        out.clock_resolution_ns = resolution_;
     }
 
     void wake_stats(pb_wake_stats& out) noexcept {
@@ -384,7 +421,9 @@ private:
             incoming_.bytes.resize(before);
             return reject(code);
         }
-        incoming_.sizes.push_back(static_cast<std::uint32_t>(body));  // May throw; counts follow.
+        // Both reserved to max_pending_records at start, so neither allocates.
+        incoming_.sizes.push_back(static_cast<std::uint32_t>(body));
+        incoming_.admitted.push_back(logical);
         ++admitted_;
         ++pending_;
         pending_bytes_ += size;
@@ -434,9 +473,13 @@ private:
         if (!output_.spill()) return false;
         last_flush_ = Clock::now();
         const std::uint64_t delay = waiting ? elapsed_ns(oldest_, last_flush_) : 0;
+        const std::uint64_t flushed = elapsed_ns(origin_, last_flush_);
         const std::lock_guard lock(mutex_);
         ++flushes_;
         max_flush_delay_ = std::max(max_flush_delay_, delay);
+        if (timing_)
+            for (const auto admitted : unflushed_) observe(stages_.flush, since(flushed, admitted));
+        unflushed_.clear();
         return true;
     }
 
@@ -490,6 +533,8 @@ private:
                     pressure() || now >= due || now >= limit) {
                     take_queued_ = false;
                     batch_first_ = first;
+                    taken_ = elapsed_ns(origin_, now);
+                    time_batch_ = timing_;  // Without timing the writer reads no clock per record.
                     wake_stats_.max_queue_wait_ns = std::max(wake_stats_.max_queue_wait_ns, elapsed_ns(first, now));
                     ++wake_stats_.batches;
                     wake_stats_.batched_records += queued;
@@ -538,11 +583,19 @@ private:
                 }
                 const bool ok = write_line(std::string_view(outgoing_.bytes).substr(offset, body));
                 offset += body;
+                const std::uint64_t done = time_batch_ ? elapsed_ns(origin_, Clock::now()) : 0;
                 {
                     const std::lock_guard lock(mutex_);
                     --pending_;
                     pending_bytes_ -= body + kEnvelope;
                     ++(ok ? written_ : failed_);
+                    if (ok && time_batch_ && timing_) {
+                        const std::uint64_t admitted = outgoing_.admitted[i];
+                        observe(stages_.queue_wait, since(taken_, admitted));
+                        observe(stages_.write, since(done, admitted));
+                        if (unflushed_.size() < PB_STAGE_FLUSH_CAPACITY) unflushed_.push_back(admitted);
+                        else ++stages_.dropped;
+                    }
                     if (!ok) {
                         fail(PB_WRITE_FAILED);
                         discard_locked(i + 1);
@@ -597,9 +650,15 @@ private:
         if (!write_line(footer(clean))) return PB_WRITE_FAILED;
         if (!flush()) return PB_FLUSH_FAILED;
         if (config_.fsync != 0) {
+            const auto started = Clock::now();
             if (!output_.sync()) return PB_SYNC_FAILED;
+            const auto synced = Clock::now();
             const std::lock_guard lock(mutex_);
             synced_ = true;
+            if (timing_) {
+                stages_.synced = 1;
+                stages_.sync_ns = elapsed_ns(started, synced);
+            }
         }
         complete = clean;
         return PB_OK;
@@ -654,6 +713,10 @@ private:
     pb_wake_config policy_{PB_WAKE_IMMEDIATE, 1, 1};
     std::uint64_t target_ = 1, ewma_gap_ = 0, last_admit_ = 0, since_target_ = 0;
     pb_wake_stats wake_stats_{};
+    bool timing_ = true;
+    pb_stage_stats stages_{};
+    const std::uint64_t resolution_ = clock_resolution();
+    std::vector<std::uint64_t> unflushed_;  // Admission times written since the last flush.
     Clock::time_point linger_until_{};
     bool complete_ = false, synced_ = false;
 
@@ -662,7 +725,8 @@ private:
     Batch outgoing_;
     std::string line_, footer_;
     std::array<char, 64> previous_;
-    std::uint64_t since_flush_ = 0;
+    std::uint64_t since_flush_ = 0, taken_ = 0;
+    bool time_batch_ = false;
     Clock::time_point oldest_{}, batch_first_{}, last_flush_{};
 
     std::mutex join_mutex_;
@@ -758,6 +822,18 @@ int pb_engine_set_wake(pb_engine* engine, const pb_wake_config* config, size_t s
 int pb_engine_wake_stats(pb_engine* engine, pb_wake_stats* out, size_t size) noexcept {
     if (engine == nullptr || out == nullptr || size != sizeof(pb_wake_stats)) return EINVAL;
     engine->wake_stats(*out);
+    return 0;
+}
+
+int pb_engine_set_timing(pb_engine* engine, int enabled) noexcept {
+    if (engine == nullptr) return EINVAL;
+    engine->set_timing(enabled != 0);
+    return 0;
+}
+
+int pb_engine_stage_stats(pb_engine* engine, pb_stage_stats* out, size_t size) noexcept {
+    if (engine == nullptr || out == nullptr || size != sizeof(pb_stage_stats)) return EINVAL;
+    engine->stage_stats(*out);
     return 0;
 }
 
