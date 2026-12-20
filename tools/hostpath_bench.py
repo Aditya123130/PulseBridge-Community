@@ -18,6 +18,11 @@ the measured block, so it includes the consumer thread and any capture writer.
 The loopback device answers synchronously: there is no transport wait, so the
 closed-loop rate is the host software service capacity, not a USB or ESP32 rate.
 Results on WSL2 or a laptop with known memory errors are provisional.
+
+With ``--rate`` each request starts at a fixed schedule (open loop, RATE_EPS events
+per second): the loop sleeps until the next start, as a real reader waits for the
+device, so two versions can be compared at the same offered load.  A request that
+starts after its scheduled time is counted in ``late``; latency still runs from T0.
 """
 from __future__ import annotations
 
@@ -171,7 +176,7 @@ def quantiles(values):
                 mean=sum(values) / n)
 
 
-def run_block(engine, events, warmup, seed, capture=None, malformed_every=0, track_alloc=False):
+def run_block(engine, events, warmup, seed, capture=None, malformed_every=0, track_alloc=False, rate=0):
     frames = make_frames(warmup + events, seed, malformed_every)
     with tempfile.TemporaryDirectory(prefix='pb-hostpath-') as folder:
         worker, state, buffer, stop, handle = make_worker(engine, Path(folder), capture)
@@ -199,8 +204,17 @@ def run_block(engine, events, warmup, seed, capture=None, malformed_every=0, tra
                 tracemalloc.start()
                 before = tracemalloc.take_snapshot()
             cpu0, wall0 = time.process_time_ns(), time.perf_counter_ns()
-            accepted = 0
+            accepted = late = 0
+            period = 1e9 / rate if rate else 0
+            due = time.perf_counter_ns()
             for _ in range(events):
+                if period:
+                    due += period
+                    wait = due - time.perf_counter_ns()
+                    if wait > 0:
+                        time.sleep(wait / 1e9)
+                    # Late: started more than 1 ms after its scheduled time (as tools/workload_study.py).
+                    late += time.perf_counter_ns() - due > 1_000_000
                 row = worker.exchange(device)
                 if row is None:
                     continue
@@ -241,6 +255,7 @@ def run_block(engine, events, warmup, seed, capture=None, malformed_every=0, tra
             malformed_every=malformed_every,
             host_ns=quantiles(host), classify_ns=quantiles(classify), exchange_ns=quantiles(exchange),
             throughput_eps=accepted * 1e9 / wall, cpu_ns_per_event=cpu / max(1, accepted),
+            rate_eps=rate, late=late if rate else None,
             errors=errors, allocations=allocations, consumed=consumed[0], queue_dropped=queue_dropped,
             sequence_gaps=state.sequence_gaps, capture_status=capture_result,
             peak_rss_kib=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
@@ -275,6 +290,8 @@ def main(argv=None):
                         help='capture writer wake policy (default: the CaptureConfig default, immediate)')
     parser.add_argument('--stage-timing', choices=('on', 'off'), default='on',
                         help='capture stage timing (V8.5 M11); off measures its overhead')
+    parser.add_argument('--rate', type=float, default=0,
+                        help='paced offered rate in events/s (default 0: closed loop, unpaced)')
     parser.add_argument('--out', type=Path, required=True)
     args = parser.parse_args(argv)
     WAKE.clear()
@@ -291,12 +308,13 @@ def main(argv=None):
             order.reverse()
         for engine, capture in order:
             result = run_block(engine, args.events, args.warmup, args.seed + block, capture,
-                               args.malformed_every, args.allocations)
+                               args.malformed_every, args.allocations, args.rate)
             result['block'] = block
             results.append(result)
             print(json.dumps({k: result[k] for k in ('block', 'engine', 'capture', 'throughput_eps',
                                                       'cpu_ns_per_event')} |
-                             {'host_p50': result['host_ns']['p50'], 'host_p99': result['host_ns']['p99']}),
+                             {'host_p50': result['host_ns']['p50'], 'host_p99': result['host_ns']['p99'],
+                              'late': result['late']}),
                   flush=True)
     report = dict(kind='HOSTPATH_BENCHMARK', environment=environment(), arguments=vars(args) | {'out': str(args.out)},
                   results=results)
