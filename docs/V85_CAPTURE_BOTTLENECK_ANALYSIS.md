@@ -77,7 +77,7 @@ The two engines have different bottlenecks.
 | B | Fixed batch 4/16/64 | 16: 0.53 wakes per record; 64: 0.13 (client) | Implemented as `batch` |
 | C | Timeout | Necessary with B: a held record is taken at its budget | Part of `batch`/`adaptive` |
 | D | Notify only on empty→non-empty | Generalised: notify a waiting writer only when it is not armed for the record, once per wait | Implemented for all policies |
-| E | Bulk enqueue / bulk boundary | Would remove at most the snapshot and marshalling (about 20 µs of about 58 µs, loopback) | Not implemented in M08; M10 candidate, see §7 |
+| E | Bulk enqueue / bulk boundary | Would remove at most the snapshot and marshalling (about 20 µs of about 58 µs, loopback) | Rejected in M10 after measurement, see §7 |
 | F | Writer-side batch drain | Already present: the native writer swaps whole batches; the Python writer drains continuously | No change |
 | G | Reusable buffers / coalesced writes | Already present: native has reusable batches, a spill buffer, about 5 writes per flush (1,719 writes over 344 flushes for 22,001 records); zero writer allocations in steady state (fault program) | No change |
 | H | Adaptive | EWMA-sized batch within a budget; collapses at once when the rate drops | Implemented as `adaptive` (experimental) |
@@ -163,15 +163,26 @@ Host latency measures the producer: request to analysed row. It does not include
    capture engine that meets the screens.
 5. **Rejected: lock-free queues and a fused data-plane→capture handoff (I).** Neither is
    justified by the profile.
-6. **Deferred to M10: a bulk offer (E).** It is considered only if the remaining producer
-   cost, snapshot plus marshalling at about 20 µs per event on loopback, matters in the client
-   metric.
+6. **Rejected in M10: a bulk offer (E).** It was deferred to M10 and then measured, and it is
+   not worth adding (§7).
 
 ## 7. Remaining capture cost and next steps
 
 - **M09/M10.** With batching, the native producer still spends about 39 µs per event more than
   capture-off on the loopback path. Of that, the snapshot is about 12 µs, ctypes marshalling
-  about 9 µs and the call 5.7 µs. A bulk offer would amortise the marshalling.
+  about 9 µs and the call 5.7 µs.
+- **M10 boundary decision (measured, CPython 3.14.4, this host).** A bulk offer saves only the
+  per-call ctypes transition. A held-GIL call costs 0.15 µs with no arguments and 0.52 µs with
+  two. That is under 0.5 % of the 117.5 µs producer CPU per event under `batch`. It also adds a
+  new exported function and a second admission path to verify. Rows reach the capture one at a
+  time from `publish`, so a bulk call would also need a staging buffer and a flush rule of its
+  own. Re-packing the sample with one `struct.pack_into` instead of `Structure.__init__` saves
+  about 1 µs per offer (3.25 → 2.27 µs), also under 1 %, and it ties Python to the struct's
+  byte layout. Neither is adopted. The snapshot (about 12 µs) is the larger cost. It is built
+  only when a capture is attached, and the SDK handoff then queues it in place of its own copy of
+  the row, so part of its cost replaces work done anyway. Reducing it means changing the snapshot,
+  not the boundary.
+  Evidence: `m10/call_floor.txt` and `m10/marshal_bench.txt` in the evidence store.
 - **M11.** Capture stage timing (queue wait, writer completion, flush) as bounded observations,
   so these costs are visible in the product, not only in benchmarks.
 - **M15.** A pre-registered comparison of `adaptive` and fixed batching on generic workloads:
