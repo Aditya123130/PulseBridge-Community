@@ -4,6 +4,12 @@ Published releases are marked **published**, with their tag. Other entries are
 unpublished candidates or corrective work folded into a later release. See
 [release history](docs/RELEASES.md) for each version's qualification level.
 
+## 8.5.0.dev1 — Unpublished V8.5 development campaign
+
+- Development identity for the revised V8.5 native-first campaign (stages A0–A9).
+  Not published. Commit `13ec681` remains the qualified checkpoint of the original
+  M01–M16 campaign; `8.5.0rc1` is reserved for the completed revised candidate.
+
 ## 8.4.0 — published 2026-12-18 (`v8.4.0-community`): hosted-qualified software release
 
 - Hosted-qualified software release. Software qualification passed on GitHub-hosted

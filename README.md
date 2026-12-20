@@ -203,7 +203,8 @@ short orientation and links back to these files.
 
 ## Roadmap
 
-V8.5 and V8.6 are planned, with their scope still provisional. The deferred V8.4
+V8.5 and V8.6 are planned, with their scope still provisional. The V8.5
+development branch identifies as **8.5.0.dev1**; it is unpublished. The deferred V8.4
 qualification will follow them in one consolidated campaign. See the
 [roadmap](docs/ROADMAP.md) and the [branch policy](docs/BRANCH_POLICY.md).
 
