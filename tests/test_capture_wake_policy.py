@@ -35,10 +35,34 @@ def row(index):
 
 
 class ConfigTests(unittest.TestCase):
-    def test_defaults_keep_the_v84_behaviour(self):
+    def test_defaults_are_per_engine(self):
+        # Owner decision O2 (option B): the Python engine batches by default; the native
+        # engine keeps the V8.4 behaviour. Unset fields resolve when a handle is created.
         config = CaptureConfig()
-        self.assertEqual((config.wake_policy, config.wake_batch_records, config.wake_budget_s), ('immediate', 16, .002))
+        self.assertEqual((config.wake_policy, config.wake_batch_records, config.wake_budget_s), (None, None, None))
+        fields = lambda c: (c.wake_policy, c.wake_batch_records, c.wake_budget_s)  # noqa: E731
+        self.assertEqual(fields(config.for_engine('native')), ('immediate', 16, .002))
+        self.assertEqual(fields(config.for_engine('python')), ('batch', 64, .010))
         self.assertEqual(WAKE_POLICIES, ('immediate', 'batch', 'adaptive'))
+
+    def test_an_unset_budget_never_exceeds_the_flush_interval(self):
+        config = CaptureConfig(flush_interval_s=.001)
+        self.assertEqual(config.for_engine('python').wake_budget_s, .001)
+        self.assertEqual(config.for_engine('native').wake_budget_s, .001)
+
+    def test_explicit_fields_are_kept_by_every_engine(self):
+        config = CaptureConfig(wake_policy='adaptive', wake_batch_records=8, wake_budget_s=.003)
+        for engine in ('python', 'native'):
+            resolved = config.for_engine(engine)
+            self.assertEqual((resolved.wake_policy, resolved.wake_batch_records, resolved.wake_budget_s),
+                             ('adaptive', 8, .003))
+        self.assertEqual(CaptureConfig(wake_policy='immediate').for_engine('python').wake_policy, 'immediate')
+
+    def test_a_budget_the_python_default_would_use_is_refused_on_resolution(self):
+        config = CaptureConfig(wake_budget_s=.1, flush_interval_s=.05)
+        self.assertEqual(config.for_engine('native').wake_policy, 'immediate')
+        with self.assertRaises(ValueError):
+            config.for_engine('python')
 
     def test_invalid_values_are_refused(self):
         for bad in (dict(wake_policy='fast'), dict(wake_policy=1), dict(wake_batch_records=0),
@@ -159,7 +183,7 @@ class WakeContract:
         self.assertLess(counters['wakes_notified'] + counters['wakes_timed'], 4097 // 4)
 
     def test_immediate_takes_records_singly_when_the_writer_keeps_up(self):
-        handle = self.make()
+        handle = self.make(wake_policy='immediate')
         for index in range(50):
             self.offer(handle, index)
             self.wait_written(handle, index + 2, 5)

@@ -14,8 +14,9 @@ the report adds the loss by the arm's position, for reading only.
     run      one JSON line per run, appended to --out
     report   distributions, paired differences and confidence intervals
 
---wake POLICY[:RECORDS[:BUDGET_US]] sets the writer wake policy of both capture arms (V8.5;
-default "immediate", the V8.4 behaviour). It is recorded in the session line, and a report
+--wake POLICY[:RECORDS[:BUDGET_US]] sets the writer wake policy of both capture arms (V8.5).
+The default, "default", leaves each engine at its own default (Python: batch:64:10000;
+native: immediate, the V8.4 behaviour). It is recorded in the session line, and a report
 refuses to pool sessions with different policies.
 """
 import argparse
@@ -66,8 +67,12 @@ def native(handle):
 
 
 def wake_config(text):
-    """CaptureConfig for POLICY[:RECORDS[:BUDGET_US]]; every other field keeps its default."""
+    """CaptureConfig for POLICY[:RECORDS[:BUDGET_US]]; every other field keeps its default.
+
+    "default" leaves the wake fields unset, so each engine uses its own default."""
     from pi import CaptureConfig
+    if text == 'default':
+        return CaptureConfig()
     policy, *rest = text.split(':')
     options = dict(wake_policy=policy)
     if rest:
@@ -218,6 +223,7 @@ def report(args):
                 rounds.setdefault((len(sessions), item['round']), {})[item['arm']] = item
             else:
                 sessions.append(item)
+    # Sessions recorded before 'default' existed ran with --wake immediate.
     if len({session.get('wake', 'immediate') for session in sessions}) > 1:
         raise SystemExit('sessions with different --wake policies cannot be pooled')
     rounds = [item for item in rounds.values() if len(item) == (4 if 'none' in item else 2)]
@@ -280,7 +286,8 @@ def main():
         command.add_argument('--mode', choices=('client', 'offer'), default='client')
         command.add_argument('--samples', type=int, default=3000)
         command.add_argument('--port', help='serial port of a device for client mode; default is the simulator')
-        command.add_argument('--wake', default='immediate', help='POLICY[:RECORDS[:BUDGET_US]] of both capture arms')
+        command.add_argument('--wake', default='default',
+                             help="POLICY[:RECORDS[:BUDGET_US]] of both capture arms; 'default' is each engine's default")
         if name == 'run':
             command.add_argument('--rounds', type=int, default=24)
             command.add_argument('--seed', type=int, default=1)

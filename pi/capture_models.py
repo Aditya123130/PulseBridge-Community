@@ -1,6 +1,6 @@
 """Immutable capture limits, accounting and validated reader results."""
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import math
 from types import MappingProxyType
 
@@ -38,6 +38,10 @@ def _duration(name, value, upper):
 
 
 WAKE_POLICIES = ('immediate', 'batch', 'adaptive')
+# Writer wake defaults per engine (owner decision O2, option B). The Python engine shares
+# one interpreter lock with acquisition, so a wake per record costs more than the write;
+# it batches by default. The native engine keeps the V8.4 behaviour.
+ENGINE_WAKE_DEFAULTS = {'python': ('batch', 64, .010), 'native': ('immediate', 16, .002)}
 
 # Capture stage timing (V8.5 M11), as pb_stage_stats in native/pb_capture.h.
 STAGE_NAMES = ('queue_wait', 'write', 'flush')
@@ -86,10 +90,11 @@ class CaptureConfig:
     flush_records: int = 64
     flush_interval_s: float = .05
     fsync: bool = False
-    # V8.5 writer wake policy; "immediate" is the V8.4 behaviour. See CAPTURE.md.
-    wake_policy: str = 'immediate'
-    wake_batch_records: int = 16
-    wake_budget_s: float = .002
+    # V8.5 writer wake policy. None takes the engine's default (ENGINE_WAKE_DEFAULTS);
+    # "immediate" is the V8.4 behaviour. See CAPTURE.md.
+    wake_policy: str | None = None
+    wake_batch_records: int | None = None
+    wake_budget_s: float | None = None
     # V8.5 capture stage timing (queue wait, write, flush, sync); see CAPTURE.md.
     stage_timing: bool = True
 
@@ -108,14 +113,32 @@ class CaptureConfig:
             raise ValueError('fsync must be boolean')
         if type(self.stage_timing) is not bool:
             raise ValueError('stage_timing must be boolean')
-        if type(self.wake_policy) is not str or self.wake_policy not in WAKE_POLICIES:
+        if self.wake_policy is not None and (type(self.wake_policy) is not str or
+                                             self.wake_policy not in WAKE_POLICIES):
             raise ValueError(f'wake_policy must be one of {", ".join(WAKE_POLICIES)}')
-        _integer('wake_batch_records', self.wake_batch_records, 1, 65536)
-        _duration('wake_budget_s', self.wake_budget_s, 60)
+        if self.wake_batch_records is not None:
+            _integer('wake_batch_records', self.wake_batch_records, 1, 65536)
+        if self.wake_budget_s is not None:
+            _duration('wake_budget_s', self.wake_budget_s, 60)
         # A held record waits up to the budget, then up to a flush interval in
         # the file buffer; this keeps admission to flush within two intervals.
-        if self.wake_policy != 'immediate' and self.wake_budget_s > self.flush_interval_s:
+        # With the policy unset the rule is applied when an engine resolves it.
+        if (self.wake_policy not in (None, 'immediate') and self.wake_budget_s is not None and
+                self.wake_budget_s > self.flush_interval_s):
             raise ValueError('wake_budget_s must not exceed flush_interval_s')
+
+    def for_engine(self, engine):
+        """This configuration with unset wake fields set to the engine's defaults.
+
+        An unset budget is the engine's default capped at the flush interval. The
+        result is validated again, so an explicit budget above the flush interval
+        is refused by an engine whose default policy would use it."""
+        policy, records, budget = ENGINE_WAKE_DEFAULTS[engine]
+        return replace(self,
+                       wake_policy=policy if self.wake_policy is None else self.wake_policy,
+                       wake_batch_records=records if self.wake_batch_records is None else self.wake_batch_records,
+                       wake_budget_s=(min(budget, self.flush_interval_s) if self.wake_budget_s is None
+                                      else self.wake_budget_s))
 
 
 @dataclass(frozen=True, slots=True)

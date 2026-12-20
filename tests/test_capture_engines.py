@@ -37,7 +37,7 @@ import pi  # noqa: E402
 from pi import CaptureConfig, CaptureError, CaptureReader, Client, ClientConfig  # noqa: E402
 from pi import _capture_native as native, capture  # noqa: E402
 from pi.capture import CaptureHandle, _snapshot_from_row  # noqa: E402
-from pi.capture_models import WAKE_POLICIES  # noqa: E402
+from pi.capture_models import ENGINE_WAKE_DEFAULTS, WAKE_POLICIES  # noqa: E402
 from pi.capture_selection import open_capture  # noqa: E402
 from pi.capture_format import ZERO_HASH, encode_line, recover_capture  # noqa: E402
 from pi.session import SampleBuffer  # noqa: E402
@@ -62,7 +62,8 @@ def expected(value, kind):
 
 class EngineContract:
     """Mixed into one TestCase per engine and writer wake policy."""
-    # Wake policy for every handle that make() builds: empty keeps the default (immediate).
+    # Wake policy for every handle that make() builds: empty keeps the engine's default
+    # (Python: batch:64:10ms, native: immediate; owner decision O2).
     WAKE: dict = {}
 
     def create(self, path, **options):
@@ -88,9 +89,10 @@ class EngineContract:
     def test_the_configured_wake_policy_is_in_force(self):
         handle = self.make()
         counters = handle.wake_counters()
-        self.assertEqual(counters['policy'], self.WAKE.get('wake_policy', 'immediate'))
+        self.assertEqual(counters['policy'], self.WAKE.get('wake_policy', ENGINE_WAKE_DEFAULTS[handle.engine][0]))
         if self.WAKE:
-            self.assertEqual(counters['target_batch'], 1 if self.WAKE['wake_policy'] == 'adaptive'
+            # immediate and adaptive start at one record per wake; batch takes the configured size.
+            self.assertEqual(counters['target_batch'], 1 if self.WAKE['wake_policy'] != 'batch'
                              else self.WAKE['wake_batch_records'])
 
     def offer(self, handle, value, kind='software_fixture'):
@@ -939,7 +941,13 @@ class NativeEngineTests(EngineContract, unittest.TestCase):
 
 
 BATCH = dict(wake_policy='batch', wake_batch_records=16, wake_budget_s=.002)
+IMMEDIATE = dict(wake_policy='immediate', wake_batch_records=16, wake_budget_s=.002)
 ADAPTIVE = dict(wake_policy='adaptive', wake_batch_records=64, wake_budget_s=.002)
+
+
+class PythonImmediateEngineTests(PythonEngineTests):
+    """The Python engine's V8.4 behaviour, now opt-in (its default batches; O2)."""
+    WAKE = IMMEDIATE
 
 
 class PythonBatchEngineTests(PythonEngineTests):

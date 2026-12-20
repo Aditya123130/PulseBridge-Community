@@ -1,7 +1,9 @@
 """Generation-owned bounded capture. Only the writer performs file IO."""
 from collections import deque
+from json.encoder import encode_basestring_ascii as _json_string
 from ._sample_snapshot import _SampleSnapshot, _CapturePayload, _RAW_FIELDS, _CAPTURE_KEYS
 import math
+from operator import itemgetter
 import os
 from pathlib import Path
 import threading
@@ -10,7 +12,7 @@ import uuid
 
 from .capture_models import (STAGE_BUCKETS, STAGE_FLUSH_CAPACITY, STAGE_NAMES, WAKE_POLICIES, CaptureConfig,
                              CaptureStatus, CaptureFormatError, summarize_stages)
-from .capture_format import ZERO_HASH, encode_line, make_header, _payload
+from .capture_format import ZERO_HASH, chain_line, encode_line, make_header, _payload
 
 _COUNTER_MAX = (1 << 64) - 1
 _WAKE_COUNTERS = ('notifies', 'wakes_notified', 'wakes_timed', 'batches', 'batched_records', 'max_batch_taken',
@@ -55,7 +57,77 @@ def _object_size(values):
 
 
 def _record_size(body):
+    if _sample_shape(body):
+        return _sample_size(body)
     return len(b'{"data":') + _object_size(body) + len(b',"sha256":"') + 64 + len(b'"}\n')
+
+
+# Sample records with an immutable payload have a fixed schema: these keys, and in the
+# payload the capture keys, every value an exact int or str (the payload's by
+# _capture_values_valid). Their canonical JSON (sorted keys, compact separators,
+# ensure_ascii) is therefore one template: ints are written as repr, which json.dumps
+# also uses, and strings through json's own ensure_ascii string codec. Size and
+# encoding below are exact by construction; any other record takes the general path.
+_SAMPLE_BODY_KEYS = frozenset(('kind', 'seq', 'logical_ns', 'capture_id', 'session_id', 'generation', 'payload'))
+_SAMPLE_PAYLOAD_SORTED = ('boot_id', 'classified_ns', 'index', 'latency_ns', 'movement_micro_pct', 'nonce',
+                          'received_ns', 'request_id', 'request_started_ns', 'sequence', 'source',
+                          'source_kind', 'symbol')
+if tuple(sorted(_CAPTURE_KEYS)) != _SAMPLE_PAYLOAD_SORTED:
+    raise RuntimeError('sample payload keys changed: update the sample template')
+
+
+def _template(keys, placeholder):
+    return '{' + ','.join(f'"{key}":{placeholder(key)}' for key in sorted(keys)) + '}'
+
+
+_SAMPLE_TEMPLATE = _template(_SAMPLE_BODY_KEYS, lambda key: (
+    _template(_CAPTURE_KEYS, lambda _: '%s') if key == 'payload' else '%s'))
+# Every byte of a sample line except its values, quotes of strings included.
+_SAMPLE_LINE_FIXED = (len(b'{"data":') + len(_SAMPLE_TEMPLATE % (('',) * 19)) + len(b',"sha256":"') + 64 +
+                      len(b'"}\n'))
+
+
+def _sample_shape(body):
+    payload = body.get('payload')
+    return (type(payload) is _CapturePayload and payload.snapshot.capture_valid and
+            body.keys() == _SAMPLE_BODY_KEYS and type(body['kind']) is type(body['capture_id']) is
+            type(body['session_id']) is str and type(body['seq']) is type(body['logical_ns']) is
+            type(body['generation']) is int)
+
+
+def _sample_fixed(kind, capture_id, session_id, generation):
+    """The size of a sample line except its seq, logical_ns and payload values."""
+    return (_SAMPLE_LINE_FIXED + _string_size(kind) + _string_size(capture_id) + _string_size(session_id) +
+            len(str(generation)))
+
+
+# source_kind is one of these for every valid payload (_capture_values_valid).
+_SOURCE_KIND_SIZES = {kind: len(kind) + 2 for kind in ('physical_usb', 'software_fixture', 'custom')}
+
+
+def _sample_values_size(fixed, values, seq, logical):
+    (index, request, sequence, boot_id, symbol, source, started, received, classified, nonce, source_kind,
+     movement, latency) = values
+    return (fixed + len(f'{index}{request}{sequence}{started}{received}{classified}{nonce}{movement}{latency}'
+                        f'{seq}{logical}') +
+            _string_size(boot_id) + _string_size(symbol) + _string_size(source) + _SOURCE_KIND_SIZES[source_kind])
+
+
+def _sample_size(body):
+    fixed = _sample_fixed(body['kind'], body['capture_id'], body['session_id'], body['generation'])
+    return _sample_values_size(fixed, body['payload'].snapshot.capture_values, body['seq'], body['logical_ns'])
+
+
+def _sample_canonical(body):
+    """The bytes _canonical_body gives for a body of _sample_shape."""
+    (index, request, sequence, boot_id, symbol, source, started, received, classified, nonce, source_kind,
+     movement, latency) = body['payload'].snapshot.capture_values
+    # Arguments in sorted key order: the body's, with the payload's at "payload".
+    return (_SAMPLE_TEMPLATE % (
+        _json_string(body['capture_id']), body['generation'], _json_string(body['kind']), body['logical_ns'],
+        _json_string(boot_id), classified, index, latency, movement, nonce, received, request, started,
+        sequence, _json_string(source), _json_string(source_kind), _json_string(symbol),
+        body['seq'], _json_string(body['session_id']))).encode('ascii')
 
 
 def _bounded_payload(payload):
@@ -111,6 +183,9 @@ def _capture_values_valid(values):
             source_kind in ('physical_usb', 'software_fixture', 'custom') and
             started <= received <= classified)
 
+_ROW_VALUES = itemgetter(*_RAW_FIELDS)  # row[key] for each field, as one tuple
+
+
 def _snapshot_from_row(row, source_kind, generation):
     """Detach exact immutable primitives; unsupported rows retain the mapping path.
 
@@ -118,7 +193,7 @@ def _snapshot_from_row(row, source_kind, generation):
     Capture validity is a separate schema and must never reject application data.
     """
     try:
-        values = tuple(row[key] for key in _RAW_FIELDS)
+        values = _ROW_VALUES(row)
         (index, request, sequence, boot_id, symbol, movement, source, latency,
          started, received, classified, nonce) = values
         # Written out because this runs for every captured sample.
@@ -186,6 +261,7 @@ class CaptureHandle:
         self.config = config if config is not None else CaptureConfig()
         if not isinstance(self.config, CaptureConfig):
             raise TypeError('config must be CaptureConfig')
+        self.config = self.config.for_engine('python')
         if self.config.max_file_bytes < 32768 + self.config.max_record_bytes:
             raise ValueError('file budget must include one record and control reserve')
         if type(generation) is not int or not 1 <= generation < 1 << 64:
@@ -194,6 +270,9 @@ class CaptureHandle:
             raise ValueError('session_id must be canonical UUID')
         self.capture_id = str(uuid.uuid4())
         self.session_id, self.generation = session_id, generation
+        self._sample_fixed = (_sample_fixed('sample', self.capture_id, session_id, generation)
+                              if type(self.capture_id) is type(session_id) is str and type(generation) is int
+                              else None)
         self.path = Path(path)
         self._condition = threading.Condition()
         self._queue = deque()
@@ -271,7 +350,10 @@ class CaptureHandle:
                     return False
             # Reserve encoded size before ownership transfer. Hash is fixed-size,
             # so the writer can later chain the immutable body without growth.
-            size = _record_size(body)
+            # A valid snapshot payload makes body a sample of _sample_shape, since
+            # the identity fields are checked once in __init__.
+            size = (_sample_values_size(self._sample_fixed, snapshot.capture_values, body['seq'], logical)
+                    if snapshot is not None and self._sample_fixed is not None else _record_size(body))
             reserve = 32768  # finite header/footer reserve, separate from data
             if size > self.config.max_record_bytes:
                 code = 'record_limit'
@@ -429,9 +511,12 @@ class CaptureHandle:
         return self._offer(generation, 'sample', payload)
 
     def _line(self, body):
-        if type(body.get('payload')) is _CapturePayload:
-            body = dict(body, payload=body['payload'].to_dict())
-        line, digest = encode_line(body, self._previous)
+        if _sample_shape(body):
+            line, digest = chain_line(_sample_canonical(body), self._previous)
+        else:
+            if type(body.get('payload')) is _CapturePayload:
+                body = dict(body, payload=body['payload'].to_dict())
+            line, digest = encode_line(body, self._previous)
         if len(line) > self.config.max_record_bytes:
             raise ValueError('encoded line exceeds configured bound')
         offset = 0

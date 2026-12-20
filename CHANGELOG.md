@@ -9,6 +9,12 @@ unpublished candidates or corrective work folded into a later release. See
 - Development identity for the revised V8.5 native-first campaign (stages A0–A9).
   Not published. Commit `13ec681` remains the qualified checkpoint of the original
   M01–M16 campaign; `8.5.0rc1` is reserved for the completed revised candidate.
+- Capture writer wake defaults are per engine (owner decision O2, option B). The Python
+  engine now batches by default (`batch`, 64 records, 10 ms budget capped at the flush
+  interval); the native engine keeps `immediate`. Unset `CaptureConfig` wake fields are
+  `None` until a handle resolves them; explicit values are unchanged. File format,
+  ordering and accounting are unchanged. `tools/capture_benchmark.py --wake` defaults to
+  `default` (each engine's default).
 
 ## 8.4.0 — published 2026-12-18 (`v8.4.0-community`): hosted-qualified software release
 

@@ -158,6 +158,7 @@ class NativeCaptureHandle(CaptureHandle):
         self.config = config if config is not None else CaptureConfig()
         if not isinstance(self.config, CaptureConfig):
             raise TypeError('config must be CaptureConfig')
+        self.config = self.config.for_engine('native')
         if self.config.max_file_bytes < 32768 + self.config.max_record_bytes:
             raise ValueError('file budget must include one record and control reserve')
         if type(generation) is not int or not 1 <= generation < 1 << 64:

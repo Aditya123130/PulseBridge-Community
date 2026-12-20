@@ -1,6 +1,6 @@
 # V8.5 A0 — O2 (Python capture loss) and O3/D18 (Python p99) findings
 
-Status: **O2 BLOCKED on an owner decision; D18 root-caused (mostly a load artifact), residual open.**
+Status: **O2 decided (option B); Python screen not yet met, work in progress. D18 root-caused (mostly a load artifact), residual open.**
 Evidence is exploratory (WSL2 host, not a dedicated host). Raw data is kept in the campaign
 evidence archive under `a0/` (file names below). No threshold, measurement boundary or engine
 selection was changed.
@@ -62,6 +62,42 @@ model. The measured options are:
   This is an architecture change with new failure and cancel semantics, and needs approval and
   an ADR.
 - The threshold is not reduced, and the native engine is not substituted.
+
+### Owner decision O2: option B, and the work since
+
+The owner chose **B**. The Python engine now defaults to `batch` (64 records, 10 ms budget
+capped at the flush interval); the native engine keeps `immediate`. Explicit settings are kept,
+and `wake_policy='immediate'` still gives the V8.4 behaviour (now covered by its own contract
+test class). `tools/capture_benchmark.py --wake` defaults to `default`, each engine's own.
+
+Under batching, per-record work became the main cost again (`a0/o2b/client_ablate-batchdefault.jsonl`):
+removing the exact-size walk saved about 38 µs per event and removing the writer's encoding about
+37 µs, against about 10 and 13 µs single-threaded. Measured inside the live client
+(`a0/o2b/publish_split.jsonl`), every receiver-side step runs about 5× slower than alone, so the
+work removed from that path counts several times over. Changes, all with identical output and
+accounting:
+
+- A valid sample has a fixed schema (13 payload fields, each an exact `int` or `str`). Its
+  canonical JSON is one template: integers as `repr`, as `json.dumps` writes them, and strings
+  through `json`'s own `ensure_ascii` string codec. The writer encodes valid samples from it;
+  every other record takes the general path.
+- Admission sizes a valid sample from per-capture constants and the snapshot values with the
+  same formula (1.9 µs, was 10.4 µs). The snapshot reads row fields with one `itemgetter`
+  (3.5 µs, was 4.7 µs).
+- Tests (`tests/test_capture_sample_fastpath.py`): about 3,000 random valid samples (escapes,
+  controls, BMP and supplementary characters, 64-bit and negative integers) give the same
+  bytes and size as the general encoder; written lines equal the reference chain; a real
+  capture reserves exactly the bytes it writes; other shapes take the general path.
+
+Paired client benchmark under the original definitions (12 balanced rounds, 1,500 samples,
+seed 85, `--wake default`):
+
+| Run | Code | Python loss, median | Python 95 % upper bound | Native upper bound |
+|---|---|---|---|---|
+| `a0/o2b/default-r1` | batching default only | 15.59 % | 17.21 % (fails 15 %) | 11.72 % |
+| `a0/o2b/default-r2` | plus template encoding and sizing | 15.45 % | 16.39 % (fails 15 %) | 12.04 % |
+
+Python's CPU-overhead screens pass in both runs (upper bounds 22.82 % and 24.51 %, limit 30 %).
 
 ## O3 / D18 — Python p99 against V8.4 at matched load
 

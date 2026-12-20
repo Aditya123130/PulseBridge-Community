@@ -93,11 +93,17 @@ writer waits, flushes and the first system error number.
 
 ### Writer wake policy and stage timing (V8.5)
 
-By default both engines wake the writer for every record, as in V8.4. The opt-in
-`batch` and `adaptive` policies let records wait up to `wake_budget_s` so that one wake
-takes several. Records are written in the same order to the same file, and the
-accounting is unchanged. The cost is latency: the time from admission to a flush grows
-from at most the flush interval to at most the budget plus the flush interval.
+The wake fields default to the engine's own policy. The native engine wakes the writer
+for every record (`immediate`), as in V8.4. Since V8.5 the Python engine defaults to
+`batch` with 64 records and a 10 ms budget (capped at `flush_interval_s`). In Python a
+writer wake per record costs more than the write itself, because the writer shares one
+interpreter lock with acquisition (owner decision O2; see the
+[O2 findings](V85_A0_O2_D18_FINDINGS.md)). Set `wake_policy='immediate'` to keep the
+V8.4 behaviour on either engine; explicit values are never changed. The `batch` and
+`adaptive` policies let records wait up to `wake_budget_s` so that one wake takes several.
+Records are written in the same order to the same file, and the accounting is unchanged.
+The cost is latency: the time from admission to a flush grows from at most the flush
+interval to at most the budget plus the flush interval.
 `handle.wake_counters()` reports wakes, notifies and batch sizes. For the rules and
 measurements, see the [scheduler specification](V85_ADAPTIVE_SCHEDULER_SPECIFICATION.md)
 and the [bottleneck analysis](V85_CAPTURE_BOTTLENECK_ANALYSIS.md). `adaptive` is
@@ -200,9 +206,9 @@ See [qualification](CAPTURE_QUALIFICATION.md) for the tests and how to repeat th
 | flush_records | 64 | integer 1..65536 |
 | flush_interval_s | 0.05 | finite positive, at most 60 |
 | fsync | false | boolean |
-| wake_policy | immediate | `immediate`, `batch` or `adaptive` |
-| wake_batch_records | 16 | integer 1..65536; the batch size, or the adaptive maximum |
-| wake_budget_s | 0.002 | finite positive, at most 60; unless the policy is `immediate`, at most `flush_interval_s` |
+| wake_policy | engine default: Python `batch`, native `immediate` | `immediate`, `batch` or `adaptive` |
+| wake_batch_records | engine default: Python 64, native 16 | integer 1..65536; the batch size, or the adaptive maximum |
+| wake_budget_s | engine default: Python 0.010, native 0.002, each capped at `flush_interval_s` | finite positive, at most 60; unless the resolved policy is `immediate`, at most `flush_interval_s` |
 | stage_timing | true | boolean |
 
 The native engine reserves its memory at start, including 16 bytes per

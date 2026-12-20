@@ -37,7 +37,11 @@ def _canonical_body(body):
 
 
 def encode_line(body, previous):
-    canonical = _canonical_body(body)
+    return chain_line(_canonical_body(body), previous)
+
+
+def chain_line(canonical, previous):
+    """The record line for canonical body bytes, chained to the previous digest."""
     digest = hashlib.sha256(previous.encode('ascii') + b'\n' + canonical).hexdigest()
     # Sorted envelope keys and a hexadecimal digest have fixed JSON syntax.
     # Reuse the exact canonical bytes already hashed instead of traversing and
