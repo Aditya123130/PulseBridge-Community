@@ -4,8 +4,10 @@ Studio is an opt-in local interface over the existing synchronous SDK. It preser
 the legacy dashboard and CLI; it adds no runtime dependency, firmware/protocol
 change, external service, trading or automatic remediation.
 Studio was introduced in V8.3 and is included in the published V8.4.0 release. For the
-qualification scope, see [V8.4 status](V84_STATUS.md). The Studio sidebar still shows the label
-"8.4.0 candidate · not yet qualified", which predates publication.
+qualification scope, see [V8.4 status](V84_STATUS.md). Since V8.5 the version labels come from
+the `software` field of the status response, which the server reads from `pi/version.py`.
+Studio does not report release or qualification status; it names a development build as
+unreleased and not qualified.
 
 ## Start and trust boundary
 
@@ -42,6 +44,7 @@ boundary; this is not an OS sandbox or authenticated remote multiuser service.
 | Overview | Client.observability, actual queue/rates/generation, current owned experiment and diagnostic summary |
 | Acquisition | Actual source kind, lifecycle, counters and health evidence; no live restart/config mutation |
 | Observability | Queue/dispositions, bounded host timing statistics, rates and recent structured events |
+| Performance | Request-to-decision percentiles, rolling rates, handoff counts and installed engines; each value labelled Live, Stale or Unavailable (V8.5) |
 | Captures | Configured rooted file IDs, strict read-only inspection; complete verified/incomplete/invalid states |
 | Replay | Actual prepare/start/step/advance/pause/resume/read/cancel/close transitions |
 | Faults | Explicit seeded none/omit/duplicate/alter campaigns using typed server validation |
@@ -90,7 +93,8 @@ are returned or logged. Encoded response limit128KiB includes the envelope.
   is canonical integer0–1024. Supplied Origin must match; absent Origin is allowed
   only on an authenticated GET. Returns acquisition, events, capture inspection,
   experiment, last16outputs,8findings, separate diagnostic accounting, limits and
-  unavailable/error states. It touches a120second finite browser lease.
+  unavailable/error states, plus `software` (version, development flag) and `engines`
+  (installed in the server process, or null if the probe fails; V8.5). It touches a120second finite browser lease.
 - `POST /api/studio/v1/action`, the same two credentials and same-origin Origin,
   body `{request_id,action,arguments}`. Request ID is1–128 printable ASCII. Commands
   are inspect/prepare/start/step/advance/pause/resume/read/cancel/close/logout only.

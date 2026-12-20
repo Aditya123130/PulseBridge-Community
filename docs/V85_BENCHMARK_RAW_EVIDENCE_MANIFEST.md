@@ -94,3 +94,6 @@ file names each one with its size and SHA-256, so a copy can be checked against 
 | `plan/master-plan.txt` | 26,578 | `064e02391f4bae352ad2244c810b03db886a7b12f8b1a3ecf80694208cf26d14` |
 | `m16-node20-0cdd01f.txt` | 1132 | `333a5450b18ae19d2c24175a3a5f525341eca95881b4ad4f44c75267cb2e24cc` |
 | `m16-node20-main-50351582292.txt` | 689 | `a713a0fdb980eccbb97fe1f06a06f279e028b4aacca52b813fa45deb3ff5a3f7` |
+| `m13/performance-1280.png` | 228,439 | `3a25eb27b5bb4f18eba8c1b44c129587be51b105fd7560d9dabfc4c39e3308aa` |
+| `m13/performance-375.png` | 196,167 | `89c277638b3fdc1545d7d096630e4d40273a0e852be046dc1052cab9d91c310c` |
+| `m13/census.json` | 2,165 | `b1c8c727c044cc73f60251a527d684cae37c90b7b45526a201461f5d96e3d814` |

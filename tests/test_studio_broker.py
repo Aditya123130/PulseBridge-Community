@@ -175,6 +175,17 @@ class StudioBrokerTests(unittest.TestCase):
             self.broker.open_session()
         self.assertEqual(self.client.observability().lifecycle, "open")
 
+    def test_version_and_installed_engines_come_from_the_process(self):
+        from pi.version import __version__
+        from pi.capture_selection import capture_engines
+        from pi.dataplane_selection import data_planes
+        status = self.broker.status(self.session)
+        self.assertEqual(status["software"], {"version": __version__, "development": ".dev" in __version__})
+        self.assertEqual(status["engines"], {"scope": "installed_in_server_process",
+                                             "data_plane": data_planes(), "capture": capture_engines()})
+        with patch("pi.capture_selection.capture_engines", side_effect=OSError("probe failed")):
+            self.assertIsNone(self.broker.status(self.session)["engines"])
+
     def test_findings_page_and_unknown_values_are_not_invented(self):
         status = self.broker.status(self.session, offset=100)
         self.assertEqual(status["diagnostics"]["findings"], [])

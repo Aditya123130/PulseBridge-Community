@@ -82,7 +82,7 @@ class StudioBrowserTests(unittest.TestCase):
         expect(self.page.locator("#auth-message")).to_contain_text("failed")
         self.login()
         expect(self.page.locator("#source-kind")).to_contain_text("software_fixture")
-        for name in ("Overview", "Acquisition", "Observability", "Captures", "Replay", "Faults", "Diagnostics", "Evidence", "Experiments", "Configuration"):
+        for name in ("Overview", "Acquisition", "Observability", "Performance", "Captures", "Replay", "Faults", "Diagnostics", "Evidence", "Experiments", "Configuration"):
             self.nav(name)
             expect(self.page.locator("#view-title")).to_have_text(name)
         self.assertEqual(self.page.evaluate("Object.keys(localStorage).length + Object.keys(sessionStorage).length"), 0)
@@ -93,6 +93,42 @@ class StudioBrowserTests(unittest.TestCase):
         for width in (375, 1280):
             self.page.set_viewport_size({"width": width, "height": 900})
             self.assertLessEqual(self.page.locator("body").evaluate("e => e.scrollWidth"), width)
+        self.assertEqual(self.errors, [])
+
+    def test_performance_figures_are_labelled_and_version_is_real(self):
+        import re
+        from pi.version import __version__
+        kind = "development build" if ".dev" in __version__ else "software build"
+        self.login()
+        expect(self.page.locator("#software-label")).to_have_text(f"{__version__} {kind}")
+        expect(self.page.locator("#software-footer")).to_contain_text(__version__)
+        self.assertNotIn("candidate", self.page.locator("#software-label").inner_text())
+        button = self.page.get_by_role("button", name="Performance", exact=True)
+        button.focus()
+        self.page.keyboard.press("Enter")
+        expect(self.page.locator("#view-title")).to_have_text("Performance")
+        expect(button).to_have_attribute("aria-current", "page")
+        status = self.page.locator("#perf-provenance")
+        expect(status).to_have_attribute("role", "status")
+        expect(status).to_contain_text(re.compile("Live|Stale"))
+        latency = self.page.locator("#perf-latency tr")
+        expect(latency).to_have_count(5)
+        self.assertEqual(self.page.locator("#perf-latency th[scope=row]").count(), 5)
+        expect(latency.nth(4)).to_contain_text("Unavailable")
+        for row in latency.all() + self.page.locator("#perf-flow tr").all():
+            badge = row.locator(".pill").inner_text()
+            self.assertIn(badge, ("Live", "Stale", "Unavailable"))
+            if badge == "Unavailable":
+                self.assertNotRegex(row.locator("td").first.inner_text(), r"^0")
+        expect(self.page.locator("#perf-engines")).to_contain_text("auto selects")
+        self.page.route("**/api/studio/v1/status*", lambda route: route.fulfill(status=503, body="unavailable"))
+        expect(status).to_contain_text("the last refresh failed", timeout=10000)
+        for badge in self.page.locator("#perf-flow .pill").all():
+            self.assertIn(badge.inner_text(), ("Stale", "Unavailable"))
+        self.page.unroute("**/api/studio/v1/status*")
+        expect(status).not_to_contain_text("the last refresh failed", timeout=10000)
+        self.page.set_viewport_size({"width": 375, "height": 900})
+        self.assertLessEqual(self.page.locator("body").evaluate("e => e.scrollWidth"), 375)
         self.assertEqual(self.errors, [])
 
     def test_diagnostics_filter_severity_badge_and_shell_state(self):
