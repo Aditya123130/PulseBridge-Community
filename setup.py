@@ -1,9 +1,9 @@
 """Adds an explicitly requested native build; everything else is in pyproject.toml.
 
 By default this produces the pure Python package and needs no compiler. With
-PULSEBRIDGE_BUILD_NATIVE=1 it also compiles the capture engine into a platform
-wheel. A requested native build that fails stops the build, so a wheel never
-silently lacks what was asked for.
+PULSEBRIDGE_BUILD_NATIVE=1 it also compiles the native libraries (the capture
+engine and the data plane) into a platform wheel. A requested native build that
+fails stops the build, so a wheel never silently lacks what was asked for.
 """
 import importlib.util
 import os

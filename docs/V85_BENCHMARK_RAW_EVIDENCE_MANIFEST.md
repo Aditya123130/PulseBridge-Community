@@ -19,6 +19,12 @@ file names each one with its size and SHA-256, so a copy can be checked against 
 | `m14/` | Verification tooling runs | Traceability matrix M14 |
 | `plan/` | Text extracted from the master plan PDF | Traceability matrix |
 | `m16-node20-*.txt` | Node 20 annotation counts from hosted runs | Implementation register, investigations |
+| `d14/` | Full local suite after the V85-D14 fix | Defect register D14 |
+| `m14-tsan/` | TSan with two planted races, ASan/UBSan, queue model at 10 offers and bound 4, full suite | Verification report; queue and ownership contract |
+| `m14-compat/` | V8.4 ↔ V8.5 capture-file compatibility, and the recording sequence scan | Compatibility matrix; defect register D17 |
+| `perf-final/` | Same-day host-path comparison, V8.4 4898118 against b9a3b6f, two alternating passes | Performance comparison report §1–§2 |
+| `perf-final/stage-timing/` | Interleaved stage-timing ablation at b9a3b6f | Performance comparison report §2; defect register D18 |
+| `scripts/` | The scripts that produced the files above (`perf_compare.sh`, `ablate_stage_timing.sh`, `compat_v84_v85.sh`, `record_gaps.sh`, `perf_summary*.py`, `perf_integrity*.py`) | Reproduction |
 
 ## Files
 
@@ -107,3 +113,39 @@ file names each one with its size and SHA-256, so a copy can be checked against 
 | `m14-wake-control/run3.json` | 579 | `d429082f16c57258f749da309a32569a9ecb98af0d3927012a91e6de3ed55d7d` |
 | `m14-wake-control/run4.json` | 579 | `347deae5c90d035f755529578fdcae71d0c5c1c83b7c296a22de0eed6d015c00` |
 | `m14-wake-control/run5.json` | 579 | `d429082f16c57258f749da309a32569a9ecb98af0d3927012a91e6de3ed55d7d` |
+| `d14/full-suite.log` | 5,407 | `b2fc7ab0e47a8410dc950feac2a85611c1e453ba8a5a20cbcc8e0b6180e6bbb0` |
+| `m14-tsan/full-suite.log` | 5,411 | `547a32648f63e86be0bfd116b70439133700a289c1076f603d32403745df79f0` |
+| `m14-tsan/queue-model.json` | 1,468 | `00f504f919cc3e282397e82bc9464b7b06226c77745fa44113acfe40ce6fdfa7` |
+| `m14-tsan/sanitizers.json` | 975 | `4c906423a3313f358bc4179eb6145bd412c97d79d4af34bee64bc5ec707df5a0` |
+| `m14-tsan/sanitizers.log` | 537 | `61bd8e88c5f8d98961241910ae3e27f4bea119f1ca5d78bc9545de46ee48465c` |
+| `m14-tsan/tsan.json` | 2,418 | `61484b66cc4840d8bd91dcc96bf31fe95ee06a7cb329342fb505ff24115b5515` |
+| `m14-compat/record-sequence-scan.txt` | 1,022 | `02a4f5e8d72d459fad65830fda96e59bfabda4a7848278b03636f71d28db1d8e` |
+| `m14-compat/v84-v85.json` | 1,329 | `5ee84db1ec32ed4f11c2c79133ff1f6432c01ea3f50ff691ea57b5597f019da1` |
+| `perf-final/stage-timing.log` | 5 | `d117fa006ba9208500b2930ce69cbde436c647afa917cb7396a9bc9111a46dd2` |
+| `perf-final/summary.json` | 3,995 | `c947a5f78d414bfaafb42ff2d1683d074188890224c162ca6355ab455d5b264c` |
+| `perf-final/v84-pass1.json` | 19,757 | `da3a594d68bd686ff5ff6018e1ce1acf17590b666f43433bf3ac7000f1f0666b` |
+| `perf-final/v84-pass1.log` | 3,017 | `d139aa48f1565abbce0820a779ce3e5a7f964aa7a21a0178068b393e360a2140` |
+| `perf-final/v84-pass2.json` | 19,670 | `4492540a861b472d00c065e88c7232e551538b4d64ab11890548b68aff573b5d` |
+| `perf-final/v84-pass2.log` | 3,007 | `9eb87a79ae54f9ee6a751064858c243ed5f2134f4b488ece58d13dafef7f1220` |
+| `perf-final/v85-commit.txt` | 41 | `b87d23aa631a102919eae7405487209302ae1bdc1784e5a14a5bc99917f96168` |
+| `perf-final/v85-dirty.txt` | 0 | `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855` |
+| `perf-final/v85-pass1.json` | 46,356 | `5b83deafbde23bd125c3e98d038ba64c9db71ce8722b0582d5b3c2f87070e6dd` |
+| `perf-final/v85-pass1.log` | 6,013 | `21c590ac5adea95d5b283b411a20cd42faf45fae23ab417bf940cc2378acbba3` |
+| `perf-final/v85-pass2.json` | 46,449 | `21b3589146b2c9c3419d34b9954bdd9fd9fce7b2316c3e6a28906dacd61daa35` |
+| `perf-final/v85-pass2.log` | 6,028 | `cecec8a5c6a6e195fc02022006d67905be376029ce0b4893401ba59e77cc329e` |
+| `perf-final/stage-timing/commit.txt` | 41 | `b87d23aa631a102919eae7405487209302ae1bdc1784e5a14a5bc99917f96168` |
+| `perf-final/stage-timing/st-off-pass1.json` | 35,771 | `f046ad782b8505aae84d42dbc72134e98f2598164c0da78a097ea6ee3e6eb30a` |
+| `perf-final/stage-timing/st-off-pass1.log` | 4,036 | `69f2b67dba613e1ec1934d5089abc77bc50b09179a5a03e272b876dd0f31ac0c` |
+| `perf-final/stage-timing/st-off-pass2.json` | 35,848 | `207ed62f5d52a5934cfdc2b8a0ecbe3a4ad8baefb6b21d1561df6e8ae90fa32c` |
+| `perf-final/stage-timing/st-off-pass2.log` | 4,060 | `5030c1c52f070e08784c998054985317a0e2b65cdd2ba51c8c55acebd863183a` |
+| `perf-final/stage-timing/st-on-pass1.json` | 35,854 | `bf7ffb03d9c4ed399232a49342136bb5d57438f86973c1ef19cedc52c7072041` |
+| `perf-final/stage-timing/st-on-pass1.log` | 4,041 | `a7d23fe4b4ef211fb728f121b79a06092bc48a1380fcbe351521789f88fa7bc0` |
+| `perf-final/stage-timing/st-on-pass2.json` | 35,782 | `cf75fa8f9663e2c3a0e2322edf6e1738cd3abe55cd7036afb4f17dbf7aea988c` |
+| `perf-final/stage-timing/st-on-pass2.log` | 4,029 | `72861543ef105940f9be6c468ddc353a92f297187900a3d86bdd07af9f623953` |
+| `perf-final/stage-timing/summary-st.json` | 3,594 | `2d0a8a17d9facf6e6efa8260a12e8178992e1577727b91b77281b0badb56dcea` |
+| `scripts/perf_compare.sh` | 1,890 | `70eb600c7971c4517d2db76c0bf648500a7f0eda22a7ae8f199a47a4b226a537` |
+| `scripts/ablate_stage_timing.sh` | 798 | `8308fbf1386a28d3c25d8186beec3d8cc577e1794c668daf710e84b2b563b9d4` |
+| `scripts/compat_v84_v85.sh` | 1,148 | `6f52001d48dcb1d832bed15f66b1eb4e98fc3e917d28969f22a08ba9769868d9` |
+| `scripts/record_gaps.sh` | 1,591 | `25da2a2750613637c3e5e5db6d44f067c298a0ae4cca2b1f68d854a06c915d6f` |
+| `scripts/perf_summary.py` | 1,413 | `a8f2bc3b83d9b57e34532e91de587518d9bf88c66cfc1807f56830544c83c9d5` |
+| `scripts/perf_integrity.py` | 1,980 | `a61fbed3d9ea549ea4f5ec66a927f840a7841efc1021fc807009ec3826cecf83` |
