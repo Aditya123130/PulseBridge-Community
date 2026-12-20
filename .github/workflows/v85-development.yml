@@ -129,3 +129,47 @@ jobs:
           path: evidence/
           if-no-files-found: error
           retention-days: 14
+
+  fuzz:
+    name: Data plane fuzzing against an independent reference
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      OUT: evidence/fuzz
+      FUZZ_FLAGS: -std=c++20 -g -O1 -ffp-contract=off -fno-sanitize-recover=all
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8  # v5.0.0 (node24)
+        with:
+          persist-credentials: false
+      - name: Build the libFuzzer target and the standalone driver (ASan+UBSan)
+        run: |
+          mkdir -p "$OUT" corpus
+          clang++ --version | tee "$OUT/compiler.txt"
+          clang++ $FUZZ_FLAGS -fsanitize=fuzzer,address,undefined native/fuzz/dataplane_fuzz.cpp native/dataplane.cpp -o dataplane_fuzz
+          g++ $FUZZ_FLAGS -fsanitize=address,undefined -DPB_FUZZ_STANDALONE native/fuzz/dataplane_fuzz.cpp native/dataplane.cpp -o dataplane_replay
+      - name: Generated inputs with g++ (frames, splits, oversize, resets)
+        run: ./dataplane_replay --random 20000 8515 2>&1 | tee "$OUT/generated.log"
+      - name: Positive control - a planted parser defect must be found
+        run: |
+          mkdir -p planted
+          sed "s/buffer\[end - 1\] == P ? 1 : 0/0/" native/dataplane.cpp > planted/dataplane.cpp
+          if cmp -s native/dataplane.cpp planted/dataplane.cpp; then echo "defect not planted"; exit 1; fi
+          cp native/pb_dataplane.h planted/
+          mkdir -p planted/fuzz && cp native/fuzz/dataplane_fuzz.cpp planted/fuzz/
+          clang++ $FUZZ_FLAGS -fsanitize=fuzzer,address,undefined planted/fuzz/dataplane_fuzz.cpp planted/dataplane.cpp -o planted_fuzz
+          if ./planted_fuzz -max_total_time=300 -max_len=16384 -seed=1 -artifact_prefix=planted/ > "$OUT/positive-control.log" 2>&1; then
+            echo "planted defect MISSED"; tail -20 "$OUT/positive-control.log"; exit 1
+          fi
+          grep -m1 "dataplane_fuzz: mismatch" "$OUT/positive-control.log" | tee "$OUT/positive-control.txt"
+      - name: Coverage-guided fuzzing, 15 minutes
+        run: |
+          ./dataplane_fuzz corpus -max_total_time=900 -max_len=16384 -seed=8515 -print_final_stats=1 \
+            -artifact_prefix="$OUT/" 2>&1 | tail -60 | tee "$OUT/fuzz.log"
+          echo "corpus entries: $(ls corpus | wc -l)" | tee -a "$OUT/fuzz.log"
+      - if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f  # v6.0.0 (node24)
+        with:
+          name: v85-evidence-fuzz
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 14

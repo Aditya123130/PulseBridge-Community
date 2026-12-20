@@ -536,6 +536,8 @@ void exact_limits() {
     }
 }
 
+pb_wake_stats wake_stats(pb_engine* engine);
+
 // Each record must wake a sleeping writer; a lost wake-up would hang here.
 void every_record_wakes_the_writer() {
     auto c = config(open_file("complete-wake"));
@@ -550,6 +552,17 @@ void every_record_wakes_the_writer() {
             CHECK(std::chrono::steady_clock::now() < limit);
             std::this_thread::yield();
         }
+    }
+    // Stop only once the writer sleeps (more waits entered than returned from), so
+    // a stop that does not wake it always hangs the join below: a writer still
+    // busy with the last record would see the stop by itself and hide the defect.
+    const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+    for (;;) {
+        const auto entered = status(engine).writer_waits;
+        const auto w = wake_stats(engine);
+        if (entered > w.wakes_notified + w.wakes_timed) break;
+        CHECK(std::chrono::steady_clock::now() < limit);
+        std::this_thread::yield();
     }
     const auto s = finish(engine);
     CHECK(s.complete && s.written == 5001 && s.writer_waits > 0);
