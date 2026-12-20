@@ -227,22 +227,22 @@ def stream(rng, nonce, boot):
         if rng.random() < .05:
             parts.append(frame(nonce, request - 1, boot, sequence, 0, 0))  # stale request
         if rng.random() < .03:
-            parts.append(frame(nonce ^ 1, request, boot, sequence + 1, 0, 0))
+            parts.append(frame(nonce ^ 1, request, boot, (sequence + 1) & 0xFFFFFFFF, 0, 0))
         if rng.random() < .03:
-            parts.append(frame(nonce, request, boot ^ 0x10, sequence + 1, 0, 0))  # other boot
+            parts.append(frame(nonce, request, boot ^ 0x10, (sequence + 1) & 0xFFFFFFFF, 0, 0))  # other boot
         if rng.random() < .04:
             parts.append(frame(nonce, request, boot, sequence, 0, 0))  # duplicate
         if rng.random() < .03:
             parts.append(frame(nonce, request, boot, (sequence - 5) & 0xFFFFFFFF, 0, 0))  # out of order
         if rng.random() < .04:
-            parts.append(frame(nonce, request, boot, sequence + 1, 0, 0, crc_ok=False))
+            parts.append(frame(nonce, request, boot, (sequence + 1) & 0xFFFFFFFF, 0, 0, crc_ok=False))
         if rng.random() < .04:
             bad = rng.choice((dict(version=2), dict(kind=1), dict(flags=0), dict(reserved=1)))
-            parts.append(frame(nonce, request, boot, sequence + 1, 0, 0, **bad))
+            parts.append(frame(nonce, request, boot, (sequence + 1) & 0xFFFFFFFF, 0, 0, **bad))
         if rng.random() < .02:
-            parts.append(frame(nonce, request, boot, sequence + 1, 1_000_001, 0))
+            parts.append(frame(nonce, request, boot, (sequence + 1) & 0xFFFFFFFF, 1_000_001, 0))
         if rng.random() < .02:
-            parts.append(frame(nonce, request, boot, sequence + 1, 0, 6))
+            parts.append(frame(nonce, request, boot, (sequence + 1) & 0xFFFFFFFF, 0, 6))
         if rng.random() < .02 and expected is None:
             boot = rng.getrandbits(32)  # boot change without a handshake identity
         step = rng.choice((1, 1, 1, 1, 2, 3, 2**31 - 1, 2**31, 2**31 + 7)) if rng.random() < .1 else 1
@@ -250,7 +250,7 @@ def stream(rng, nonce, boot):
         if rng.random() < .95:
             parts.append(frame(nonce, request, boot, sequence, movement(rng), rng.randrange(6), rng.getrandbits(32)))
         if rng.random() < .03:
-            parts.append(frame(nonce, request, boot, sequence + 1, 0, 0))  # after the accepted one
+            parts.append(frame(nonce, request, boot, (sequence + 1) & 0xFFFFFFFF, 0, 0))  # after the accepted one
         pending += b''.join(parts)
         if rng.random() < .01:
             pending = bytearray(rng.randbytes(rng.randint(4097, 6000))) + pending  # oversized
@@ -375,10 +375,11 @@ class ScriptedDevice:
     """Trusted in-memory Transport; responses depend only on the requests received."""
     source_kind = 'custom'
 
-    def __init__(self, seed, nonce, boot):
+    def __init__(self, seed, nonce, boot, clock=None):
         self.rng = random.Random(seed)
         self.nonce, self.boot, self.sequence = nonce, boot, 0
         self.chunks = []
+        self.clock = clock
 
     def open(self, stop): pass
     def configure(self, baud): pass
@@ -396,9 +397,9 @@ class ScriptedDevice:
         if rng.random() < .04:
             parts.append(frame(self.nonce, request, self.boot, self.sequence, 0, 0))
         if rng.random() < .03:
-            parts.append(frame(self.nonce, request, self.boot ^ 4, self.sequence + 1, 0, 0))
+            parts.append(frame(self.nonce, request, self.boot ^ 4, (self.sequence + 1) & 0xFFFFFFFF, 0, 0))
         if rng.random() < .04:
-            parts.append(frame(self.nonce, request, self.boot, self.sequence + 1, 0, 0, crc_ok=False))
+            parts.append(frame(self.nonce, request, self.boot, (self.sequence + 1) & 0xFFFFFFFF, 0, 0, crc_ok=False))
         step = rng.choice((1, 2, 9)) if rng.random() < .05 else 1
         if rng.random() < .97:
             self.sequence = (self.sequence + step) & 0xFFFFFFFF
@@ -414,7 +415,32 @@ class ScriptedDevice:
         return 14
 
     def read(self, maximum, timeout, stop):
-        return self.chunks.pop(0)[:maximum] if self.chunks else b''
+        if self.chunks:
+            return self.chunks.pop(0)[:maximum]
+        if self.clock is not None:
+            self.clock.expire()  # the script is exhausted: the exchange deadline passes now
+        return b''
+
+
+class ScriptClock:
+    """time for pi.transport whose monotonic clock moves only when the script runs out.
+
+    With the wall clock, a scheduling pause longer than the 2 ms exchange timeout could
+    end an exchange while scripted chunks were still queued, so the two data planes saw
+    different inputs. Here the deadline passes exactly when the device has nothing left.
+    """
+    def __init__(self):
+        import time
+        self._time, self._now = time, 1000.0
+
+    def monotonic(self):
+        return self._now
+
+    def expire(self):
+        self._now += 1.0
+
+    def __getattr__(self, name):
+        return getattr(self._time, name)
 
 
 def run_worker(engine, seed, exchanges=150):
@@ -436,12 +462,16 @@ def run_worker(engine, seed, exchanges=150):
         worker.nonce, worker.request_id = nonce, 0
         worker.expected_boot = worker.boot = f'{boot:08X}' if seed % 3 else None
         worker.idle_seconds = float('inf')
-        device = ScriptedDevice(seed, nonce, boot)
+        from unittest.mock import patch
+        from pi import transport
+        clock = ScriptClock()
+        device = ScriptedDevice(seed, nonce, boot, clock)
         rows = []
         try:
-            for _ in range(exchanges):
-                row = worker.exchange(device)
-                rows.append(None if row is None else {k: v for k, v in row.items() if k not in TIMING_KEYS})
+            with patch.object(transport, 'time', clock):
+                for _ in range(exchanges):
+                    row = worker.exchange(device)
+                    rows.append(None if row is None else {k: v for k, v in row.items() if k not in TIMING_KEYS})
         finally:
             worker.close_outputs()
         windows = {s: list(worker.analyzer.windows[s].values) for s in SYMBOLS}
