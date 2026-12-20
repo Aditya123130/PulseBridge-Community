@@ -51,6 +51,24 @@ class ConfigTests(unittest.TestCase):
     def test_a_budget_above_the_flush_interval_is_allowed_only_when_unused(self):
         CaptureConfig(wake_budget_s=.1, flush_interval_s=.05)
 
+    def test_benchmark_wake_options(self):
+        import argparse
+        import importlib.util
+        for tool in ('hostpath_bench', 'capture_benchmark'):
+            spec = importlib.util.spec_from_file_location(tool, ROOT / 'tools' / f'{tool}.py')
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            parse = getattr(module, 'parse_wake', None) or module.wake_config
+            with self.subTest(tool=tool):
+                good = parse('adaptive:64:2000')
+                fields = good if isinstance(good, dict) else dict(
+                    wake_policy=good.wake_policy, wake_batch_records=good.wake_batch_records,
+                    wake_budget_s=good.wake_budget_s)
+                self.assertEqual(fields, dict(wake_policy='adaptive', wake_batch_records=64, wake_budget_s=.002))
+                for bad in ('fast', 'batch:0', 'batch:16:100000', 'batch:1:2:3'):
+                    with self.assertRaises(argparse.ArgumentTypeError):
+                        parse(bad)
+
 
 class WakeContract:
     """Mixed into one TestCase per engine."""

@@ -96,6 +96,28 @@ class LoopbackDevice:
         return data
 
 
+# Writer wake policy for every capture (--wake); empty keeps the CaptureConfig default.
+WAKE: dict = {}
+
+
+def parse_wake(text):
+    """POLICY[:RECORDS[:BUDGET_US]], as tools/capture_benchmark.py --wake."""
+    policy, *rest = text.split(':')
+    if len(rest) > 2:
+        raise argparse.ArgumentTypeError('--wake is POLICY[:RECORDS[:BUDGET_US]]')
+    options = dict(wake_policy=policy)
+    if rest:
+        options['wake_batch_records'] = int(rest[0])
+    if len(rest) > 1:
+        options['wake_budget_s'] = int(rest[1]) / 1e6
+    from pi.capture_models import CaptureConfig
+    try:
+        CaptureConfig(**options)
+    except ValueError as e:
+        raise argparse.ArgumentTypeError(str(e)) from e
+    return options
+
+
 def make_worker(engine: str, directory: Path, capture: str | None):
     """Construct the worker exactly as Client.open does for an SDK session."""
     from pi.app import RunConfig
@@ -124,7 +146,7 @@ def make_worker(engine: str, directory: Path, capture: str | None):
         from pi.capture_models import CaptureConfig
         from pi.capture_selection import open_capture
         config = CaptureConfig(max_pending_records=65536, max_pending_bytes=64 << 20,
-                               max_file_bytes=1 << 31)
+                               max_file_bytes=1 << 31, **WAKE)
         handle = open_capture(directory / 'bench.pbcap', session_id=str(uuid.uuid4()), generation=1,
                               config=config, engine=capture)
         with buffer._condition:  # As Client.start_capture attaches it.
@@ -205,6 +227,7 @@ def run_block(engine, events, warmup, seed, capture=None, malformed_every=0, tra
                 capture_result = {k: getattr(status, k) for k in (
                     'state', 'offered', 'admitted', 'rejected', 'written', 'failed', 'discarded',
                     'high_water_records', 'complete', 'primary_error')}
+                capture_result['wake'] = handle.wake_counters()
             while buffer.counts()[0] and reader.is_alive():
                 time.sleep(.01)
             buffer.close()
@@ -248,8 +271,12 @@ def main(argv=None):
     parser.add_argument('--seed', type=int, default=1)
     parser.add_argument('--malformed-every', type=int, default=0)
     parser.add_argument('--allocations', action='store_true')
+    parser.add_argument('--wake', type=parse_wake, default=None, metavar='POLICY[:RECORDS[:BUDGET_US]]',
+                        help='capture writer wake policy (default: the CaptureConfig default, immediate)')
     parser.add_argument('--out', type=Path, required=True)
     args = parser.parse_args(argv)
+    WAKE.clear()
+    WAKE.update(args.wake or {})
     engines = args.engines.split(',')
     captures = [None if c == 'off' else c for c in args.captures.split(',')]
     variants = [(e, c) for e in engines for c in captures]
