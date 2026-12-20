@@ -69,8 +69,11 @@ c946fe78ef2cba1ae6efc97e4315ff234b040b18f5e0fbc5b0f54e55c77f75e1  o2c_run.sh
 6e43064f79870a16c31aed4b781914c8e89ee2c762595bcdb8e9eefca9789a0e  o2c_monitor_wsl.py
 c61c3a96f20f433cbd63b89db9ea8495ee994cda4db3296bae92ba512e84e9b9  o2c_monitor_win.ps1
 0a09fc0b4ab30a1fee00899d884c3cc6eff0eaf91ef8e72eed5f3b3de24ee3e9  o2c_health.sh
-9f9df8565081cc0a66d042bd6c5ba55ca60d70b6c3c47f9bb08970944f9e0388  o2c_health_win.ps1
+da95afb1904f927dfac172d6c61ad99e36569f1dc1dd23aa54468a209fccfb5c  o2c_health_win.ps1
 ```
+
+Amended before execution: `o2c_health_win.ps1` (first declared as `9f9df856...`) counted crash
+events outside the requested window; the date filter was corrected. No other file changed.
 
 Order: host snapshots (Windows and WSL, with `git fsck`), owner confirms the desktop is quiet,
 the Windows monitor starts, then `o2c_run.sh FROZEN` runs the campaign once (it refuses if a
