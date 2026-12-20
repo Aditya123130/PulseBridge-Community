@@ -144,4 +144,90 @@ was committed:
 
 ## 8. Results
 
-Pending. Added after the study run, with the source commit and the raw-evidence manifest.
+Sections 1 to 7a were committed (ca6ee95) before the study ran, and are unchanged.
+The study ran once, from that commit with a clean `pi/`, `native/` and `tools/`
+(`source_dirty: false`): 7 workloads × 2 engines × 4 arms × 8 rounds = 448 runs,
+seed 8515, Python 3.14.4, x86_64, WSL2 kernel 6.18.33.2. Every run completed its
+arrival schedule; no run was dropped. The raw runs and the report are listed in the
+raw-evidence manifest (m15). WSL2 is a shared, unpinned host, so every figure here is
+**provisional** in the sense of section 7: it ranks the arms on this host and is not a
+performance acceptance.
+
+### 8.1 Hypotheses
+
+| Hypothesis | Native engine | Python engine |
+|---|---|---|
+| H1 fewer wakes and less CPU per record (sensor, burst, synthetic-market) | **Holds** | **Fails** (burst) |
+| H2 adaptive max queue wait ≤ 15 ms outside overload | Holds (largest 10.80 ms, burst) | Holds (largest 10.85 ms, mixed) |
+| H3 adaptive collapses at low rate; negative control | Holds (p99 upper 0.52 ms; control 16.8 ms) | Holds, at the boundary (p99 upper 1,048,575 ns against the limit 2^20 = 1,048,576 ns; control 16.8 ms) |
+| H4 accounting identities, nothing pending | Holds in all 224 runs | Holds in all 224 runs |
+
+Adaptive ÷ immediate, paired by round, median with 95% bootstrap interval:
+
+| Workload | Engine | Wakes per record | CPU per record | H1 |
+|---|---|---|---|---|
+| sensor | native | 0.248 [0.25, 0.25] | 0.648 [0.62, 0.66] | holds |
+| burst | native | 0.319 [0.31, 0.33] | 0.715 [0.71, 0.72] | holds |
+| synthetic-market | native | 0.217 [0.20, 0.23] | 0.594 [0.58, 0.61] | holds |
+| sensor | python | 0.233 [0.23, 0.23] | 0.680 [0.67, 0.70] | holds |
+| burst | python | **1.128 [1.09, 1.15]** | **1.036 [1.02, 1.05]** | **fails** |
+| synthetic-market | python | 0.243 [0.23, 0.25] | 0.699 [0.66, 0.71] | holds |
+
+**Decision.** The registered rule needs H1 to H3 on both engines. H1 fails on the
+Python engine, so the study does **not** recommend adaptive as the default. Immediate
+remains the default, and adaptive remains opt-in. Changing the default stays the
+owner's decision in any case.
+
+### 8.2 The negative result: Python engine, burst workload
+
+Adaptive made 13% more wakes and used 4% more CPU per record than immediate. Every
+burst run on the Python engine, in every arm, was flagged late: in each arm the median
+share of arrivals offered more than 1 ms after their scheduled time was 43% to 48%. The registered
+arrival process (records 50 µs apart) was therefore not achieved there. The Python
+producer, which shares the interpreter lock with the Python writer, cannot offer a
+record every 50 µs; the bursts arrive stretched. While they do, immediate already
+coalesces: its writer, kept busy, finds many records per wake (0.032 wakes per
+record). Adaptive adds its linger wakes on top. The same workload on the native engine
+met its schedule in every run (no late arrivals), and H1 held there, though with the
+smallest CPU saving of the three native cells (ratio 0.715).
+
+Two readings are consistent with this. Either adaptive has no advantage when the
+producer, not the writer, is the bottleneck, or the Python engine's result reflects a
+harness that cannot generate the workload. The study cannot separate them, and per
+the registration flagged runs were kept, so H1 is reported as failed, not excluded.
+
+### 8.3 Other observations (not hypotheses)
+
+- **Low rate.** Adaptive matches immediate (native 1.96 wakes per record for both,
+  including the timed flush wake; Python 0.995 for both). Fixed batches cost more at
+  20 Hz: up to 2.94 wakes per record and 10.9 ms maximum queue wait, because every
+  record waits out the budget alone.
+- **Latency cost of batching.** Adaptive's median maximum queue wait was 4.2 to 4.4 ms
+  for the periodic workloads (sensor, robotics), close to its target of half the
+  10 ms budget, against 10.5 to 10.9 ms for batch:64:10000. For bursty arrivals
+  (burst, mixed, synthetic-market) it reached about 10.5 ms, inside the budget.
+- **Overload.** All 64 runs ended as the M12 capture policy specifies: the first
+  rejection ends the capture with `queue_limit`, exactly one offer rejected, nothing
+  pending, identities intact (offered = admitted + rejected; admitted = written +
+  failed + discarded + pending). How much was written before the limit was reached
+  varied from 0 to 2,044 records with scheduling, in every arm. Wake policy made no
+  measurable difference to the overload outcome. The Python engine reported no
+  queue-wait percentile for overload runs (not enough observations), shown as
+  unavailable, not zero.
+- **Synthetic market.** One Python arm (batch:64:10000) was flagged late in all 8
+  runs (1.5% of arrivals late); the others were not. The workload is a synthetic
+  log-normal arrival process, labelled as such; it says nothing about trading.
+
+### 8.4 Limitations
+
+- One host, WSL2, not CPU-pinned or isolated; CPU per record includes Python
+  interpreter work in both engines' producers. A dedicated-host repetition is in the
+  deferred-qualification handoff.
+- Queue-wait percentiles are bucket upper bounds (powers of two minus one), so H3's
+  Python result sits exactly on its bucket edge and would read differently with
+  finer buckets.
+- The Python burst workload was not generated as registered (8.2).
+- Software fixture records only; no serial device, no network transport, no disk
+  slower than the host's virtual disk.
+- One seed and eight rounds per cell; the intervals describe round-to-round variation
+  on this host, not variation across hosts.

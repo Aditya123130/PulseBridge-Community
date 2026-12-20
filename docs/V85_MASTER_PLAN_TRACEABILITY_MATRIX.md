@@ -35,8 +35,8 @@ Commits on `development/v8.5-low-latency-architecture`:
 | M11 | Stage timestamps T0–T5, instrumentation overhead | Partially implemented | Capture stage timing on both engines: admission → taken (queue wait), → written, → flushed, and fsync time, as log2 histograms with bounded percentiles; unavailable is `None`, never zero (`docs/CAPTURE.md`). Additive native exports `pb_engine_set_timing`, `pb_engine_stage_stats` (ABI 2 unchanged) | `test_capture_stage_timing.py`; 5 planted controls; ASan/UBSan and TSan contract | e824578 | Overhead on vs off (loopback, 16 runs each): native CPU/event −0.0%, Python +1.6%, both within run-to-run range (`m11/overhead` in the evidence store) | Transport T0–T5 (request written, received, classified, admitted) already exist per exchange as `write_us`/`wait_us`/`host_us`/`analysis_us`; joining them to capture stages per record is not done |
 | M12 | Overload and recovery policy | Implemented | Policy per queue: SDK handoff drops newest and counts; capture rejects and ends; replay blocks. Per-workload capacities, ownership and resource budget in `docs/V85_OVERLOAD_AND_RESOURCE_POLICY.md` | `test_overload_policy.py` (both engines × three wake policies, handoff and capture saturated together); capture contract (ENOSPC, slow and stalled writer, cancel, allocation failure, interpreter exit) under all three wake policies | 40e2a05 | Local full suite 1,305 OK at 40e2a05 | Power loss deferred (hardware); Python engine heap is not bounded by `max_pending_bytes` (documented) |
 | M13 | Performance workspace, Studio label | Implemented | `pi/static/studio.{html,js,css}`, `pi/studio_broker.py` | `tests/browser/studio.py`, `test_studio_broker` | 2b8bbef | [Frontend evidence](V85_FRONTEND_EVIDENCE_REPORT.md) | Version identity 8.5.0.devN awaits the owner. No recorded benchmark results in Studio |
-| M14 | Verification engineering | Partially implemented | `tools/dataplane_checks.py`, `tools/wheel_check.py`, `tests/capture_native_fixture.py` | Sanitizers with planted controls, mutation controls, differential | b30ee26, 0cdd01f | Hosted sanitizer and differential jobs at 0cdd01f | TSan on the capture wake paths, fuzz harness, invariant model, full matrix |
-| M15 | Research, workloads, hypothesis | Not implemented | — | — | — | — | Workloads and pre-registered hypothesis |
+| M14 | Verification engineering | Partially implemented | `tools/dataplane_checks.py`, `tools/wheel_check.py`, `tests/capture_native_fixture.py` | Sanitizers with planted controls, mutation controls, differential | b30ee26, 0cdd01f | Hosted sanitizer and differential jobs at 0cdd01f | TSan on the capture wake paths, invariant model, full matrix. Fuzz target `native/fuzz/dataplane_fuzz.cpp` (reference differential, planted-parser control) added; hosted libFuzzer job pending |
+| M15 | Research, workloads, hypothesis | Implemented (provisional host) | `tools/workload_study.py`, `docs/V85_RESEARCH_REPORT.md`, `docs/V85_ABLATION_STUDY.md` | 7 workloads incl. overload and labelled synthetic market; pre-registered H1–H4; Williams order; paired bootstrap CIs; `tests/test_workload_study.py` | ca6ee95 (registration) | 448 runs on WSL2: native H1–H4 hold; Python H1 fails (burst, D13); default unchanged | Dedicated-host repetition (deferred) |
 | M16 | Delivery, docs, distribution | Partially implemented | Node 24 action pins; license investigation | Workflow parse | b30ee26 | License: Apache-2.0 detected by the GitHub API | Docs set, wheel and sdist staging, hosted annotation check for Node 20 |
 
 ## Phases
@@ -48,8 +48,8 @@ Commits on `development/v8.5-low-latency-architecture`:
 | P2 | M06–M07 | Hosted-verified |
 | P3 | M08–M09 | Hosted CI pass at c00667c (runs 50614831634, 50614831588). Performance figures are this-host screens; formal performance on a dedicated host is deferred |
 | P4 | M10–M12 | M10, M12 implemented; M11 partial (per-record join of transport and capture timestamps) |
-| P5 | M13, workloads, docs | M13 implemented (2b8bbef); workloads (M15) in progress |
-| P6 | M14–M15 | Partial (M14) |
+| P5 | M13, workloads, docs | M13 implemented (2b8bbef); M15 study run and reported |
+| P6 | M14–M15 | M15 implemented; M14 partial |
 | P7 | M16, hosted qualification, release decision | Not started; stops at the owner's release-candidate decision |
 
 ## Deferred (never reported as passed)
