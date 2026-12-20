@@ -96,8 +96,23 @@ seed 85, `--wake default`):
 |---|---|---|---|---|
 | `a0/o2b/default-r1` | batching default only | 15.59 % | 17.21 % (fails 15 %) | 11.72 % |
 | `a0/o2b/default-r2` | plus template encoding and sizing | 15.45 % | 16.39 % (fails 15 %) | 12.04 % |
+| `a0/o2b/default-r3` | plus trimmed admission | 10.83 % | 14.41 % — **invalid**, see below | 14.51 % |
+| `a0/o2b/default-r4` | same code as r3 (commit 0c4dcbf) | 8.63 % | 15.22 % (fails 15 %) | 12.74 % |
 
-Python's CPU-overhead screens pass in both runs (upper bounds 22.82 % and 24.51 %, limit 30 %).
+Python's CPU-overhead screens pass in every run (upper bounds 18.75–24.51 %, limit 30 %).
+
+r3 ran while an unrelated BurstShield sanitizer and test run used the CPUs. Its own control arm
+shows it (`none-again` interval −7.99 to 9.13 %, against −2.07 to 3.06 % in r1), so it is kept
+but not counted (`a0/o2b/default-r3-INVALID.txt`). r4 had no such process. It fails by its own
+rule, but its median fell to 8.63 % while single rounds ranged from −61.6 % to +32.9 %,
+and r2 had rounds of +38.8 % and +50.9 % (with +39.1 % in its control). These look like host
+interference on this desktop WSL2 machine, not engine behaviour. The point estimates now sit
+well below 15 %, but on this host the upper bound is decided by noise.
+
+**Status.** The screen is **not met**. A pass is not claimed, and no run was selected or
+discarded for its result. How to settle it needs an owner decision: a single declared
+confirmatory run on a quiet host (counted whatever it shows), a larger declared round count
+(a change to the M08 run length), or more cost reduction.
 
 ## O3 / D18 — Python p99 against V8.4 at matched load
 
