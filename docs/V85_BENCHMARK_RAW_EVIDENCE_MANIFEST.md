@@ -25,6 +25,8 @@ file names each one with its size and SHA-256, so a copy can be checked against 
 | `perf-final/` | Same-day host-path comparison, V8.4 4898118 against b9a3b6f, two alternating passes | Performance comparison report §1–§2 |
 | `perf-final/stage-timing/` | Interleaved stage-timing ablation at b9a3b6f | Performance comparison report §2; defect register D18 |
 | `scripts/` | The scripts that produced the files above (`perf_compare.sh`, `ablate_stage_timing.sh`, `compat_v84_v85.sh`, `record_gaps.sh`, `perf_summary*.py`, `perf_integrity*.py`) | Reproduction |
+| `final-2b2ea5c/` | Failed job logs of candidate 1 and the V85-D19 timing measurement | Defect register D19; hosted CI report |
+| `final-13ec681/` | Candidate 2: job conclusions, annotation counts, fuzz log, qualification evidence (`summary/`, with its own SHA256SUMS) and the six distribution files (`dist/`) | Hosted CI report; distribution manifest; final go/no-go report |
 
 ## Files
 
@@ -149,3 +151,20 @@ file names each one with its size and SHA-256, so a copy can be checked against 
 | `scripts/record_gaps.sh` | 1,591 | `25da2a2750613637c3e5e5db6d44f067c298a0ae4cca2b1f68d854a06c915d6f` |
 | `scripts/perf_summary.py` | 1,413 | `a8f2bc3b83d9b57e34532e91de587518d9bf88c66cfc1807f56830544c83c9d5` |
 | `scripts/perf_integrity.py` | 1,980 | `a61fbed3d9ea549ea4f5ec66a927f840a7841efc1021fc807009ec3826cecf83` |
+| `final-2b2ea5c/arm64.log` | 282,297 | `dd18399369a3e5afe7ef3b211616de5f88a0b0089551a472e35285ca800ce8a4` |
+| `final-2b2ea5c/d19-first-write.json` | 71 | `d7aa736c80fdbe39fcf5eb4fce807ae45cc3b983a380bc9296db9503caa09049` |
+| `final-2b2ea5c/verify313.log` | 299,734 | `186723b0afeb6806ea4170a1b6f82304e1eb468aef45dac70b7ed1b21ab9f821` |
+| `final-13ec681/jobs.txt` | 2,418 | `fe6301921254cd2404972181363e2c616c27c2a432f15e274c5fbc3cc36fd3c5` |
+| `final-13ec681/node20.txt` | 1,648 | `e842319b925109194cc4178fc43613fc6f70fc820ea74bad96408ae34b136f65` |
+| `final-13ec681/fuzz.log` | 21,247 | `922bfc74ac8d6dc7086c31d45359c92feb70c9d14a5676b0d015906da4d68838` |
+| `final-13ec681/summary/SHA256SUMS.txt` | 11,441 | `e9db99a0c9c247c0f99c6e563c818520079f82733582f39ff7335854aeb3ea76` |
+| `final-13ec681/summary/summary.json` | 575 | `647727eb1d7b9e1ce000d7cd021a3b3aed675a0f12b8514db152cea8f2ac517e` |
+| `final-13ec681/dist/qualification-dist-aarch64/pulsebridge_community-8.4.0-py3-none-any.whl` | 198,139 | `cf4b37a7e67ec8694cb46a39f4270f8cf88dea6ba35624a7c67743b1a8ca3c49` |
+| `final-13ec681/dist/qualification-dist-aarch64/pulsebridge_community-8.4.0-py3-none-manylinux_2_28_aarch64.whl` | 366,096 | `f9a4bc89e191f8b3a860db0ac09e8641cbd8a2da6cc0cfe043d01e379271607b` |
+| `final-13ec681/dist/qualification-dist-x86_64/pulsebridge_community-8.4.0-py3-none-any.whl` | 198,139 | `826f954add18a6f74da7f8118501ce152cdbcde5eb468ff55e344dcb539c305d` |
+| `final-13ec681/dist/qualification-dist-x86_64/pulsebridge_community-8.4.0-py3-none-manylinux_2_28_x86_64.whl` | 369,715 | `78b36635de25d0e410a6db8dd2f69df162f563b69c68a20b8062e9debf1d3397` |
+| `final-13ec681/dist/qualification-dist-aarch64/pulsebridge_community-8.4.0.tar.gz` | 1,016,473 | `5ed5971bdafc7a8bfb7ac64b3fd2ddb1537fb491508faad61bd6044180021a0c` |
+| `final-13ec681/dist/qualification-dist-x86_64/pulsebridge_community-8.4.0.tar.gz` | 1,016,577 | `8e8d16485e4ed0d8a3263651660d0544effcc4f479bc0a26ff92200de320ba70` |
+| `m16-node20-b9a3b6f.txt` | 1,221 | `249ed7e1b23e3be15822c14fdeca884adba02896cab92afdf87996df85f38f11` |
+| `m16-license-api.txt` | 38 | `f276a4f9c79a9453d5348d82d5ee2d3c2b0e060d80baf4e55c81a461247b3f0a` |
+| `scripts/d19_first_write.py` | 922 | `1c200b7417e9fc069d2f8ba76b76409a11977564f46b2de6b3a9a2a55acded84` |

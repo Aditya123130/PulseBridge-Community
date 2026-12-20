@@ -35,16 +35,18 @@ go/no-go report, which is written at the release-candidate decision.
 | ddf9d39 | **failure** (50623351097) | **failure** (50623351163) | D14 (not yet fixed), and V85-D15: the fuzz control's pattern was not applied |
 | 2b95e38 | success (50624486616) | cancelled (50624486650) | D12, D14, D15 fixed. The fuzz control was detected, and the generated inputs passed. The 15-minute step was cancelled at 899 s by the next push |
 | b9a3b6f | success (50626053592) | success (50626053671) | Every job passed, including 15 minutes of fuzzing (5,932,772 executions in 901 s) |
+| 2b2ea5c (candidate 1) | **failure**: push 50629703466 (`verify (3.13)`), dispatch 50629831455 (`arm64`) | success (50629703434) | V85-D19: a test waited 5 s for a record that a 5 s budget may hold. Software qualification 50629828524 passed in full |
+| 13ec681 (candidate 2) | success: push 50637485191, dispatch 50637490188 (`arm64` and five firmware profiles) | success (50637485125) | D19 fixed. Software qualification 50637486961 passed in full (section below) |
 
 All run numbers are GitHub Actions run IDs in `Aditya123130/PulseBridge-Community`.
 
 ## Findings by kind
 
 - **Product defects found by hosted CI:** none. Every hosted failure was in a test, a
-  check, CI configuration or the commit process (D01, D09, D12, D14, D15, D16).
+  check, CI configuration or the commit process (D01, D09, D12, D14, D15, D16, D19).
 - **Verification that hosted CI strengthened:**
-  - D09 and D12 were checks that depended on scheduling. A slow sanitized runner exposed
-    them, and both checks now assert only what the engine promises.
+  - D09, D12 and D19 were checks that depended on scheduling. Slow runners exposed
+    them, and each check now asserts only what the engine promises.
   - D12 was the more serious: a planted defect went undetected. It is fixed, and the
     control has been detected on every later run.
 - **Process:**
@@ -54,10 +56,31 @@ All run numbers are GitHub Actions run IDs in `Aditya123130/PulseBridge-Communit
 ## Node 20 annotations and licence detection (M16)
 
 - All actions are pinned by full commit SHA to their Node 24 releases (b30ee26). The
-  annotation counts from hosted runs are kept as raw evidence (`m16-node20-*.txt`), and
-  will be summarized in the distribution manifest.
+  annotation counts are in the [distribution manifest](V85_DISTRIBUTION_MANIFEST.md#4-node-20-annotations).
 - The GitHub API reports the repository licence as Apache-2.0. The licence text is
   unchanged.
+
+## Qualification of candidate 13ec681
+
+Every job named `expected_commit` 13ec681183652a3cbeafb82ed822fdb45b52970d and refused any
+other checkout. The evidence summary reports `required_stages_passed: true`, and its
+117 checksums verify.
+
+| Stage | Result |
+|---|---|
+| Suite, Python 3.10 to 3.14, native required | 1,315 tests, OK on each version |
+| Native engine, g++ and clang++ | 71 of 71 planted defects detected with each compiler; sanitizers clean |
+| Data plane (development checks), g++ and clang++ | 11 of 11 planted defects detected with each compiler |
+| Differential | 10 shards of 1,000 seeds, all OK |
+| Fuzzing (development checks) | Planted control detected ("mismatch: error counters"); 20,000 generated inputs with no mismatch; libFuzzer, 4,766,095 executions in 901 s |
+| Capture files, 8.3.0 and the candidate | Each reads the other's files as complete and integrity-verified |
+| Static and supply chain | ruff, pyright, repository integrity; pip-audit 0 vulnerabilities; bandit 0 high or medium severity |
+| E1 endurance, one hour per engine | Passed on both. Growth after warm-up 0.37 MiB (native), 0.20 MiB (Python) |
+| Wheels, x86_64 and aarch64 | Built, inspected and installed. See the [distribution manifest](V85_DISTRIBUTION_MANIFEST.md) |
+| Provenance | Not run, by decision: the files are still named 8.4.0 (owner decision) |
+| ARM64 suite (native `ubuntu-24.04-arm` runner) and ESP32 firmware, five profiles | Passed (dispatch run 50637490188) |
+
+The release decision is in the [final go/no-go report](V85_FINAL_GO_NO_GO_REPORT.md).
 
 ## Not covered by hosted CI
 
