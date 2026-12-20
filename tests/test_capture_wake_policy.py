@@ -70,6 +70,12 @@ class ConfigTests(unittest.TestCase):
                         parse(bad)
 
 
+# The lifecycle record queued at creation may be held for the whole budget, so a test
+# that uses a 5 s budget waits for it with 5 s of scheduling margin on top (V85-D19:
+# a 5 s wait raced the 5 s hold and lost on loaded hosted runners).
+HELD_LIFECYCLE_WAIT_S = 10
+
+
 class WakeContract:
     """Mixed into one TestCase per engine."""
     def create(self, path, config):
@@ -189,7 +195,7 @@ class WakeContract:
     def test_stop_writes_a_partial_batch_at_once(self):
         """The budget (5 s) is twice the allowed stop time, so a stop that waits for it fails."""
         handle = self.make(wake_policy='batch', wake_batch_records=1000, wake_budget_s=5, flush_interval_s=5)
-        self.assertEqual(self.wait_written(handle, 1, 5), 1)
+        self.assertEqual(self.wait_written(handle, 1, HELD_LIFECYCLE_WAIT_S), 1)
         for index in range(3):
             self.offer(handle, index)
         started = time.monotonic()
@@ -226,7 +232,7 @@ class WakeContract:
         """Half the record limit wakes the writer long before the 5 s budget would."""
         handle = self.make(wake_policy='batch', wake_batch_records=1000, wake_budget_s=5, flush_interval_s=5,
                            max_pending_records=32)
-        self.assertEqual(self.wait_written(handle, 1, 5), 1)
+        self.assertEqual(self.wait_written(handle, 1, HELD_LIFECYCLE_WAIT_S), 1)
         for index in range(16):
             self.assertTrue(self.offer(handle, index))
         self.assertEqual(self.wait_written(handle, 17, 2.5), 17)
@@ -238,7 +244,7 @@ class WakeContract:
     def test_pressure_by_bytes(self):
         handle = self.make(wake_policy='batch', wake_batch_records=1000, wake_budget_s=5, flush_interval_s=5,
                            max_pending_bytes=8192)
-        self.assertEqual(self.wait_written(handle, 1, 5), 1)
+        self.assertEqual(self.wait_written(handle, 1, HELD_LIFECYCLE_WAIT_S), 1)
         admitted = 0
         while handle.status().pending_bytes * 2 < 8192:
             self.assertTrue(self.offer(handle, admitted))
@@ -348,7 +354,7 @@ class NativeWakeTests(WakeContract, unittest.TestCase):
     def test_a_new_policy_never_holds_records_admitted_before_it(self):
         """V85-D06: the header, queued by pb_engine_start, was held for the new 5 s budget."""
         handle = self.make(wake_policy='batch', wake_batch_records=1000, wake_budget_s=5, flush_interval_s=5)
-        self.assertEqual(self.wait_written(handle, 1, 5), 1)
+        self.assertEqual(self.wait_written(handle, 1, HELD_LIFECYCLE_WAIT_S), 1)
         self.assertTrue(self.offer(handle, 0))
         deadline = time.monotonic() + 5  # Wait until the writer is holding the record.
         while handle.wake_counters()['held_waits'] < 1 and time.monotonic() < deadline:
