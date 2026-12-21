@@ -7,11 +7,11 @@ Local results from the development laptop (WSL2, g++ 15.2, Python 3.14). Hosted 
 
 | | Stage A1 | Stage A2 |
 |---|---|---|
-| Tests | 1,403 | **1,418** |
+| Tests | 1,403 | **1,419** |
 | Failed | 0 | 0 |
 | Skipped | 0 | 0 |
 
-The difference is 14 tests in `tests/test_serial_native.py` and one new test in
+The difference is 15 tests in `tests/test_serial_native.py` and one new test in
 `tests/test_runtime_native.py`. No test was removed. Tests that expected `ENOTSUP` for a serial
 config now expect the serial transport. Ruff and Pyright are clean.
 
@@ -45,7 +45,7 @@ No sanitizer report is suppressed.
 |---|---|
 | `a2/tools-1` | Planted defects, invalid: the unchanged copy exceeded its time limit on the busy machine |
 | `a2/tools-2` | 27 of 30 detected. The three others are explained in the [control report](V85_A2_NEGATIVE_CONTROL_REPORT.md) |
-| `a2/gate` | Full suite: 1 of 1,418 failed, an older test with a race ([A2-T7](V85_A2_DEFECT_REGISTER.md)). Corrected; `a2/gate-2` is the qualifying run |
+| `a2/gate` | Full suite: 1 of 1,418 failed, an older test with a race ([A2-T7](V85_A2_DEFECT_REGISTER.md)). Corrected. `a2/gate-2` and `a2/gate-3` passed with 1,418 tests; `a2/gate-4` is the run of the qualified source |
 | `a2/gate-pre-stopped` | Full suite, stopped to correct a benchmark source (A2-T5) |
 | `a2/measure/m1*` | Measurement stopped because of defect A2-02 |
 

@@ -62,7 +62,7 @@ class Replay:
 
     def __init__(self, clock):
         self.clock, self.written = clock, []
-        self.chunks, self.result = [], ACCEPTED
+        self.chunks, self.result, self.lost = [], ACCEPTED, False
 
     def open(self, stop): pass
     def configure(self, baud): pass
@@ -71,6 +71,8 @@ class Replay:
 
     def write(self, data, timeout, stop):
         self.written.append(bytes(data).hex())
+        if self.lost:
+            raise OSError(errno.EIO, 'the native write failed here')
         return len(data)
 
     def read(self, maximum, timeout, stop):
@@ -106,7 +108,9 @@ def replay(session):
                     received += b''.join(device.chunks)
                     (*counts, gap, boot_changes, reads, bytes_rx, bytes_tx) = exchange['n']
                     facts = (reads, bytes_rx, bytes_tx)
-                    if facts != (len(device.chunks), sum(map(len, device.chunks)), 14):
+                    # A device that hung up after the last exchange timed out: the request cannot be written.
+                    device.lost = facts == (0, 0, 0) and exchange['r'] == ABANDONED
+                    if facts != (len(device.chunks), sum(map(len, device.chunks)), 0 if device.lost else 14):
                         raise AssertionError(f'{where}: reads and bytes {facts}')
                     errors, gaps, resets = Counter(state.errors), state.sequence_gaps, state.resets
                     try:
@@ -227,6 +231,22 @@ class DifferentialTests(SerialCase):
                          'link_lost', 'wrapped'):
                 self.assertGreater(seen[kind], 0, kind)
         print(f'serial differential: {json.dumps(seen, sort_keys=True)}', file=sys.stderr)
+
+    def test_a_request_that_cannot_be_written(self):
+        # Depends on timing in a real session, so a recorded one is changed.
+        for line in check('--differential', 1, 200):
+            session = json.loads(line)
+            last = session['exchanges'][-1]
+            if last['r'] == ABANDONED and not last['c']:
+                break
+        self.assertEqual(last['n'][-3:], [0, 0, 14])
+        replay(session)
+        last['n'][-1] = 0
+        self.assertEqual(replay(session)['abandoned'], 1)
+        accepted = next(e for e in session['exchanges'] if e['r'] == ACCEPTED)
+        accepted['n'][-1] = 0  # Only the end of a session may lack its request.
+        with self.assertRaisesRegex(AssertionError, 'reads and bytes'):
+            replay(session)
 
     def test_every_split_of_a_reply(self):
         [line] = check('--splits')

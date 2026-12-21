@@ -25,6 +25,7 @@ had written no result.
 | A2-T6 | The waiting script for hosted runs had no time limit | Stage A1 | [Reconciliation](V85_A1_FINAL_CI_RECONCILIATION.md) |
 | A2-T7 | An older test of the fault replay gave a worker 10 ms to reach a point and failed once on a busy machine: `test_failed_context_entry_cancels_owned_worker_without_waiting_for_io` | Full suite, run `a2/gate` | The deadline now passes only when the worker is there. With a worker delayed by 50 ms the old test fails 3 of 3 times, the new one passes; 40 more runs pass. No assertion changed |
 | A2-T8 | The hosted check of the baseline tool failed: it needs the packaged data plane library, which that job did not build. Hidden locally, where the library is installed | Hosted run 50853879656 | The job builds it first. Reproduced and corrected in a clean export |
+| A2-T9 | The differential test failed for seeds 1612 and 3327 on two hosted runners. They stalled beyond the reply timeout just before the device hung up, so the next request could not be written. The transport reported `link_lost`, `EIO`, which is right; the comparison knew only a lost reply | Hosted run 50856436764 | The replay lets the Python write fail in the same place, and only at the end of a session. With a simulated stall the old test fails in 29 of 400 sessions, both seeds included, and the new one in none. New test `test_a_request_that_cannot_be_written` |
 
 ## Carried
 
