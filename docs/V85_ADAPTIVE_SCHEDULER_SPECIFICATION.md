@@ -1,5 +1,9 @@
 # V8.5 capture writer wake policy: specification and queue contract
 
+> **Later change (stage A0, commit 0c4dcbf):** the owner chose option B. The Python engine now defaults to
+> `batch` (64 records, 10 ms); the native engine keeps `immediate`. This document describes the
+> state before that. See the [O2 findings](V85_A0_O2_D18_FINDINGS.md).
+
 Status: implemented in both capture engines, opt-in. The default stays `immediate`, the V8.4
 behaviour. Changing the default needs owner approval (master plan M08 gate). `adaptive` is
 experimental. Measurements: [V85_CAPTURE_BOTTLENECK_ANALYSIS.md](V85_CAPTURE_BOTTLENECK_ANALYSIS.md).

@@ -37,6 +37,14 @@ go/no-go report, which is written at the release-candidate decision.
 | b9a3b6f | success (50626053592) | success (50626053671) | Every job passed, including 15 minutes of fuzzing (5,932,772 executions in 901 s) |
 | 2b2ea5c (candidate 1) | **failure**: push 50629703466 (`verify (3.13)`), dispatch 50629831455 (`arm64`) | success (50629703434) | V85-D19: a test waited 5 s for a record that a 5 s budget may hold. Software qualification 50629828524 passed in full |
 | 13ec681 (candidate 2) | success: push 50637485191, dispatch 50637490188 (`arm64` and five firmware profiles) | success (50637485125) | D19 fixed. Software qualification 50637486961 passed in full (section below) |
+| b228ee9 (documents) | success (50646022287) | success (50646022326) | — |
+| aad66d9 (A0, version 8.5.0.dev1) | success (50648583796) | success (50648583788) | — |
+| c1dcb3f (A0) | success (50652709129) | success (50652709230) | Last fully green commit before option B |
+| 0c4dcbf (A0, option B) | **failure** (50660695714) | cancelled (50660695682) | V85-D20: pyright errors stopped all five `verify` jobs before the suite. V85-D21: `native-capture (3.14, clang++)`, 2 failures |
+| 33da300 (A0, documents) | **failure** (50661239501) | **failure** (50661239525) | D20 again. D21: the 3.14 suite, 3 failures |
+| a2d0a9f (A0, documents) | **failure** (50663970357) | cancelled (50663970377) | D20 again |
+| 67c455f (A0, documents) | **failure** (50664195585) | **failure** (50664195579) | D20 again. D21: the 3.14 suite, 1 failure |
+| de2de73 (A0, typing fix) | **failure** (50738045365) | success (50738045313) | D20 fixed: pyright passed in every `verify` job. D21: `verify (3.14)`, 3 failures, whose printed status shows the cause. Every other job that ran passed; `arm64` and `target-firmware` were skipped |
 
 All run numbers are GitHub Actions run IDs in `Aditya123130/PulseBridge-Community`.
 

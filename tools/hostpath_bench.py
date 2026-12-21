@@ -287,7 +287,7 @@ def main(argv=None):
     parser.add_argument('--malformed-every', type=int, default=0)
     parser.add_argument('--allocations', action='store_true')
     parser.add_argument('--wake', type=parse_wake, default=None, metavar='POLICY[:RECORDS[:BUDGET_US]]',
-                        help='capture writer wake policy (default: the CaptureConfig default, immediate)')
+                        help='capture writer wake policy (default: the engine default)')
     parser.add_argument('--stage-timing', choices=('on', 'off'), default='on',
                         help='capture stage timing (V8.5 M11); off measures its overhead')
     parser.add_argument('--rate', type=float, default=0,

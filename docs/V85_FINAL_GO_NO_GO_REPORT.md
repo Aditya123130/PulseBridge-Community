@@ -1,5 +1,9 @@
 # V8.5 final go/no-go report
 
+> **Later change (stage A0, commit 0c4dcbf):** the owner chose option B. The Python engine now defaults to
+> `batch` (64 records, 10 ms); the native engine keeps `immediate`. This document describes the
+> state before that. See the [O2 findings](V85_A0_O2_D18_FINDINGS.md).
+
 **Status: stopped at the owner's release-candidate decision.** Nothing has been merged,
 tagged, released or published.
 

@@ -1,5 +1,9 @@
 # V8.5 research report (M15): writer wake policies under realistic arrivals
 
+> **Later change (stage A0, commit 0c4dcbf):** the owner chose option B. The Python engine now defaults to
+> `batch` (64 records, 10 ms); the native engine keeps `immediate`. This document describes the
+> state before that. See the [O2 findings](V85_A0_O2_D18_FINDINGS.md).
+
 Status: **pre-registered**. Sections 1–7 were committed before any study data was collected.
 Results, deviations and conclusions are added below them and do not change them.
 
@@ -231,3 +235,29 @@ the registration flagged runs were kept, so H1 is reported as failed, not exclud
   slower than the host's virtual disk.
 - One seed and eight rounds per cell; the intervals describe round-to-round variation
   on this host, not variation across hosts.
+
+## 9. Burst workload repeated in stage A0
+
+The burst workload was run again at de2de73 on an idle machine, with the same design: both engines,
+four arms, eight rounds, seed 8515. The rule was set before the run: V85-D13 closes only if no
+Python run is flagged late. Section 8 stays as the result of the registered study.
+
+Share of arrivals offered more than 1 ms late, median of 8 runs (range):
+
+| Arm | Python, M15 study | Python, repeated | Native, repeated |
+|---|---|---|---|
+| immediate | 46 % (37 to 52) | 0.6 % (0.1 to 2.9) | 0 % (at most 0.1) |
+| batch:16:2000 | 45 % (40 to 49) | 0.6 % (0.2 to 1.5) | 0 % (at most 0.2) |
+| batch:64:10000 (Python default) | 43 % (38 to 46) | 13.9 % (11.7 to 15.6) | 0 % (at most 0.1) |
+| adaptive:64:10000 | 48 % (40 to 51) | 9.7 % (8.9 to 10.3) | 0 % (at most 0.1) |
+
+- **V85-D13 stays open.** The Python producer follows the schedule much more closely, because
+  admission is cheaper since 0c4dcbf, but not in every run.
+- **The arms are now different.** The two arms with a 10 ms budget are later than the other two.
+  Their writer takes long runs of records while the burst is still arriving, and it holds the
+  interpreter lock for part of that time.
+- **H1 for this cell still fails on Python.** Adaptive against immediate: wakes per record 0.636
+  (95 % interval 0.58 to 0.66), CPU per record 0.925 (0.91 to 0.93). In the study both were above 1.
+  On the native engine H1 holds again: 0.309 and 0.717.
+- **Consequence.** A 50 µs arrival process needs a native producer. That becomes possible with the
+  runtime proposed for stage A1.

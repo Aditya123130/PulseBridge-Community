@@ -184,3 +184,53 @@ percentile bootstrap (20,000 resamples, seed 840204). All blocks count.
 
 p50, p99.9, CPU per event, late counts and the capture-off arm are reported beside it. Batching may
 move the latency of the capture itself (admission to write), which this host p99 does not include.
+
+### Result of the re-measurement
+
+Run once at de2de73 on 2026-12-21, 06:05 to 06:20 UTC. All 12 pairs count. Every event was accepted
+and every capture is complete.
+
+| Python capture, 3,000 events/s | V8.4 | V8.5, timing on | V8.5, timing off |
+|---|---|---|---|
+| p99, median of blocks | 336.7 µs | 275.1 µs | 275.6 µs |
+| p99 ratio to V8.4 (one-sided 95 % bounds) | — | **0.795** (0.747 to 0.855) | 0.808 (0.741 to 0.922) |
+| p50, median of blocks | 130.2 µs | 145.4 µs | 146.0 µs |
+| p50 ratio to V8.4 (bounds) | — | **1.116** (1.114 to 1.120) | 1.130 (1.117 to 1.135) |
+| CPU per event, ratio to V8.4 (bounds) | — | 0.863 (0.858 to 0.871) | 0.868 (0.858 to 0.879) |
+
+**Verdict under the declared rule: no regression.** The upper bound, 0.855, is below 1.00.
+
+- **Cause.** The gap was 8 % before 0c4dcbf and is gone after it. That commit made the Python writer
+  wake in batches and shortened admission. This supports the explanation that the tail came from a
+  writer waking for each record and competing for the interpreter lock. The section
+  below separates the two changes.
+- **p50 is worse.** With capture on, the median host path is about 15 µs slower than in V8.4. It was
+  not slower before 0c4dcbf (ratio 0.992). This is registered as V85-D22.
+- **Load.** The run started on an idle machine, but other builds on it resumed during pass 1.
+  Their mean load, in percent of one CPU, was:
+
+  | Pass | V8.4 | V8.5, timing on | V8.5, timing off |
+  |---|---|---|---|
+  | 1 | 30 | 11 | 140 |
+  | 2 | 197 | 189 | 111 |
+
+  In pass 1 V8.4 had somewhat more load than V8.5 with timing on; in pass 2 the load was similar.
+  V8.5 has the lower p99 in all 12 pairs, so the load does not explain the verdict. It does make the absolute values less reliable.
+- **Limits.** One WSL2 laptop, one rate, a loopback device. It is not a formal performance result.
+
+### Batching against immediate in the same code (V85-D22)
+
+An exploratory comparison at de2de73 on an idle machine, with Python capture at 3,000 events/s. Only
+the wake policy differs. 8 pairs of 15,000 events, in alternating order (`a0/d22-p50/`).
+
+| Policy | p50 | p99 | CPU per event |
+|---|---|---|---|
+| `immediate` | 127.8 µs | 313.1 µs | 349.0 µs |
+| `batch:64:10000` (Python default) | 142.8 µs | 250.4 µs | 287.5 µs |
+
+- Batching raises p50 in every pair (5 to 22 %) and lowers p99 in every pair (10 to 23 %).
+- With `immediate`, p50 is at the V8.4 level. So the batching default causes the p50 increase, and most of the p99 gain.
+- The likely mechanism is not proven: a batch keeps the writer busy for longer without a pause, and
+  events that arrive meanwhile share the interpreter lock with it.
+- This is the cost of owner decision O2, option B. That decision was made for capture throughput
+  loss, before this p50 cost was known. `wake_policy='immediate'` avoids it.

@@ -262,13 +262,16 @@ class EngineContract:
             self.assertEqual(len(records) - 2, s.written)
 
     def test_concurrent_producers_status_and_stop(self):
+        # Four producers offer at most 12,000 records of about 530 bytes, below the 8 MiB limit even
+        # if the writer never runs before stop() does. Without the bound, a starved writer and a late
+        # stop() end the capture with byte_limit, as specified (V85-D21; next test).
         for attempt in range(10):
             handle = self.make(max_pending_records=65536)
             admitted, stop = [0] * 4, threading.Event()
 
             def produce(slot):
                 i = 0
-                while not stop.is_set() and self.offer(handle, row(i)):
+                while i < 3000 and not stop.is_set() and self.offer(handle, row(i)):
                     admitted[slot] += 1
                     i += 1
 
@@ -288,6 +291,27 @@ class EngineContract:
             self.assertEqual(s.admitted, sum(admitted) + 1)
             self.assertEqual(s.complete, attempt % 2 == 0, s)  # The status names the cause.
             self.check_file(self.path)
+
+    def test_concurrent_producers_past_the_byte_limit_end_the_capture(self):
+        handle = self.make(max_pending_records=65536, max_pending_bytes=4096)
+        admitted, deadline = [0] * 4, time.monotonic() + 20
+
+        def produce(slot):
+            while time.monotonic() < deadline and self.offer(handle, row(admitted[slot])):
+                admitted[slot] += 1
+        threads = [threading.Thread(target=produce, args=(n,)) for n in range(4)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(30)
+            self.assertFalse(t.is_alive())
+        s = handle.wait(timeout=10)
+        self.coherent(s)
+        self.assertEqual((s.primary_error, s.complete, s.pending), ('byte_limit', False, 0), s)
+        self.assertEqual(s.admitted, sum(admitted) + 1)
+        self.assertGreaterEqual(s.rejected, 1)
+        self.assertLessEqual(s.high_water_bytes, 4096)
+        self.check_file(self.path)
 
     def test_concurrent_waiters_all_return(self):
         handle = self.make()

@@ -53,9 +53,13 @@ not used, are in the capture status, `capture engines` and Studio.
 
 ## Defaults
 
-V8.5 changes no default that affects what is captured, accepted or rejected:
-- the wake policy stays `immediate`. Changing it is an owner decision, and the evidence is
-  in the [architecture decision](V85_CAPTURE_ARCHITECTURE_DECISION.md);
+V8.5 changes one default, by owner decision (stage A0, option B):
+- the Python engine's writer wakes in batches (64 records, 10 ms) instead of per record. The
+  native engine keeps `immediate`. Record order, file format, accounting, limits, sync and
+  footer rules are unchanged. A record may reach the operating system up to 10 ms later than in
+  V8.4, so a crash of the process can lose up to 10 ms more of unflushed records.
+  `wake_policy='immediate'` restores the V8.4 timing. The evidence is in the
+  [O2 findings](V85_A0_O2_D18_FINDINGS.md);
 - queue limits (1,024 records, 8 MiB) and the flush interval are unchanged.
 
 Stage timing is on by default. It adds counters, not records. Its cost is measured in the

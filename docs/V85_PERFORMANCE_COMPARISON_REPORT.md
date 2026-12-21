@@ -1,5 +1,9 @@
 # V8.5 performance comparison report
 
+> **Later change (stage A0, commit 0c4dcbf):** the owner chose option B. The Python engine now defaults to
+> `batch` (64 records, 10 ms); the native engine keeps `immediate`. This document describes the
+> state before that. See the [O2 findings](V85_A0_O2_D18_FINDINGS.md).
+
 V8.4 (4898118, `v8.4.0`) against the V8.5 head (b9a3b6f), measured on the same host on
 the same day.
 

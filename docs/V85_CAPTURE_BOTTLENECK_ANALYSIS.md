@@ -1,5 +1,9 @@
 # V8.5 capture bottleneck analysis and architecture decision (M08/M09)
 
+> **Later change (stage A0, commit 0c4dcbf):** the owner chose option B. The Python engine now defaults to
+> `batch` (64 records, 10 ms); the native engine keeps `immediate`. This document describes the
+> state before that. See the [O2 findings](V85_A0_O2_D18_FINDINGS.md).
+
 Status: **provisional**. These are local measurements on one WSL2 laptop (16 logical CPUs).
 They are not formal results: dedicated-host measurement is deferred, see the
 [traceability matrix](V85_MASTER_PLAN_TRACEABILITY_MATRIX.md). All raw files are listed in the

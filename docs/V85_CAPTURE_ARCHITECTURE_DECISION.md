@@ -30,7 +30,7 @@ the cost.
 |---|---|---|
 | D1 | Keep the bounded, mutex-protected queue, the single writer thread and the V8.4 file format. Replay, ordering, accounting, sync, footer and terminal behaviour are unchanged. | Adopted |
 | D2 | Add writer wake policies `batch` and `adaptive` to both engines, as opt-in `CaptureConfig` fields. The producer-side notify reduction applies to every policy, and changes nothing for `immediate`. | Adopted |
-| D3 | The default wake policy stays `immediate`. | Adopted. Changing it is an **owner decision**; the M15 study supports keeping it (below). |
+| D3 | The default wake policy depends on the engine: `batch` (64 records, 10 ms) for Python, `immediate` for native. | Changed by the owner in stage A0 (O2, option B). Until 0c4dcbf both engines used `immediate`. See the [O2 findings](V85_A0_O2_D18_FINDINGS.md). |
 | D4 | The capture ABI stays at version 2. V8.5 adds four functions with size-checked structs: `pb_engine_set_wake`, `pb_engine_wake_stats`, `pb_engine_set_timing` and `pb_engine_stage_stats`. It changes no existing function or struct. A library without them is reported `incompatible` before a capture starts; `auto` then selects the Python engine, and an explicit `native` raises. | Adopted (M10) |
 | D5 | The engine is chosen once, before the output file exists. A running capture never changes engine, and a failure inside an engine is reported, not retried. | Unchanged from V8.4 (`pi/capture_selection.py`) |
 | D6 | Overload ends the capture, never acquisition. A full queue rejects the record with `queue_limit` or `byte_limit`. | Unchanged; specified in M12 |
@@ -84,7 +84,7 @@ Hosted results are in [V85_HOSTED_CI_REPORT.md](V85_HOSTED_CI_REPORT.md).
 
 ## Open owner decisions
 
-1. Whether to change the default wake policy. The evidence supports keeping `immediate`.
+1. Decided in stage A0: the Python engine defaults to `batch`, the native engine keeps `immediate`.
 2. Whether to accept the Python fallback's throughput gap, 15.3 % median with a 17.6 %
    upper bound, against the mandatory 15 % screen. The alternative is to require the native
    engine wherever the screen applies.

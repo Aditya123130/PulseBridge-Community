@@ -1,5 +1,9 @@
 # V8.5 ablation study: what each part of the adaptive wake policy contributes
 
+> **Later change (stage A0, commit 0c4dcbf):** the owner chose option B. The Python engine now defaults to
+> `batch` (64 records, 10 ms); the native engine keeps `immediate`. This document describes the
+> state before that. See the [O2 findings](V85_A0_O2_D18_FINDINGS.md).
+
 This study reads the same 448 runs as the research report
 ([V85_RESEARCH_REPORT.md](V85_RESEARCH_REPORT.md), section 8). Those runs were taken
 at commit ca6ee95 with the registered harness `tools/workload_study.py`. No other runs
