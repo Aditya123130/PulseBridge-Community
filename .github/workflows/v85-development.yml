@@ -1,6 +1,6 @@
 name: V8.5 development checks
 
-# Hosted checks for the V8.5 native data plane on its development branch. Results
+# Hosted checks for the V8.5 native data plane and runtime on its development branch. Results
 # are "hosted-verified" development evidence: shared runners are not a controlled
 # host, so nothing here is a performance acceptance, and nothing here is a release
 # qualification (that stays in software-qualification.yml). It never publishes.
@@ -76,6 +76,96 @@ jobs:
         with:
           name: v85-evidence-dataplane-${{ matrix.compiler }}
           path: evidence/
+          if-no-files-found: error
+          retention-days: 14
+
+  runtime:
+    name: Native runtime ${{ matrix.check }} with ${{ matrix.target.compiler }} on ${{ matrix.target.machine }}
+    runs-on: ${{ matrix.target.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [tests, defects, sanitizers]
+        target:
+          - {compiler: g++, machine: x86_64, runner: ubuntu-24.04}
+          - {compiler: clang++, machine: x86_64, runner: ubuntu-24.04}
+          - {compiler: g++, machine: aarch64, runner: ubuntu-24.04-arm}
+    env:
+      CXX: ${{ matrix.target.compiler }}
+      PB_TEST_REQUIRE_NATIVE: '1'
+      OUT: evidence/runtime-${{ matrix.check }}-${{ matrix.target.compiler }}-${{ matrix.target.machine }}
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8  # v5.0.0 (node24)
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@e797f83bcb11b83ae66e0230d6156d7c80228e7c  # v6.0.0 (node24)
+        with:
+          python-version: '3.12'
+      - run: python -m pip install '.[test]'
+      - name: Identify the machine and compiler
+        run: |
+          mkdir -p "$OUT"
+          test "$(uname -m)" = '${{ matrix.target.machine }}'
+          { git rev-parse HEAD; uname -a; "$CXX" --version; } | tee "$OUT/environment.txt"
+      - name: Planted defects or sanitizers, each with its controls
+        if: matrix.check != 'tests'
+        run: python tools/runtime_checks.py --only '${{ matrix.check }}' --out "$OUT" 2>&1 | tee "$OUT/${{ matrix.check }}.log"
+      - name: Strict build of the library, the program and the C consumer
+        if: matrix.check == 'tests'
+        run: |
+          python - "$PWD/runtime-build" <<'PY' 2>&1 | tee "$OUT/build.log"
+          import hashlib, sys
+          from pathlib import Path
+          sys.path.insert(0, '.')
+          from tests import runtime_native_fixture as fixture
+          directory = Path(sys.argv[1])
+          library, program = fixture.builder().build_runtime(directory)
+          consumer = fixture.build_consumer(directory / 'runtime_consumer', library)
+          for path in (library, program, consumer):
+              print(hashlib.sha256(path.read_bytes()).hexdigest(), path.name)
+          PY
+          for file in libpulsebridge_runtime.so pulsebridge-runtime; do
+            readelf -W -d "runtime-build/$file" | tee "$OUT/$file.dynamic.txt"
+          done
+      - name: Runtime tests and lifecycle model (200 seeds)
+        if: matrix.check == 'tests'
+        run: PB_TEST_RUNTIME_SEEDS=200 python -m unittest -v tests.test_runtime_native 2>&1 | tee "$OUT/tests.log"
+      - name: Clean Linux without Python - the program and the C consumer
+        if: matrix.check == 'tests'
+        run: |
+          mkdir -m 777 clean
+          docker run --rm --network none -v "$PWD/runtime-build:$PWD/runtime-build:ro" -v "$PWD/clean:/work" \
+            ubuntu:24.04 sh -euxc '
+              for name in python python3 pypy3; do if command -v "$name"; then exit 1; fi; done
+              if find / -xdev -name "libpython*" | grep .; then exit 1; fi
+              ldd "$1/pulsebridge-runtime"
+              "$1/pulsebridge-runtime" --version
+              "$1/pulsebridge-runtime" --workload burst --events 1000 --samples --queue 4096 --capture /work/clean.capture --fsync > /work/session.jsonl
+              mkdir /work/consumer
+              "$1/runtime_consumer" /work/consumer
+              chmod -R a+rwX /work' sh "$PWD/runtime-build" 2>&1 | tee "$OUT/clean-linux.log"
+          tail -1 clean/session.jsonl | tee "$OUT/clean-linux-summary.json"
+          python - <<'PY' | tee "$OUT/clean-linux-capture.txt"
+          import json
+          import pi
+          summary = json.loads(open('clean/session.jsonl').read().splitlines()[-1])
+          assert (summary['outcome'], summary['samples'], summary['dropped']) == ('complete', 1000, 0), summary
+          report = pi.CaptureReader('clean/clean.capture').verify()
+          print(report)
+          assert report.complete and report.integrity_verified
+          PY
+      - name: The baseline tool works (functional only, no usable numbers)
+        if: matrix.check == 'tests'
+        run: python tools/runtime_baseline.py --quick --out "$OUT/baseline-quick.json" > /dev/null
+      - if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f  # v6.0.0 (node24)
+        with:
+          name: v85-evidence-runtime-${{ matrix.check }}-${{ matrix.target.compiler }}-${{ matrix.target.machine }}
+          path: |
+            evidence/
+            !evidence/**/asan/
+            !evidence/**/tsan/
           if-no-files-found: error
           retention-days: 14
 

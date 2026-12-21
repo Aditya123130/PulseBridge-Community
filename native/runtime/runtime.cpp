@@ -1,0 +1,339 @@
+#include "runtime.h"
+
+#include <pthread.h>
+#include <sys/prctl.h>
+
+#include <algorithm>
+#include <cerrno>
+#include <chrono>
+#include <cstring>
+#include <new>
+#include <system_error>
+
+#include "synthetic_transport.h"
+
+namespace pbrt {
+
+namespace {
+
+std::unique_ptr<Transport> make_transport(const Config& config) {
+    // Stage A2 adds PB_RT_TRANSPORT_SERIAL here; validate() refuses it until then.
+    return std::make_unique<SyntheticTransport>(config.values.synthetic);
+}
+
+bool is_failure(std::uint32_t reason) noexcept { return reason >= PB_RT_REASON_OPEN_FAILED; }
+
+std::uint32_t capture_state(bool started, const pb_status& s) noexcept {
+    if (!started) return PB_RT_CAPTURE_NONE;
+    if (!s.closed) return PB_RT_CAPTURE_RECORDING;
+    if (s.writer_alive) return PB_RT_CAPTURE_STOPPING;
+    if (s.primary_error != PB_OK || s.cleanup_error != PB_OK) return PB_RT_CAPTURE_FAILED;
+    // Complete before cancelled, as in the Python SDK: a cancel after the footer discarded nothing.
+    if (s.complete) return PB_RT_CAPTURE_COMPLETE;
+    return s.cancelled ? PB_RT_CAPTURE_CANCELLED : PB_RT_CAPTURE_INCOMPLETE;
+}
+
+// False on timeout. A negative timeout waits without limit.
+template <class Ready>
+bool wait_for(std::condition_variable& condition, std::unique_lock<std::mutex>& lock, std::int64_t timeout_ns,
+              Ready ready) {
+    if (timeout_ns < 0) {
+        condition.wait(lock, ready);
+        return true;
+    }
+    // steady_clock is CLOCK_MONOTONIC. The deadline stays inside its range.
+    constexpr std::uint64_t kLast = std::uint64_t{1} << 62;
+    const auto deadline = std::min(add_saturating(now_ns(), static_cast<std::uint64_t>(timeout_ns)), kLast);
+    const std::chrono::steady_clock::time_point until{std::chrono::nanoseconds(deadline)};
+    return condition.wait_until(lock, until, ready);
+}
+
+}  // namespace
+
+Runtime::Runtime(const pb_rt_config& config)
+    : config_(config), transport_(make_transport(config_)), session_(config_, *transport_),
+      queue_(config_.values.sample_capacity) {
+    events_.add(PB_RT_EVENT_CREATED);
+}
+
+Runtime::~Runtime() {
+    if (thread_.joinable()) thread_.join();  // Terminal: the thread has nothing left to do.
+}
+
+bool Runtime::idle() noexcept {
+    const Lock lock(mutex_);
+    return unstarted() || state_ == PB_RT_TERMINAL;
+}
+
+int Runtime::start() noexcept {
+    const auto begin = now_ns();
+    Lock lock(mutex_);
+    if (!unstarted()) return EPERM;
+    starting_ = true;
+    int error = 0;
+    try {
+        const BlockedSignals blocked;
+        thread_ = std::thread([this]() noexcept { acquire(); });
+    } catch (const std::system_error& e) {
+        error = e.code().value();
+    } catch (...) {
+        error = ENOMEM;
+    }
+    if (error != 0) {
+        reason_ = PB_RT_REASON_THREAD_FAILED;
+        os_error_ = error;
+        start_result_ = EIO;
+        end_session(PB_RT_FAILED);
+    }
+    changed_.wait(lock, [this] { return start_result_.has_value(); });
+    metrics_.start_ns = now_ns() - begin;
+    return *start_result_;
+}
+
+void Runtime::acquire() noexcept {
+    ::pthread_setname_np(::pthread_self(), "pb-acquire");
+    ::prctl(PR_SET_TIMERSLACK, 1UL);  // This thread's waits end at their deadline, not up to 50 us later.
+    End end;
+    try {
+        end = start_and_run();
+    } catch (const std::bad_alloc&) {
+        end = {PB_RT_REASON_OUT_OF_MEMORY, ENOMEM};
+    } catch (...) {
+        end = {PB_RT_REASON_INTERNAL, EIO};
+    }
+    finish(end);
+}
+
+void Runtime::log(std::uint32_t code) noexcept {
+    const Lock lock(mutex_);
+    events_.add(code);
+}
+
+End Runtime::start_and_run() {
+    const auto deadline = add_saturating(now_ns(), config_.values.response_timeout_ns);
+    const auto ended = [](std::uint32_t reason, int error) { return error == ECANCELED ? End{} : End{reason, error}; };
+    if (const int rc = transport_->open(stop_); rc != 0) return ended(PB_RT_REASON_OPEN_FAILED, rc);
+    log(PB_RT_EVENT_LINK_OPEN);
+    Peer peer;
+    if (const int rc = transport_->establish(config_.values.nonce, deadline, stop_, peer); rc != 0)
+        return ended(PB_RT_REASON_HANDSHAKE_FAILED, rc);
+    log(PB_RT_EVENT_LINK_READY);
+    if (stop_.requested()) return {};
+    CaptureSink created;  // Becomes capture_ below, unless a stop wins.
+    if (!config_.capture_path.empty()) {
+        if (const int rc = created.start(config_); rc != 0) return {PB_RT_REASON_CAPTURE_START_FAILED, rc};
+    }
+    bool running = false;
+    {
+        const Lock lock(mutex_);
+        if (!stop_requested_) {
+            running = true;
+            if (created.started()) events_.add(PB_RT_EVENT_CAPTURE_STARTED);
+            capture_.swap(created);
+            state_ = PB_RT_RUNNING;
+            running_since_ns_ = now_ns();
+            events_.add(PB_RT_EVENT_RUNNING);
+            start_result_ = 0;
+            changed_.notify_all();
+        }
+    }
+    if (!running) {
+        created.abandon(config_.capture_path);
+        return {};
+    }
+    return session_.run(peer, stop_, *this);
+}
+
+void Runtime::exchange_finished(const Exchange& e) noexcept {
+    const Lock lock(mutex_);
+    auto& m = metrics_;
+    ++m.requests;
+    m.reads += e.reads;
+    m.bytes_rx += e.bytes_rx;
+    m.bytes_tx += e.bytes_tx;
+    m.format_errors += e.format_errors;
+    m.crc_errors += e.crc_errors;
+    m.parser_overflows += e.parser_overflows;
+    m.stale_replies += e.stale;
+    m.duplicate_replies += e.duplicate;
+    m.out_of_order_replies += e.out_of_order;
+    m.sequence_gaps += e.sequence_gap;
+    m.boot_changes += e.boot_changes;
+    if (config_.values.workload.kind != PB_RT_WORKLOAD_CLOSED_LOOP)
+        record(m.lateness, e.sample.request_started_ns - e.sample.due_ns);
+    if (e.result == Exchange::Result::kTimeout) {
+        if (++m.timeouts == 1) events_.add(PB_RT_EVENT_FIRST_TIMEOUT);
+        return;
+    }
+    // A stop closes admission at once, also for the exchange that was under way.
+    if (e.result == Exchange::Result::kAbandoned || state_ != PB_RT_RUNNING) {
+        ++m.abandoned;
+        return;
+    }
+    ++m.responses;
+    record(m.exchange, e.sample.classified_ns - e.sample.request_started_ns);
+    record(m.host, e.sample.classified_ns - e.sample.received_ns);
+    pb_rt_sample sample = e.sample;
+    sample.index = ++samples_;  // From 1, as in the Python SDK.
+    if (capture_.started() && !capture_.offer(sample, transport_->source()) && !capture_ended_) {
+        // The capture has ended by its own rules. Acquisition goes on, as in the Python SDK.
+        const auto status = capture_.status();
+        if (status.closed) {
+            capture_ended_ = true;
+            events_.add(PB_RT_EVENT_CAPTURE_ENDED, status.primary_error, status.os_error);
+        }
+    }
+    if (!queue_.push(sample)) {
+        if (queue_.dropped() == 1) events_.add(PB_RT_EVENT_FIRST_DROP);
+    } else if (readers_ != 0) {
+        readable_.notify_one();
+    }
+}
+
+void Runtime::begin_stopping() noexcept {
+    state_ = PB_RT_STOPPING;
+    stopping_since_ns_ = now_ns();
+    metrics_.running_ns = stopping_since_ns_ - running_since_ns_;
+    events_.add(PB_RT_EVENT_STOPPING, reason_, static_cast<std::uint32_t>(os_error_));
+    capture_.request_stop(cancel_requested_);
+    if (cancel_requested_) queue_.discard();
+    changed_.notify_all();
+    readable_.notify_all();
+}
+
+void Runtime::end_session(std::uint32_t outcome) noexcept {
+    outcome_ = outcome;
+    state_ = PB_RT_TERMINAL;
+    if (stopping_since_ns_ != 0) metrics_.stop_ns = now_ns() - stopping_since_ns_;
+    events_.add(PB_RT_EVENT_TERMINAL, outcome, static_cast<std::uint32_t>(os_error_));
+    changed_.notify_all();
+    readable_.notify_all();
+}
+
+void Runtime::request_stop(bool cancel) noexcept {
+    const Lock lock(mutex_);
+    if (state_ >= PB_RT_FINALIZING) return;
+    if (cancel ? cancel_requested_ : stop_requested_ || state_ == PB_RT_STOPPING) return;
+    stop_requested_ = true;
+    cancel_requested_ = cancel_requested_ || cancel;
+    if (reason_ == PB_RT_REASON_NONE) reason_ = cancel ? PB_RT_REASON_CANCEL : PB_RT_REASON_STOP;
+    events_.add(cancel ? PB_RT_EVENT_CANCEL_REQUESTED : PB_RT_EVENT_STOP_REQUESTED);
+    if (unstarted()) {
+        end_session(PB_RT_CANCELLED);
+        return;
+    }
+    stop_.signal();
+    if (state_ == PB_RT_RUNNING) {
+        begin_stopping();
+    } else if (state_ == PB_RT_STOPPING) {  // A cancel after a stop.
+        capture_.request_stop(true);
+        queue_.discard();
+    }
+}
+
+void Runtime::finish(const End& end) noexcept {
+    bool ran = false;
+    {
+        const Lock lock(mutex_);
+        ran = state_ != PB_RT_CREATED;
+        if (reason_ == PB_RT_REASON_NONE) {  // The first cause is kept.
+            reason_ = end.reason;
+            os_error_ = end.os_error;
+        }
+        if (state_ == PB_RT_RUNNING) begin_stopping();
+    }
+    transport_->close();
+    log(PB_RT_EVENT_LINK_CLOSED);
+    if (ran) {
+        // Stopping: a cancel still reaches the capture until its queue is empty.
+        while (true) {
+            const bool joined = capture_.join(0);
+            {
+                const Lock lock(mutex_);
+                if (joined || capture_.status().pending == 0) {
+                    state_ = PB_RT_FINALIZING;
+                    events_.add(PB_RT_EVENT_FINALIZING);
+                    changed_.notify_all();
+                    break;
+                }
+            }
+            [[maybe_unused]] const bool ended = capture_.join(1'000'000);
+        }
+        [[maybe_unused]] const bool joined = capture_.join(-1);
+    }
+    const Lock lock(mutex_);
+    metrics_.acquire_cpu_ns = clock_ns(CLOCK_THREAD_CPUTIME_ID);
+    std::uint32_t outcome = PB_RT_COMPLETE;
+    if (is_failure(reason_)) {
+        outcome = PB_RT_FAILED;
+    } else if (!ran) {
+        outcome = PB_RT_CANCELLED;
+    } else {
+        const auto capture = capture_state(capture_.started(), capture_.status());
+        if (capture != PB_RT_CAPTURE_COMPLETE && (capture != PB_RT_CAPTURE_NONE || cancel_requested_))
+            outcome = cancel_requested_ ? PB_RT_CANCELLED : PB_RT_INCOMPLETE;
+    }
+    if (!ran) start_result_ = outcome == PB_RT_CANCELLED ? ECANCELED : EIO;
+    end_session(outcome);
+}
+
+int Runtime::wait(std::int64_t timeout_ns) noexcept {
+    Lock lock(mutex_);
+    if (unstarted()) return EPERM;
+    return wait_for(changed_, lock, timeout_ns, [this] { return state_ == PB_RT_TERMINAL; }) ? 0 : ETIMEDOUT;
+}
+
+int Runtime::read(pb_rt_sample* out, std::uint32_t capacity, std::int64_t timeout_ns, std::uint32_t& count) noexcept {
+    Lock lock(mutex_);
+    if (unstarted()) return EPERM;
+    ++readers_;
+    const bool ready =
+        wait_for(readable_, lock, timeout_ns, [this] { return queue_.size() != 0 || state_ >= PB_RT_STOPPING; });
+    --readers_;
+    if (!ready) return ETIMEDOUT;
+    count = queue_.pop(out, capacity);
+    return count != 0 ? 0 : ENODATA;
+}
+
+void Runtime::status(pb_rt_status_data& out) noexcept {
+    out = {};
+    std::memcpy(out.session_id, config_.session_id.data(), config_.session_id.size());
+    std::memcpy(out.capture_id, config_.capture_id.data(), config_.capture_id.size());
+    const Lock lock(mutex_);
+    out.state = state_;
+    out.outcome = outcome_;
+    out.reason = reason_;
+    out.os_error = static_cast<std::uint32_t>(os_error_);
+    out.stop_requested = stop_requested_;
+    out.cancel_requested = cancel_requested_;
+    out.samples = samples_;
+    out.queued = queue_.size();
+    out.delivered = queue_.delivered();
+    out.dropped = queue_.dropped();
+    out.discarded = queue_.discarded();
+    const auto capture = capture_.status();
+    out.capture_state = capture_state(capture_.started(), capture);
+    out.capture_primary_error = capture.primary_error;
+    out.capture_cleanup_error = capture.cleanup_error;
+    out.capture_os_error = capture.os_error;
+    out.capture_offered = capture.offered;
+    out.capture_admitted = capture.admitted;
+    out.capture_rejected = capture.rejected;
+    out.capture_written = capture.written;
+    out.capture_failed = capture.failed;
+    out.capture_discarded = capture.discarded;
+    out.capture_pending = capture.pending;
+}
+
+void Runtime::metrics(pb_rt_metrics_data& out) noexcept {
+    const Lock lock(mutex_);
+    out = metrics_;
+    if (state_ == PB_RT_RUNNING) out.running_ns = now_ns() - running_since_ns_;
+}
+
+std::uint32_t Runtime::events(std::uint64_t after, pb_rt_event* out, std::uint32_t capacity) noexcept {
+    const Lock lock(mutex_);
+    return events_.copy(after, out, capacity);
+}
+
+}  // namespace pbrt

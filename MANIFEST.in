@@ -3,7 +3,7 @@ include AUDIT_RESULTS.json CURATION_MANIFEST.json pyrightconfig.json
 recursive-include firmware *.ino *.h
 recursive-include native *.py *.cpp *.h *.md *.map
 recursive-include pi/static *.html *.js *.css
-recursive-include tests *.py *.cpp *.h
+recursive-include tests *.py *.c *.cpp *.h
 recursive-include tools *.py
 recursive-include examples *.py
 recursive-include docs *.md *.txt *.json *.jpeg

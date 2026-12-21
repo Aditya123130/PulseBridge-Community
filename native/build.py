@@ -2,25 +2,35 @@
 
 libpulsebridge_capture.so is the capture engine (pb_capture.h, ABI 2) and
 libpulsebridge_dataplane.so the V8.5 data plane (pb_dataplane.h, ABI 1).
+--runtime builds the V8.5 native runtime instead: libpulsebridge_runtime.so
+(pb_runtime.h, ABI 1) and the program pulsebridge-runtime. No package contains it.
 
     python native/build.py               # into pi/, for a source checkout
     python native/build.py --out DIR     # somewhere else
     python native/build.py --sanitize address,undefined --out DIR
+    python native/build.py --runtime --out DIR
 
 The output depends only on the sources, compiler and flags: no path or time is
 embedded, so two builds with the same toolchain are byte-identical.
 """
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import os
 from pathlib import Path
+import re
 import shlex
 import subprocess
 import sys
+import tempfile
 
 HERE = Path(__file__).resolve().parent
 LIBRARY = 'libpulsebridge_capture.so'
 DATAPLANE = 'libpulsebridge_dataplane.so'
+RUNTIME = 'libpulsebridge_runtime.so'
+PROGRAM = 'pulsebridge-runtime'
+RUNTIME_SOURCES = ['dataplane.cpp', 'capture_engine.cpp', *(f'runtime/{name}.cpp' for name in (
+    'support', 'config', 'synthetic_transport', 'capture_sink', 'session', 'runtime', 'c_api'))]
 # Bit-identical results with the Python reference need unfused multiply-add.
 DATAPLANE_FLAGS = ['-ffp-contract=off', '-fno-fast-math']
 WARNINGS = ('-Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wsign-conversion -Wnon-virtual-dtor '
@@ -35,10 +45,12 @@ def compiler():
     return shlex.split(os.environ.get('CXX', 'g++'))
 
 
-def _compile(directory, name, sources, extra, sanitize, source):
+def _compile(directory, name, sources, extra, sanitize, source, link=None):
     output = Path(directory) / name
     output.parent.mkdir(parents=True, exist_ok=True)
-    link = LINK if sanitize is None else ['-shared', '-g', '-fno-omit-frame-pointer', f'-fsanitize={sanitize}']
+    link = LINK if link is None else link
+    if sanitize is not None:
+        link = [flag for flag in link if flag == '-shared'] + ['-g', '-fno-omit-frame-pointer', f'-fsanitize={sanitize}']
     partial = output.with_name(output.name + '.partial')
     try:
         subprocess.run([*compiler(), *FLAGS, *extra, *WARNINGS, *sources, *link,
@@ -68,13 +80,57 @@ def build(directory, *, sanitize=None, source=HERE):
     return output
 
 
+def compile_objects(directory, sources, flags, source=HERE):
+    """Compile each source to an object in directory, a few at a time; return the objects in order."""
+    def one(name):
+        output = Path(directory).resolve() / (name.replace('/', '-') + '.o')
+        subprocess.run([*compiler(), *flags, '-c', name, '-o', str(output)], cwd=source, check=True)
+        return output
+    with ThreadPoolExecutor(min(4, os.cpu_count() or 1)) as pool:
+        return list(pool.map(one, sources))
+
+
+def runtime_flags(sanitize=None):
+    """The compiler flags of the runtime's objects."""
+    version = re.search(r'^__version__ = "([\w.+-]+)"$', (HERE.parent / 'pi/version.py').read_text(encoding='utf-8'), re.M)
+    if version is None:
+        raise RuntimeError('pi/version.py has no readable version')
+    checked = [] if sanitize is None else ['-g', '-fno-omit-frame-pointer', f'-fsanitize={sanitize}']
+    return [*FLAGS, *DATAPLANE_FLAGS, f'-DPB_SOFTWARE_VERSION="{version.group(1)}"', *WARNINGS, *checked]
+
+
+def link_runtime(directory, objects, main, *, sanitize=None, source=HERE):
+    """Link the library from objects and the program from objects and main; return both paths."""
+    library = [flag.replace('exports.map', 'runtime/exports.map') for flag in LINK]
+    program = [flag for flag in LINK if flag != '-shared' and 'exports.map' not in flag] + ['-pie']
+    objects = [str(path) for path in objects]
+    return (_compile(directory, RUNTIME, objects, [], sanitize, source, library),
+            _compile(directory, PROGRAM, [*objects, str(main)], [], sanitize, source, program))
+
+
+def build_runtime(directory, *, sanitize=None, source=HERE):
+    """Compile the native runtime library and program into directory; return both paths."""
+    if not sys.platform.startswith('linux'):
+        raise RuntimeError('the native runtime is only built for Linux')
+    with tempfile.TemporaryDirectory(prefix='pulsebridge-runtime-') as scratch:
+        *objects, main = compile_objects(scratch, [*RUNTIME_SOURCES, 'runtime/main.cpp'], runtime_flags(sanitize), source)
+        return link_runtime(directory, objects, main, sanitize=sanitize, source=source)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--out', type=Path, default=HERE.parent / 'pi')
     parser.add_argument('--sanitize', help='GCC sanitizer list, for test builds only.')
+    parser.add_argument('--runtime', action='store_true', help='Build the native runtime instead; needs --out.')
     args = parser.parse_args()
-    output = build(args.out, sanitize=args.sanitize)
-    for path in (output, output.with_name(DATAPLANE)):
+    if args.runtime:
+        if args.out == HERE.parent / 'pi':
+            parser.error('--runtime needs --out: the package does not contain the runtime')
+        outputs = build_runtime(args.out, sanitize=args.sanitize)
+    else:
+        output = build(args.out, sanitize=args.sanitize)
+        outputs = (output, output.with_name(DATAPLANE))
+    for path in outputs:
         print(hashlib.sha256(path.read_bytes()).hexdigest(), path)
 
 
