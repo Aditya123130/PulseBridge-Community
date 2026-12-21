@@ -140,6 +140,13 @@ class CaptureConfig:
                        wake_budget_s=(min(budget, self.flush_interval_s) if self.wake_budget_s is None
                                       else self.wake_budget_s))
 
+    def resolved_wake(self) -> tuple[str, int, float]:
+        """Wake policy, batch records and budget of a configuration for_engine() returned."""
+        policy, records, budget = self.wake_policy, self.wake_batch_records, self.wake_budget_s
+        if policy is None or records is None or budget is None:
+            raise ValueError('wake fields are unset; resolve them with for_engine()')
+        return policy, records, budget
+
 
 @dataclass(frozen=True, slots=True)
 class ReaderLimits:

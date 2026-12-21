@@ -22,7 +22,7 @@ from pi import CaptureConfig, CaptureReader  # noqa: E402
 from pi import _capture_native as native  # noqa: E402
 from pi.capture import CaptureHandle, _snapshot_from_row  # noqa: E402
 from pi.capture_format import ZERO_HASH, encode_line  # noqa: E402
-from pi.capture_models import WAKE_POLICIES  # noqa: E402
+from pi.capture_models import ENGINE_WAKE_DEFAULTS, WAKE_POLICIES  # noqa: E402
 
 SID = '12345678-1234-5678-1234-567812345678'
 POLICIES = dict(immediate={}, batch=dict(wake_policy='batch'), adaptive=dict(wake_policy='adaptive'))
@@ -57,6 +57,12 @@ class ConfigTests(unittest.TestCase):
             self.assertEqual((resolved.wake_policy, resolved.wake_batch_records, resolved.wake_budget_s),
                              ('adaptive', 8, .003))
         self.assertEqual(CaptureConfig(wake_policy='immediate').for_engine('python').wake_policy, 'immediate')
+
+    def test_unresolved_wake_fields_are_refused(self):
+        with self.assertRaisesRegex(ValueError, 'for_engine'):
+            CaptureConfig().resolved_wake()
+        self.assertEqual(CaptureConfig().for_engine('python').resolved_wake(), ENGINE_WAKE_DEFAULTS['python'])
+        self.assertEqual(CaptureConfig().for_engine('native').resolved_wake(), ENGINE_WAKE_DEFAULTS['native'])
 
     def test_a_budget_the_python_default_would_use_is_refused_on_resolution(self):
         config = CaptureConfig(wake_budget_s=.1, flush_interval_s=.05)

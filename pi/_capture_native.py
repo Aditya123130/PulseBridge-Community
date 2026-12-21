@@ -195,9 +195,9 @@ class NativeCaptureHandle(CaptureHandle):
                 raise OSError(error, 'native capture engine could not start')
             # Same policy and limits as the Python engine; the budget of the
             # immediate policy is unused, so it is clamped to the flush interval.
-            budget = max(1, int(c.wake_budget_s * 1e9))
-            wake = _WakeConfig(WAKE_POLICIES.index(c.wake_policy), c.wake_batch_records,
-                               min(budget, native.flush_interval_ns))
+            policy, records, budget = c.resolved_wake()
+            wake = _WakeConfig(WAKE_POLICIES.index(policy), records,
+                               min(max(1, int(budget * 1e9)), native.flush_interval_ns))
             if self._library.set_wake(self._engine, ctypes.byref(wake), ctypes.sizeof(wake)):
                 raise ValueError('native capture engine refused the wake policy')
             if self._library.set_timing(self._engine, int(c.stage_timing)):
@@ -257,7 +257,7 @@ class NativeCaptureHandle(CaptureHandle):
         stats = _WakeStats()
         self._library.wake_stats(self._engine, ctypes.byref(stats), ctypes.sizeof(stats))
         counters: dict[str, int | str] = {name: getattr(stats, name) for name in _WAKE_STATS}
-        counters['policy'] = self.config.wake_policy
+        counters['policy'] = self.config.resolved_wake()[0]
         return counters
 
     def stage_timing(self):

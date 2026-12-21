@@ -286,7 +286,7 @@ class EngineContract:
                 self.assertFalse(t.is_alive())
             self.coherent(s)
             self.assertEqual(s.admitted, sum(admitted) + 1)
-            self.assertEqual(s.complete, attempt % 2 == 0)
+            self.assertEqual(s.complete, attempt % 2 == 0, s)  # The status names the cause.
             self.check_file(self.path)
 
     def test_concurrent_waiters_all_return(self):

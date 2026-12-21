@@ -387,10 +387,9 @@ class CaptureHandle:
     # --- writer wake policy (V8.5 M08); mirrors native/pb_capture.h ---
 
     def _init_wake(self):
-        config = self.config
-        self._wake_mode = WAKE_POLICIES.index(config.wake_policy)
-        self._wake_budget_ns = max(1, int(config.wake_budget_s * 1e9))
-        self._wake_max = config.wake_batch_records
+        policy, self._wake_max, budget = self.config.resolved_wake()
+        self._wake_mode = WAKE_POLICIES.index(policy)
+        self._wake_budget_ns = max(1, int(budget * 1e9))
         self._target = self._wake_max if self._wake_mode == 1 else 1
         self._ewma_gap = self._wake_budget_ns
         self._last_admit = self._since_target = 0
@@ -487,7 +486,7 @@ class CaptureHandle:
         with self._condition:
             counters: dict[str, int | str] = {**self._wake_counts, 'target_batch': self._target,
                                               'ewma_gap_ns': self._ewma_gap}
-            counters['policy'] = self.config.wake_policy
+            counters['policy'] = WAKE_POLICIES[self._wake_mode]
             return counters
 
     def _offer_sample(self, row, source_kind, generation):

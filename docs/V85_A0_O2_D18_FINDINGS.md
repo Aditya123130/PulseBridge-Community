@@ -1,6 +1,6 @@
 # V8.5 A0 — O2 (Python capture loss) and O3/D18 (Python p99) findings
 
-Status: **O2 decided (option B); Python screen not yet met, work in progress. D18 root-caused (mostly a load artifact), residual open.**
+Status: **O2 decided (option B); the declared confirmatory run is a provisional exploratory PASS (Python bound 14.79 %, limit 15 %) after earlier failed runs. D18 is assessed separately and is not resolved by it.**
 Evidence is exploratory (WSL2 host, not a dedicated host). Raw data is kept in the campaign
 evidence archive under `a0/` (file names below). No threshold, measurement boundary or engine
 selection was changed.
@@ -109,10 +109,39 @@ and r2 had rounds of +38.8 % and +50.9 % (with +39.1 % in its control). These lo
 interference on this desktop WSL2 machine, not engine behaviour. The point estimates now sit
 well below 15 %, but on this host the upper bound is decided by noise.
 
-**Status.** The screen is **not met**. A pass is not claimed, and no run was selected or
+**Status before the confirmatory run.** The screen was **not met**. A pass was not claimed, and no run was selected or
 discarded for its result. How to settle it needs an owner decision: a single declared
 confirmatory run on a quiet host (counted whatever it shows), a larger declared round count
 (a change to the M08 run length), or more cost reduction.
+
+### Confirmatory run (owner option A), 2026-12-21
+
+One run under `V85_A0_O2_CONFIRMATORY_PROTOCOL.md`, declared and committed before execution.
+Source 67c455f, tree b256e3d5. Evidence: `a0/o2-confirm/` (raw rounds, report, both monitor logs,
+snapshots before and after, `verdict.json`).
+
+**Verdict: PASS (provisional, exploratory).** No validity criterion was violated: source and
+library unchanged, 12 of 12 rounds, no outside process near the load limits, AC power throughout,
+no new WHEA, crash, kernel or ext4 event, and `git fsck` passed.
+
+| Engine | Loss, median | Loss, 95 % upper bound (unrounded) | CPU overhead bound | Complete CPU bound |
+|---|---|---|---|---|
+| Python | 12.48 % | **14.7946 %** (limit 15 %) | 17.61 % (limit 30 %) | 17.23 % |
+| Native | 11.98 % | 12.9447 % | 17.16 % | 17.52 % |
+
+How far this goes:
+
+- The margin is 0.21 points. 3 of 12 Python rounds and 1 of 12 native rounds are above 15 % on
+  their own. The bound limits the median, not every run.
+- r1, r2 and r4 failed and stay on record. r1 and r2 ran older code; r4 ran the same engine code
+  and failed at 15.22 % on a noisier host (its rounds ranged from −61.6 to +32.9 %; here from
+  10.9 to 16.4 %). The two results on this code are therefore one FAIL and one PASS.
+- The quiet median (12.48 %) is higher than r4's 8.63 %, so r4's low median was noise too.
+- Both engines miss the preferred 10 % target.
+- Formal dedicated-host qualification remains deferred.
+- The tested commit failed hosted CI for two reasons found afterwards (V85-D20 and V85-D21). The
+  D20 fix changes no per-record function: `a0/d20/hotpath-same.txt` compares the bytecode of
+  every function in `pi/` with 67c455f.
 
 ## O3 / D18 — Python p99 against V8.4 at matched load
 
@@ -140,3 +169,18 @@ The residual will be re-measured once the O2 decision fixes the Python engine's 
 behaviour, since the V8.5 changes to that path (wake policy and stage timing) are the
 candidates. Regression coverage: the paced comparison is reproducible with `--rate`, and the
 raw logs are retained.
+
+### Re-measurement after option B: rule declared before the run
+
+Same procedure as above (`scripts/d18_paced.sh`, 3,000 events/s, two alternating passes of 6
+blocks, 30,000 events each), at the commit that adds this text. Statistic: the ratio of host p99
+between V8.5 and V8.4 with Python capture, paired by pass and block (12 pairs); its median, with a
+percentile bootstrap (20,000 resamples, seed 840204). All blocks count.
+
+- **No regression at matched load**: the one-sided 95 % upper bound of the V8.5/V8.4 ratio, stage
+  timing on (the default), is at most 1.00.
+- **Regression confirmed**: the one-sided 95 % lower bound is above 1.00.
+- **Unresolved** otherwise.
+
+p50, p99.9, CPU per event, late counts and the capture-off arm are reported beside it. Batching may
+move the latency of the capture itself (admission to write), which this host p99 does not include.
