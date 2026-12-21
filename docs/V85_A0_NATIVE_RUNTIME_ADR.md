@@ -1,7 +1,8 @@
 # V8.5 A0: native runtime architecture decision record
 
-Status: **proposed, not approved.** Nothing in this record is implemented. Stage A1 may start only
-after the owner approves it and A0 is closed. The native data plane has its own record in
+Status: **approved by the owner on 2026-12-21** ([record](V85_A0_OWNER_APPROVAL_RECORD.md)). The text
+below is the approved design. What stage A1 built, and where it extends the sketch of the ABI, is in
+the [A1 architecture](V85_A1_RUNTIME_ARCHITECTURE.md) and the [ABI specification](V85_A1_C_ABI_SPECIFICATION.md). The native data plane has its own record in
 [V85_ARCHITECTURE.md](V85_ARCHITECTURE.md), and capture has one in
 [V85_CAPTURE_ARCHITECTURE_DECISION.md](V85_CAPTURE_ARCHITECTURE_DECISION.md).
 
@@ -143,7 +144,8 @@ Medians of 8 interleaved blocks of 5,000 events (de2de73, 2026-12-21, WSL2):
 
 ## Resource budgets
 
-Proposed limits. They bound the design; none has been measured on a native runtime.
+Approved limits. They bound the design. First measurements are in the
+[A1 baseline](V85_A1_RESOURCE_AND_PERFORMANCE_BASELINE.md).
 
 | Resource | Limit | Basis |
 |---|---|---|
@@ -167,11 +169,11 @@ host-path comparison at 3,000 events/s. Comparisons between versions use the pac
 closed-loop one gives each version a different load (V85-D18). The burst workload on the Python
 engine cannot generate its registered arrivals (V85-D13), so a native producer is needed for it.
 
-## What approval would cover
+## What the approval covers
 
 1. N1 to N7, the lifecycle table and the ownership table.
 2. The new ABI `pb_rt_*` version 1. The existing ABIs do not change.
 3. The resource budgets and workloads above.
 
-It would not cover making the native runtime the default, replacing the Python transport, or any
+It does not cover making the native runtime the default, replacing the Python transport, or any
 release step.

@@ -15,6 +15,11 @@ unpublished candidates or corrective work folded into a later release. See
   `None` until a handle resolves them; explicit values are unchanged. File format,
   ordering and accounting are unchanged. `tools/capture_benchmark.py --wake` defaults to
   `default` (each engine's default).
+- Add a standalone native runtime (stage A1): a C++20 library and program that run one
+  acquisition session without Python, behind a new C ABI (`pb_rt_*`, version 1). Built with
+  `python native/build.py --runtime --out DIR`. Its only device is synthetic; the serial port
+  is stage A2. No package contains it, and no existing API, default, format or ABI changes.
+  See the [guide](docs/V85_A1_STANDALONE_RUNTIME_GUIDE.md).
 
 ## 8.4.0 — published 2026-12-18 (`v8.4.0-community`): hosted-qualified software release
 

@@ -1,0 +1,111 @@
+# V8.5 stage A1: standalone runtime guide
+
+`pulsebridge-runtime` runs one session and prints a JSON summary. It needs Linux and the C library.
+It does not need Python.
+
+**Stage A1 has no serial port.** The device is synthetic: a software fixture in the same process.
+Its samples are not hardware measurements, and every output says `software_fixture`.
+
+## Build
+
+Needs g++ or clang++ with C++20. The build script uses Python; the result does not.
+
+```bash
+python native/build.py --runtime --out build/runtime
+build/runtime/pulsebridge-runtime --version
+```
+
+Two builds of the same source with the same compiler are byte-identical. The files need a C library
+at least as new as the one of the build machine.
+
+## Run
+
+```bash
+# 10,000 exchanges as fast as they go
+pulsebridge-runtime --events 10000
+
+# The burst workload of the workload study, with every sample and a capture
+pulsebridge-runtime --workload burst --samples --capture run.jsonl > samples.jsonl
+
+# A schedule: one nondecreasing offset in nanoseconds per line
+pulsebridge-runtime --schedule times.txt
+
+# A faulty link
+pulsebridge-runtime --events 1000 --drop-every 50 --corrupt-every 70 --timeout-ms 5
+```
+
+`--help` lists every option. The Python tools read the capture as any other:
+
+```bash
+pulsebridge capture inspect run.jsonl
+```
+
+| Workload | Meaning |
+|---|---|
+| `closed` (default) | The next request leaves when the previous exchange ends |
+| `low-rate` | 200 requests, 50 ms apart |
+| `burst` | 4,000 requests: 250 every 250 ms, 50 µs apart |
+| `overload` | 6,000 requests: 2,000 at once every second |
+
+A workload other than `closed` keeps its schedule. A late request is sent at once, and
+`metrics.lateness` shows how late.
+
+## Output
+
+- `--samples` prints one JSON line per sample.
+- The last line is the summary: outcome, reason, counts, capture state and metrics.
+- A histogram bucket *k* counts durations from 2^(k−1) up to 2^k ns.
+- A slow reader does not slow acquisition. When the queue (`--queue`, 256) is full, new samples are
+  dropped and counted in `dropped`. The capture is not affected.
+- The capture queue (`--capture-queue`, 1,024) never drops silently. If the disk or CPU falls that far
+  behind, the capture ends with `queue_limit` and the outcome is `incomplete`. An unpaced `closed`
+  workload can do that on a slow machine.
+
+## Stop
+
+The first SIGINT or SIGTERM stops the session and writes what is queued. The second cancels it.
+A signal that arrives while the session is still starting takes effect when the start ends, which
+`--timeout-ms` limits.
+
+| Exit status | Meaning |
+|---|---|
+| 0 | Complete |
+| 1 | The output could not be written |
+| 2 | Usage error |
+| 3 | Cancelled |
+| 4 | Failed; the reason is on standard error and in the summary |
+| 5 | The session ended normally, the capture is incomplete |
+
+## Use the library from C
+
+```c
+#include <pb_runtime.h>
+
+pb_rt_config config;
+pb_runtime *runtime;
+if (pb_rt_abi_version() != PB_RT_ABI_VERSION) return 1;
+pb_rt_config_init(&config, sizeof config);
+config.max_events = 1000;
+if (pb_rt_create(&config, sizeof config, &runtime) != 0) return 1;
+if (pb_rt_start(runtime) == 0) {
+    pb_rt_sample samples[64];
+    uint32_t count;
+    while (pb_rt_read(runtime, samples, sizeof samples[0], 64, -1, &count) == 0) {
+        /* use count samples */
+    }
+}
+pb_rt_wait(runtime, -1);
+pb_rt_destroy(runtime);
+```
+
+```bash
+cc -std=c11 -Inative host.c build/runtime/libpulsebridge_runtime.so -Wl,-rpath,build/runtime -o host
+```
+
+`tests/native/runtime_consumer.c` is a complete example. The rules are in the
+[ABI specification](V85_A1_C_ABI_SPECIFICATION.md).
+
+## Limits of stage A1
+
+No serial port, no reconnect, no replay input, one session per runtime, Linux only, not packaged,
+and no independent review.
