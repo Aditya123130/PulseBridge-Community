@@ -11,7 +11,7 @@ exchange goes; the cost of a capture; start, stop and cancellation; and the cost
 CRC. The second form measures how late the native burst workload sends its requests, and
 the same schedule on the same machine without the runtime, idle and under load. The third
 compares closed loops with and without a capture, in pairs, with the statistic of
-tools/capture_benchmark.py.
+tools/capture_benchmark.py. The first form needs the packaged libraries: python native/build.py.
 
 The device is software behind a pseudo-terminal: no result says anything about a UART, a
 USB adapter or an ESP32, and none is a performance acceptance. --quick checks that the

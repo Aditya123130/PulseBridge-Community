@@ -7,6 +7,7 @@ adapter or an ESP32, and none is a hard real-time guarantee.
 The rules were written before the runs. Every run and round is kept.
 
 ```bash
+python native/build.py
 python tools/serial_baseline.py --out transport.json
 python tools/serial_baseline.py --capture --out capture.json
 python tools/serial_baseline.py --burst --out burst.json
@@ -121,7 +122,20 @@ engine in the V8.5 campaign.
 
 ## Stage A1 figures on the stage A2 source
 
-Pending.
+One run of `tools/runtime_baseline.py` on commit `acdc1fa`, idle machine, synthetic device. The
+qualified commit has the same `native/` and `pi/` content.
+
+| | Stage A1, two runs | Stage A2 |
+|---|---|---|
+| Runtime overhead per event | 204–206 ns | 213 ns, pairs from 166 to 298 |
+| `start` until running, without and with a capture | 208–213, 393–395 µs | 172, 344 µs |
+| Process CPU per event at 3,000 events/s, no capture | 78–81 µs | 80 µs |
+| The same with `immediate`, with `batch` | 142–143, 94–97 µs | 143, 98 µs |
+| Peak memory over an idle process, with a capture | 0.7 MiB | 0.7 MiB |
+| Late bursts, worst of 7 runs | 4.9 % and 0 % | 0 % |
+
+The overhead is 7 to 9 ns higher, less than the spread between pairs. One run cannot tell a small cost
+from noise, so no claim is made in either direction.
 
 ## Conditions
 

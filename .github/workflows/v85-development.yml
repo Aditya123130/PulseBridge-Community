@@ -172,6 +172,7 @@ jobs:
       - name: The baseline tools work (functional only, no usable numbers)
         if: matrix.check == 'tests'
         run: |
+          python native/build.py 2>&1 | tee "$OUT/build-packaged.log"  # the Python client is measured with the native parser too
           python tools/runtime_baseline.py --quick --out "$OUT/baseline-quick.json" > /dev/null
           python tools/serial_baseline.py --quick --out "$OUT/serial-quick.json" > /dev/null
           python tools/serial_baseline.py --quick --burst --out "$OUT/serial-burst-quick.json" > /dev/null
