@@ -48,6 +48,8 @@ std::atomic<int> eventfd_error{0}, create_error{0}, open_error{0};
 std::atomic<int> create_skip{0};     // pthread_create calls that succeed before create_error applies.
 std::atomic<bool> gate_closed{false};
 std::atomic<int> gated{0};           // Threads waiting at the gate.
+std::atomic<bool> hold_acquire{false};  // Holds the acquisition thread once the capture's writer exists.
+std::atomic<int> held{0};
 
 Role this_role() noexcept {
     if (role == Role::kUnknown) {
@@ -77,18 +79,20 @@ void release(void* memory) noexcept {
 
 }  // namespace
 
-void* operator new(std::size_t size) { return allocate(size); }
-void* operator new(std::size_t size, const std::nothrow_t&) noexcept {
+extern "C" {
+// operator new and delete by their linker names. They are wrapped, not replaced: clang's
+// ThreadSanitizer library defines the operators itself, and a second definition does not link.
+void* __wrap__Znwm(std::size_t size) { return allocate(size); }
+void* __wrap__ZnwmRKSt9nothrow_t(std::size_t size, const std::nothrow_t&) noexcept {
     try {
         return allocate(size);
     } catch (...) {
         return nullptr;
     }
 }
-void operator delete(void* memory) noexcept { release(memory); }
-void operator delete(void* memory, std::size_t) noexcept { release(memory); }
+void __wrap__ZdlPv(void* memory) noexcept { release(memory); }
+void __wrap__ZdlPvm(void* memory, std::size_t) noexcept { release(memory); }
 
-extern "C" {
 int __real_eventfd(unsigned, int);
 int __real_open(const char*, int, ...);
 ssize_t __real_write(int, const void*, size_t);
@@ -122,7 +126,13 @@ ssize_t __wrap_write(int fd, const void* data, size_t size) {
 }
 int __wrap_pthread_create(pthread_t* thread, const pthread_attr_t* attributes, void* (*body)(void*), void* argument) {
     if (create_error != 0 && create_skip-- == 0) return create_error.exchange(0);
-    return __real_pthread_create(thread, attributes, body, argument);
+    const int result = __real_pthread_create(thread, attributes, body, argument);
+    if (hold_acquire && this_role() == Role::kAcquire) {
+        ++held;
+        while (hold_acquire) std::this_thread::sleep_for(std::chrono::microseconds(50));
+        --held;
+    }
+    return result;
 }
 }
 
@@ -327,31 +337,27 @@ void stop_during_start() {
     }
 }
 
-// Stops while the capture file is being created: its writer is held at the gate, so the
-// stop always comes after the engine started. The unused file must go.
+// The stop comes when the capture engine already runs, but the session does not: the
+// acquisition thread is held right after it created the writer. The unused file must go.
 void stop_wins_after_capture_start() {
-    int won = 0;
-    for (int round = 0; round < 200 && won < 5; ++round) {
+    for (const int cancel : {0, 1}) {
         const auto path = new_path();
         auto config = defaults();
         set_capture(config, path);
         auto* runtime = create(config);
+        hold_acquire = true;
         int result = 0;
         std::thread starter([&] { result = pb_rt_start(runtime); });
-        while (!exists(path) && status_of(runtime).state == PB_RT_CREATED) std::this_thread::yield();
-        CHECK(pb_rt_request_stop(runtime, 0) == 0);
+        until([] { return held == 1; });
+        CHECK(exists(path) && status_of(runtime).state == PB_RT_CREATED);
+        CHECK(pb_rt_request_stop(runtime, cancel) == 0);
+        hold_acquire = false;
         starter.join();
-        CHECK(pb_rt_wait(runtime, kLong) == 0);
         const auto s = status_of(runtime);
-        if (result == ECANCELED) {
-            ++won;
-            CHECK(s.outcome == PB_RT_CANCELLED && s.capture_state == PB_RT_CAPTURE_NONE && !exists(path));
-        } else {
-            CHECK(result == 0 && s.outcome == PB_RT_COMPLETE && exists(path));
-        }
+        CHECK(result == ECANCELED && s.outcome == PB_RT_CANCELLED);
+        CHECK(s.capture_state == PB_RT_CAPTURE_NONE && !exists(path));
         CHECK(pb_rt_destroy(runtime) == 0);
     }
-    std::printf("   the stop won %d times\n", won);
 }
 
 void stop_interrupts_waits() {

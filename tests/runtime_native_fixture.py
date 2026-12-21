@@ -17,7 +17,8 @@ import tempfile
 from tests.capture_native_fixture import ROOT, builder
 
 # Calls the check program replaces (tests/native/runtime_check.cpp).
-WRAPPED_CALLS = ('eventfd', 'open', 'write', 'pthread_create')
+WRAPPED_CALLS = ('eventfd', 'open', 'write', 'pthread_create',
+                 '_Znwm', '_ZnwmRKSt9nothrow_t', '_ZdlPv', '_ZdlPvm')  # operator new and delete
 
 
 def _struct(name, *fields):

@@ -84,7 +84,7 @@ DEFECTS = {
 # Planted faults that prove a sanitizer build reports.
 CONTROLS = {
     'address': ('c_api.cpp', '    runtime->runtime.status(*out);\n',
-                '    runtime->runtime.status(*out);\n    volatile std::size_t end = 1;\n    char* volatile p = new char[1];\n    p[end] = 1;\n    delete[] p;\n',
+                '    runtime->runtime.status(*out);\n    volatile std::size_t end = 1;\n    volatile char* volatile p = new char[1];\n    p[end] = 1;\n    delete[] p;\n',
                 'heap-buffer-overflow'),
     'undefined': ('c_api.cpp', '    runtime->runtime.status(*out);\n',
                   '    runtime->runtime.status(*out);\n    volatile int n = 0x7fffffff;\n    n = n + 1;\n',
@@ -219,8 +219,9 @@ def sanitizer(sanitize, out, scratch, rounds):
     capture = work(scratch, f'{name}-program') / 'capture'
     commands = dict(check=[check, work(scratch, f'{name}-check'), rounds],
                     consumer=[consumer, work(scratch, f'{name}-consumer')],
-                    program=[program, '--events', 3000, '--samples', '--capture', capture, '--drop-every', 1000,
-                             '--timeout-ms', 5])
+                    # Both queues hold the whole session: a slow machine must not end the capture by its limit.
+                    program=[program, '--events', 3000, '--samples', '--queue', 4096, '--capture-queue', 4096,
+                             '--capture', capture, '--drop-every', 1000, '--timeout-ms', 5])
     result = {}
     for step, command in commands.items():
         code, text = run(command, env=environment, timeout=600)
