@@ -2,7 +2,8 @@
 
 Free GitHub-hosted runners. The qualified source is commit
 `8469c3d9fe680feaab54faf8a574298348253267`, tree `f1da452ffc8d12b6a385d9a9771420e0c82b4c84`. The
-commit that adds this report changes documentation only.
+commit that adds this report changes documentation only; its own runs are in the
+[reconciliation](V85_A1_FINAL_CI_RECONCILIATION.md).
 
 ## Qualifying runs, commit 8469c3d
 

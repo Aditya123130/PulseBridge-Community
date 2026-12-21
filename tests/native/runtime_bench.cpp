@@ -64,7 +64,7 @@ int floor_loop(std::uint64_t events) {
     pbrt::SyntheticTransport device(config.synthetic);
     const pbrt::StopToken stop;
     pbrt::Peer peer;
-    require(device.open(stop) == 0 && device.establish(7, pbrt::kNever, stop, peer) == 0, "device");
+    require(device.open(stop) == 0 && device.establish(7, pbrt::kNever, pbrt::kNever, stop, peer) == 0, "device");
     const pb_dp_config settings{config.threshold, config.ready_n, 0};
     pb_dataplane* plane = nullptr;
     require(pb_dp_create(&settings, &plane) == 0, "pb_dp_create");

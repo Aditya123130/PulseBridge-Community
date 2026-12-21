@@ -24,9 +24,10 @@ int SyntheticTransport::open(const StopToken& stop) noexcept {
     return 0;
 }
 
-int SyntheticTransport::establish(std::uint32_t nonce, std::uint64_t deadline, const StopToken& stop,
-                                  Peer& peer) noexcept {
+int SyntheticTransport::establish(std::uint32_t nonce, std::uint64_t timeout_ns, std::uint64_t end,
+                                  const StopToken& stop, Peer& peer) noexcept {
     if (link_ != Link::kOpen) return ENOTCONN;
+    const auto deadline = std::min(end, add_saturating(now_ns(), timeout_ns));
     if (config_.reply_delay_ns != 0) {  // The device answers the handshake after the same delay.
         const auto ready = add_saturating(now_ns(), config_.reply_delay_ns);
         const int rc = stop.wait(std::min(ready, deadline));

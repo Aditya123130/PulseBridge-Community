@@ -23,7 +23,7 @@ Commits on `development/v8.5-low-latency-architecture`:
 | Req. | Requirement (plan) | Status | Source | Tests | Commit | Evidence | Remaining work |
 |---|---|---|---|---|---|---|---|
 | M01 | Baseline, inventory, stage profiles | Locally verified, provisional | `tools/hostpath_bench.py`, `tools/capture_benchmark.py` | V8.4 suite at base | b30ee26 | WSL2 baseline and stage profiles; formal host baseline deferred | Dedicated-host baseline (deferred, section 13 of the campaign) |
-| M02 | Native ingress | Partially implemented | `native/dataplane.cpp` (bounded native buffer ingestion per chunk); Python transport retained | `tests/test_dataplane_native.py` (split points, chunking, reconnect) | b30ee26 | Differential at 10,000 seeds | Native Linux transport: approved in the [native runtime ADR](V85_A0_NATIVE_RUNTIME_ADR.md). Stage A1 built the transport interface and a synthetic device; the serial transport is stage A2 |
+| M02 | Native ingress | Implemented in the standalone runtime; tested over pseudo-terminals only | `native/dataplane.cpp` (bounded native buffer ingestion per chunk); Python transport retained | `tests/test_dataplane_native.py` (split points, chunking, reconnect) | b30ee26 | Differential at 10,000 seeds | Native Linux transport: approved in the [native runtime ADR](V85_A0_NATIVE_RUNTIME_ADR.md). Stage A1 built the transport interface and a synthetic device, stage A2 the [serial transport](V85_A2_NATIVE_TRANSPORT_ARCHITECTURE.md). Physical devices: deferred |
 | M03 | Incremental Protocol 3 parser | Hosted-verified | `native/dataplane.cpp`, `native/pb_dataplane.h` | Exhaustive split points, malformed corpus, resync, differential | b30ee26, 0cdd01f | Hosted g++/clang++ jobs at 0cdd01f | Coverage-guided fuzz harness (M14) |
 | M04 | Endian-safe decoding, exact CRC | Hosted-verified | `native/dataplane.cpp` (scalar table CRC-16/CCITT-FALSE) | Known vectors, randomized CRC differential, truncated input | b30ee26 | Hosted; SIMD not attempted (CRC is not a measured cost) | ARM64 parity on hosted ARM64 (M14 matrix) |
 | M05 | Allocation control | Locally verified, provisional | Reusable frame buffer, no per-event heap allocation in the data plane | ASan/UBSan with planted control | b30ee26 | Sanitizer logs | Allocations/event and bytes copied/event in the performance report |
@@ -44,7 +44,7 @@ Commits on `development/v8.5-low-latency-architecture`:
 | Phase | Scope | Status |
 |---|---|---|
 | P0 | M01 audit, profiles, budgets | Locally verified; superseded by the implementation authorization |
-| P1 | M02–M05 | M03–M05 hosted-verified; M02 partial (native serial transport is stage A2) |
+| P1 | M02–M05 | M03–M05 hosted-verified; M02: native serial transport added in stage A2 |
 | P2 | M06–M07 | Hosted-verified |
 | P3 | M08–M09 | Hosted CI pass at c00667c (runs 50614831634, 50614831588). Performance figures are this-host screens; formal performance on a dedicated host is deferred |
 | P4 | M10–M12 | M10, M12 implemented; M11 partial (per-record join of transport and capture timestamps) |
@@ -60,8 +60,8 @@ above, and each stage builds on them.
 | Stage | Scope | Builds on | Status |
 |---|---|---|---|
 | A0 | Baseline, regressions, architecture | M01 to M16 | Closed: PASS, provisional performance ([reconciliation](V85_A0_FINAL_GATE_RECONCILIATION.md)) |
-| A1 | Standalone C++20 runtime and CLI | M03, M04, M07, M08, M12 | Implemented; at its acceptance gate ([decision](V85_A1_FINAL_GATE_DECISION.md), [traceability](V85_A1_MASTER_PLAN_TRACEABILITY.md)) |
-| A2 | Native serial ingress | M02 | Not started. Architecture approved; may start after the A1 acceptance review |
+| A1 | Standalone C++20 runtime and CLI | M03, M04, M07, M08, M12 | Closed: accepted by the owner ([decision](V85_A1_FINAL_GATE_DECISION.md), [traceability](V85_A1_MASTER_PLAN_TRACEABILITY.md)) |
+| A2 | Native serial ingress | M02 | Implemented; at its acceptance gate ([decision](V85_A2_FINAL_GATE_DECISION.md), [traceability](V85_A2_MASTER_PLAN_TRACEABILITY.md)) |
 | A3 | Buffers, pools, queues | M05, M06 | Not started |
 | A4 | Capture performance | M08, M09 | Not started. O2 and D18 work was done under A0 |
 | A5 | T0 to T5 timing, overload, E1 | M11, M12 | Not started |

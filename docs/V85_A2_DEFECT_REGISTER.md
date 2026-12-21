@@ -1,0 +1,42 @@
+# V8.5 stage A2: defect register
+
+Older defects stay in the [V8.5 register](V85_DEFECT_REGISTER.md) and the
+[A1 register](V85_A1_DEFECT_REGISTER.md).
+
+## Product
+
+| ID | Severity | Component | Reproduction | Root cause | Correction | Regression evidence | Remaining | Disposition |
+|---|---|---|---|---|---|---|---|---|
+| A2-01 | Medium | Program | SIGTERM while the runtime waits for a device | Known limit of A1: the main thread collected signals only after the start | A thread collects the signals | `SerialProgramTests`; measured in the [baseline](V85_A2_PERFORMANCE_BASELINE.md) | None | Closed |
+| A2-02 | Medium | Program | `--samples --periodic 10000000000` into a pipe prints nothing for about two minutes | Present since A1: output stayed in the C library's buffer until 4 KB were full | The program flushes whenever it has taken all queued samples | `test_samples_of_a_slow_session_are_not_held_back` | None | Closed |
+
+A2-02 was found when the first baseline run stood still. That run was stopped and is kept as `m1`; it
+had written no result.
+
+## Test tools
+
+| ID | Problem | Found by | Correction |
+|---|---|---|---|
+| A2-T1 | The fault generator never made an older sequence number, so one rule was not compared with Python | The test counts every kind of fault and requires all | New fault `--old-sequence-every` |
+| A2-T2 | The software device restarted its sample series at each handshake, unlike the firmware | Comparison with `pi/simulator.py` | Same rule as the firmware |
+| A2-T3 | A test opened a pseudo-terminal without `O_NOCTTY`; as a session leader it got it as its controlling terminal and was killed at the hangup | Unchanged copy of the planted defects | The test passes `O_NOCTTY`, as the product does |
+| A2-T4 | Peak memory of short programs was that of the measuring Python process | Implausible value: 28 MB for every program | Read from `/proc` of the program itself |
+| A2-T5 | `tests/native/runtime_bench.cpp` did not compile after the transport interface changed. The local suite does not build it | Repeating the A1 baseline | Call corrected. All tool modes run in the hosted checks |
+| A2-T6 | The waiting script for hosted runs had no time limit | Stage A1 | [Reconciliation](V85_A1_FINAL_CI_RECONCILIATION.md) |
+| A2-T7 | An older test of the fault replay gave a worker 10 ms to reach a point and failed once on a busy machine: `test_failed_context_entry_cancels_owned_worker_without_waiting_for_io` | Full suite, run `a2/gate` | The deadline now passes only when the worker is there. With a worker delayed by 50 ms the old test fails 3 of 3 times, the new one passes; 40 more runs pass. No assertion changed |
+
+## Carried
+
+| ID | Status |
+|---|---|
+| V85-D13, burst timing | Producer part done: at most 0.15 % late in 15 idle runs, limit 1 %. **Open** for the repeated study, stage A8 ([report](V85_A2_D13_BURST_TIMING_REPORT.md)) |
+| V85-D22, median latency of batching | Accepted by the owner until stage A4. The batching policy did not change |
+| A2-F1, capture cost with `immediate` | **Open, stage A4.** In the closed loop over a pseudo-terminal the default policy of the runtime adds 52 % process CPU (bound), above the limit of 30 %. `batch` adds 15 %. Medium. No correction in this stage, because the batching policy must not change before A4 ([baseline](V85_A2_PERFORMANCE_BASELINE.md#cost-of-a-capture)) |
+| A1-04, allocations with a capture | Stage A3. The transport adds none ([report](V85_A2_RESOURCE_AND_ALLOCATION_REPORT.md)) |
+
+## Limitations, not defects
+
+- No reconnection, as decided for this stage.
+- The previous line settings of the port are not restored.
+- Bytes after an accepted reply in the same read are not counted; the rule of the Python transport.
+- A disk that hangs still keeps a session in `finalizing`, as in A1.

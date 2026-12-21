@@ -1,4 +1,4 @@
-/* PulseBridge native runtime ABI, version 1 (V8.5 stage A1).
+/* PulseBridge native runtime ABI, version 1 (V8.5 stages A1 and A2).
  *
  * One runtime owns one acquisition session: the transport, the data plane, an
  * optional capture and a bounded queue of samples for the host. It needs no
@@ -46,9 +46,9 @@ typedef struct pb_runtime pb_runtime;
 #pragma GCC visibility push(default)
 
 /* Capability bits. A host names the ones it needs in required_capabilities. */
-#define PB_RT_CAP_SERIAL UINT64_C(0x01)    /* a serial port (stage A2; absent in A1) */
+#define PB_RT_CAP_SERIAL UINT64_C(0x01)    /* a serial port */
 #define PB_RT_CAP_CAPTURE UINT64_C(0x02)   /* capture files */
-#define PB_RT_CAP_REPLAY UINT64_C(0x04)    /* a recorded capture as input; absent in A1 */
+#define PB_RT_CAP_REPLAY UINT64_C(0x04)    /* a recorded capture as input; absent */
 #define PB_RT_CAP_SYNTHETIC UINT64_C(0x08) /* the deterministic software device */
 #define PB_RT_CAP_SCHEDULE UINT64_C(0x10)  /* request times supplied by the host */
 
@@ -140,13 +140,17 @@ typedef struct {
     uint32_t fail_handshake;   /* errno value returned by the handshake, 0 for success */
 } pb_rt_synthetic;
 
-/* Reserved for stage A2. A1 answers PB_RT_TRANSPORT_SERIAL with ENOTSUP. */
+/* A serial port with a device that speaks Protocol 3, always 8N1 without flow control.
+ * Used only with PB_RT_TRANSPORT_SERIAL. The handshake is at 115200 baud and the session
+ * at baud. When requests are so far apart that the device ends the session (2 s), the
+ * runtime shakes hands again, and the samples carry a new nonce. It never reopens a port.
+ * docs/V85_A2_SERIAL_CONFIGURATION_SPEC.md is the full contract. */
 typedef struct {
-    const char *port;
-    uint32_t port_length;
-    uint32_t baud;
-    uint32_t board_profile;
-    uint32_t device_seed;
+    const char *port;       /* a path that begins with /dev/ */
+    uint32_t port_length;   /* 6..4095 bytes without NUL */
+    uint32_t baud;          /* 460800 or 921600; create returns ENOTSUP for another one */
+    uint32_t board_profile; /* 1..5: the only board to accept; 0: any */
+    uint32_t device_seed;   /* seed of the device's sample sequence; 0: the firmware's default */
 } pb_rt_serial;
 
 /* Capture limits have the ranges of CaptureConfig in the Python SDK. */
@@ -300,7 +304,8 @@ int pb_rt_config_init(pb_rt_config *config, size_t size) PB_RT_NOEXCEPT;
 int pb_rt_create(const pb_rt_config *config, size_t size, pb_runtime **out) PB_RT_NOEXCEPT;
 
 /* Opens the link, shakes hands, starts the capture. Blocks until the session runs
- * or has failed. EPERM: it was already started or stopped. EIO: the session failed;
+ * or has failed: about 2.4 s with a serial port, because a device keeps an earlier
+ * session for 2 s. A stop from another thread ends the wait. EPERM: it was already started or stopped. EIO: the session failed;
  * pb_rt_status has the reason and the errno. ECANCELED: a stop arrived first. After
  * EIO and ECANCELED the runtime is terminal, everything it opened is closed, and the
  * capture file it created is removed. */

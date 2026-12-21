@@ -12,6 +12,9 @@ namespace pbrt {
 namespace {
 // As in pi/transport.py: the third consecutive silent request means the link is gone.
 constexpr int kSilentRequests = 3;
+// A new handshake begins this long before the request that needs it: enough for the
+// handshake and for the device's change of rate.
+constexpr std::uint64_t kRenewLead = 250'000'000;
 }  // namespace
 
 Session::Session(const Config& config, Transport& transport)
@@ -38,8 +41,13 @@ End Session::run(const Peer& peer, const StopToken& stop, ExchangeSink& sink) no
         if (workload_.ended(request)) return {PB_RT_REASON_WORKLOAD_END};
         Exchange result;
         pb_rt_sample& sample = result.sample;
+        if (workload_.paced()) sample.due_ns = add_saturating(begin, workload_.offset_ns(request));
+        if (const int rc = renew(sample.due_ns, end, stop); rc != 0) {
+            if (rc == ECANCELED) return {};
+            if (rc == ETIMEDOUT && now_ns() >= end) return {PB_RT_REASON_DURATION_LIMIT};
+            return {PB_RT_REASON_LINK_LOST, rc};
+        }
         if (workload_.paced()) {
-            sample.due_ns = add_saturating(begin, workload_.offset_ns(request));
             const int rc = now_ns() < sample.due_ns ? stop.wait(std::min(sample.due_ns, end)) : ETIMEDOUT;
             if (rc == ECANCELED) return {};
             if (rc != ETIMEDOUT) return {PB_RT_REASON_INTERNAL, rc};
@@ -62,6 +70,22 @@ End Session::run(const Peer& peer, const StopToken& stop, ExchangeSink& sink) no
         if (rc != ETIMEDOUT || ++silent == kSilentRequests) return {PB_RT_REASON_LINK_LOST, rc};
         pb_dp_reset_frames(plane_.get());
     }
+}
+
+int Session::renew(std::uint64_t at, std::uint64_t end, const StopToken& stop) noexcept {
+    if (!transport_.expired(at)) return 0;
+    const auto begin = at - std::min(at, kRenewLead);
+    if (const int rc = stop.wait(std::min(begin, end)); rc != ETIMEDOUT) return rc;
+    if (end <= begin) return ETIMEDOUT;
+    if (++identity_.nonce == 0) identity_.nonce = 1;  // A late reply to the old session is never accepted.
+    Peer peer;
+    if (const int rc = transport_.establish(identity_.nonce, config_.response_timeout_ns, end, stop, peer); rc != 0)
+        return rc;
+    identity_.request_id = 0;
+    identity_.sequence_valid = 0;  // The device counts from the start again.
+    identity_.expected_boot = peer.boot_id;
+    pb_dp_reset_frames(plane_.get());
+    return 0;
 }
 
 int Session::exchange(std::uint64_t deadline, const StopToken& stop, Exchange& out) noexcept {

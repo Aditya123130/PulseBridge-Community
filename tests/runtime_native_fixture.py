@@ -1,4 +1,4 @@
-"""Builds the native runtime (V8.5 A1), its C consumer and its C++ check, and binds the library for tests.
+"""Builds the native runtime (V8.5), its C consumer and its C++ checks, and binds the library for tests.
 
 This binding is for tests only: the Python package does not contain or use the runtime.
 PB_TEST_RUNTIME_DIRECTORY names a directory with a prebuilt library and program instead.
@@ -16,9 +16,10 @@ import tempfile
 
 from tests.capture_native_fixture import ROOT, builder
 
-# Calls the check program replaces (tests/native/runtime_check.cpp).
+# Calls the check programs replace (tests/native/check_support.h), and those only serial_check.cpp replaces.
 WRAPPED_CALLS = ('eventfd', 'open', 'write', 'pthread_create',
                  '_Znwm', '_ZnwmRKSt9nothrow_t', '_ZdlPv', '_ZdlPvm')  # operator new and delete
+SERIAL_CALLS = ('read', 'tcsetattr', 'flock')
 
 
 def _struct(name, *fields):
@@ -79,6 +80,17 @@ def runtime_paths():
 
 
 @lru_cache(maxsize=1)
+def serial_paths():
+    """(serial_check, pulsebridge-pty-device)"""
+    module, ready = builder(), os.environ.get('PB_TEST_RUNTIME_DIRECTORY')
+    if ready:
+        return Path(ready, 'serial_check'), Path(ready, module.DEVICE)
+    directory = Path(tempfile.mkdtemp(prefix='pulsebridge-serial-'))
+    atexit.register(shutil.rmtree, directory, True)
+    return build_runtime_check(directory / 'serial_check', name='serial_check'), module.build_device(directory)
+
+
+@lru_cache(maxsize=1)
 def runtime_library():
     lib = ctypes.CDLL(str(runtime_paths()[0]))
     pointers = {name: POINTER(kind) for name, kind in STRUCTS.items()}
@@ -111,6 +123,8 @@ def default_config(**fields):
             setattr(config, name, value)
     if config.capture.path:
         config.capture.path_length = len(config.capture.path)
+    if config.serial.port:
+        config.serial.port_length = len(config.serial.port)
     return config
 
 
@@ -198,17 +212,18 @@ def build_consumer(output, library, *, sanitize=None, standard='c11'):
     return output
 
 
-def build_runtime_check(output, *, sanitize=None, source=ROOT / 'native'):
-    """The check program, with the runtime's own sources and flags compiled in."""
+def build_runtime_check(output, *, sanitize=None, source=ROOT / 'native', name='runtime_check'):
+    """A check program, with the runtime's own sources and flags compiled in."""
     module = builder()
     with tempfile.TemporaryDirectory(prefix='pulsebridge-check-') as scratch:
         objects = module.compile_objects(scratch, module.RUNTIME_SOURCES, module.runtime_flags(sanitize), source)
-        return link_runtime_check(output, objects, sanitize=sanitize, source=source)
+        return link_runtime_check(output, objects, sanitize=sanitize, source=source, name=name)
 
 
-def link_runtime_check(output, objects, *, sanitize=None, source=ROOT / 'native'):
-    """The check program from the runtime's compiled objects."""
+def link_runtime_check(output, objects, *, sanitize=None, source=ROOT / 'native', name='runtime_check'):
+    """A check program, runtime_check or serial_check, from the runtime's compiled objects."""
+    calls = WRAPPED_CALLS + (SERIAL_CALLS if name == 'serial_check' else ())
     subprocess.run([*builder().compiler(), '-std=c++20', '-O1', '-g', '-Wall', '-Wextra', '-pthread', '-static-libstdc++',
-                    *_sanitizer_flags(sanitize), f'-I{source}', str(ROOT / 'tests/native/runtime_check.cpp'),
-                    *map(str, objects), '-o', str(output), *(f'-Wl,--wrap={name}' for name in WRAPPED_CALLS)], check=True)
+                    *_sanitizer_flags(sanitize), f'-I{source}', str(ROOT / f'tests/native/{name}.cpp'),
+                    *map(str, objects), '-o', str(output), *(f'-Wl,--wrap={call}' for call in calls)], check=True)
     return output

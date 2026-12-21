@@ -26,7 +26,7 @@ the [traceability matrix](V85_MASTER_PLAN_TRACEABILITY_MATRIX.md).
 
 | Module | Effect of stage A1 |
 |---|---|
-| M02 Native ingress | Transport interface and synthetic device. Serial port: A2 |
+| M02 Native ingress | Transport interface and synthetic device. Serial port: [added in A2](V85_A2_MASTER_PLAN_TRACEABILITY.md) |
 | M03, M04, M07 Data plane | Reused unchanged; differential tests now also cover the runtime |
 | M05 Allocation control | None after start without a capture; finding A1-04 with one: A3 |
 | M06 Queues, topology | The approved fused topology: one acquisition thread, bounded queues |
@@ -46,5 +46,5 @@ the [traceability matrix](V85_MASTER_PLAN_TRACEABILITY_MATRIX.md).
 | V85-D13, burst timing in the study's harness | Open; decide when the study moves to the native producer |
 | V85-D22, median latency of batching | A4 |
 | A1-04, allocations with a capture | A3 |
-| Signals during start on a real port | A2 |
+| Signals during start on a real port | Done in A2 |
 | Dedicated-host performance, E1 of the runtime, E2, E3, hardware, power loss, independent review | Deferred |

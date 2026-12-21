@@ -46,6 +46,8 @@ private:
     struct DestroyPlane {
         void operator()(pb_dataplane* plane) const noexcept { pb_dp_destroy(plane); }
     };
+    // Shakes hands again when the peer may have ended the session by the time at.
+    [[nodiscard]] int renew(std::uint64_t at, std::uint64_t end, const StopToken& stop) noexcept;
     // 0 when accepted, or the errno value that ended the exchange.
     [[nodiscard]] int exchange(std::uint64_t deadline, const StopToken& stop, Exchange& out) noexcept;
 

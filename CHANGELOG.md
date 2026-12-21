@@ -17,9 +17,15 @@ unpublished candidates or corrective work folded into a later release. See
   `default` (each engine's default).
 - Add a standalone native runtime (stage A1): a C++20 library and program that run one
   acquisition session without Python, behind a new C ABI (`pb_rt_*`, version 1). Built with
-  `python native/build.py --runtime --out DIR`. Its only device is synthetic; the serial port
-  is stage A2. No package contains it, and no existing API, default, format or ABI changes.
-  See the [guide](docs/V85_A1_STANDALONE_RUNTIME_GUIDE.md).
+  `python native/build.py --runtime --out DIR`. No package contains it, and no existing API,
+  default, format or ABI changes. See the [guide](docs/V85_A1_STANDALONE_RUNTIME_GUIDE.md).
+- Add a serial port to the standalone runtime (stage A2): `pulsebridge-runtime --port`, or
+  `PB_RT_TRANSPORT_SERIAL` in C. Linux only, Protocol 3 in binary at 460800 or 921600 baud,
+  tested over pseudo-terminals and not on hardware. It does not reconnect. The Python
+  transport stays the default and is unchanged. `native/build.py --device` builds a software
+  device for trials. See the [serial guide](docs/V85_A2_NATIVE_SERIAL_USER_GUIDE.md).
+- `pulsebridge-runtime`: a signal now ends a session that is still starting, and `--samples`
+  prints the samples of a slow session at once instead of in blocks.
 
 ## 8.4.0 — published 2026-12-18 (`v8.4.0-community`): hosted-qualified software release
 

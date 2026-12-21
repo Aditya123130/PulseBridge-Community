@@ -23,7 +23,7 @@ runtime/c_api.cpp ──► runtime/runtime.cpp ──► runtime/session.cpp �
    size, null,          lifecycle, locks,       pace, request,             ▲
    exceptions           queue, metrics          read, decode               │
         │                    │                       │            synthetic_transport.cpp
-runtime/config.cpp     capture_sink.cpp        dataplane.cpp         (A2: serial port)
+runtime/config.cpp     capture_sink.cpp        dataplane.cpp         (A2: serial_transport.cpp)
    validation                │                 (existing, unchanged)
                        capture_engine.cpp
                        (existing, unchanged)
@@ -92,8 +92,8 @@ opened. The tests make each step fail in turn.
 
 | Left out | Why | Stage |
 |---|---|---|
-| Serial port. `PB_RT_TRANSPORT_SERIAL` returns `ENOTSUP` | Its config struct exists, so adding it does not change the ABI | A2 |
-| Reconnect with back-off, idle re-handshake, text handshake | They belong to a real link. The synthetic link is lost after three silent requests, the rule of `pi/transport.py` | A2, A5 |
+| Serial port. In A1, `PB_RT_TRANSPORT_SERIAL` returned `ENOTSUP`; [added in stage A2](V85_A2_NATIVE_TRANSPORT_ARCHITECTURE.md) | Its config struct exists, so adding it does not change the ABI | A2 |
+| Reconnect with back-off. The idle re-handshake and the text handshake were added in stage A2 | They belong to a real link. The synthetic link is lost after three silent requests, the rule of `pi/transport.py` | A5 |
 | Allocation-free capture admission | Changes the existing engine (finding A1-04) | A3 |
 | Adaptive scheduling, batching changes | — | A4 |
 | Per-record join of T0 to T5 | — | A5 |

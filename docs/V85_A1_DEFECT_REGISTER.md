@@ -13,7 +13,8 @@ the [V8.5 register](V85_DEFECT_REGISTER.md). No defect of an existing component 
 ## Limitations, not defects
 
 - The program acts on a signal during start only when the start ends. `--timeout-ms` bounds that. It
-  matters more for a real port, so stage A2 must decide it again.
+  matters more for a real port, so stage A2 must decide it again. *Stage A2: a signal now ends the
+  start at once.*
 - A disk that hangs keeps a session in `finalizing`. `pb_rt_wait` can time out; nothing can end the
   write safely.
 

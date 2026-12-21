@@ -86,7 +86,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        check: [tests, defects, sanitizers]
+        check: [tests, defects, serial-defects, sanitizers]
         target:
           - {compiler: g++, machine: x86_64, runner: ubuntu-24.04}
           - {compiler: clang++, machine: x86_64, runner: ubuntu-24.04}
@@ -122,7 +122,9 @@ jobs:
           directory = Path(sys.argv[1])
           library, program = fixture.builder().build_runtime(directory)
           consumer = fixture.build_consumer(directory / 'runtime_consumer', library)
-          for path in (library, program, consumer):
+          device = fixture.builder().build_device(directory)
+          check = fixture.build_runtime_check(directory / 'serial_check', name='serial_check')
+          for path in (library, program, consumer, device, check):
               print(hashlib.sha256(path.read_bytes()).hexdigest(), path.name)
           PY
           for file in libpulsebridge_runtime.so pulsebridge-runtime; do
@@ -131,6 +133,9 @@ jobs:
       - name: Runtime tests and lifecycle model (200 seeds)
         if: matrix.check == 'tests'
         run: PB_TEST_RUNTIME_SEEDS=200 python -m unittest -v tests.test_runtime_native 2>&1 | tee "$OUT/tests.log"
+      - name: Serial transport tests over pseudo-terminals (3400 differential seeds)
+        if: matrix.check == 'tests'
+        run: PB_TEST_SERIAL_SEEDS=3400 python -m unittest -v tests.test_serial_native 2>&1 | tee "$OUT/serial-tests.log"
       - name: Clean Linux without Python - the program and the C consumer
         if: matrix.check == 'tests'
         run: |
@@ -142,22 +147,35 @@ jobs:
               ldd "$1/pulsebridge-runtime"
               "$1/pulsebridge-runtime" --version
               "$1/pulsebridge-runtime" --workload burst --events 1000 --samples --queue 4096 --capture /work/clean.capture --fsync > /work/session.jsonl
+              "$1/pulsebridge-pty-device" --seconds 60 --seed 7 --fragment 11 --noise-every 9 > /work/device.txt &
+              while ! grep -q /dev/pts /work/device.txt; do sleep 0.1; done
+              "$1/pulsebridge-runtime" --port "$(head -1 /work/device.txt)" --device-seed 7 --events 1000 --samples --queue 4096 --capture /work/serial.capture --fsync > /work/serial.jsonl
+              kill $!
+              wait $!
+              tail -1 /work/device.txt
               mkdir /work/consumer
               "$1/runtime_consumer" /work/consumer
               chmod -R a+rwX /work' sh "$PWD/runtime-build" 2>&1 | tee "$OUT/clean-linux.log"
-          tail -1 clean/session.jsonl | tee "$OUT/clean-linux-summary.json"
+          tail -qn 1 clean/session.jsonl clean/serial.jsonl | tee "$OUT/clean-linux-summary.json"
           python - <<'PY' | tee "$OUT/clean-linux-capture.txt"
           import json
           import pi
           summary = json.loads(open('clean/session.jsonl').read().splitlines()[-1])
           assert (summary['outcome'], summary['samples'], summary['dropped']) == ('complete', 1000, 0), summary
-          report = pi.CaptureReader('clean/clean.capture').verify()
-          print(report)
-          assert report.complete and report.integrity_verified
+          serial = json.loads(open('clean/serial.jsonl').read().splitlines()[-1])
+          assert (serial['outcome'], serial['samples'], serial['source_kind']) == ('complete', 1000, 'software_fixture'), serial
+          for name in ('clean', 'serial'):
+              report = pi.CaptureReader(f'clean/{name}.capture').verify()
+              print(name, report)
+              assert report.complete and report.integrity_verified
           PY
-      - name: The baseline tool works (functional only, no usable numbers)
+      - name: The baseline tools work (functional only, no usable numbers)
         if: matrix.check == 'tests'
-        run: python tools/runtime_baseline.py --quick --out "$OUT/baseline-quick.json" > /dev/null
+        run: |
+          python tools/runtime_baseline.py --quick --out "$OUT/baseline-quick.json" > /dev/null
+          python tools/serial_baseline.py --quick --out "$OUT/serial-quick.json" > /dev/null
+          python tools/serial_baseline.py --quick --burst --out "$OUT/serial-burst-quick.json" > /dev/null
+          python tools/serial_baseline.py --quick --capture --out "$OUT/serial-capture-quick.json" > /dev/null
       - if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f  # v6.0.0 (node24)
         with:
