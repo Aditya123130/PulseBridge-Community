@@ -1,7 +1,6 @@
 # V8.5 stage A0: gate report
 
-**Gate decision: BLOCKED on owner approval.** The engineering work of A0 is done, except for
-the hosted confirmation listed below. The plan requires an approved architecture record, budgets and
+**Gate decision: BLOCKED on owner approval.** The engineering work of A0 is done. The plan requires an approved architecture record, budgets and
 workloads. They are written and need the owner's decision. A1 has not started.
 
 Status values: PASS, FAIL, BLOCKED, DEFERRED. "Reviewer" is the owner's review, which has not taken
@@ -18,7 +17,7 @@ place for any row. The evidence was produced and checked by the implementing age
 | Approved workload and resource budgets | **BLOCKED** | Same record, sections "Resource budgets" and "Workloads" | **Approval needed** |
 | No new hardware instability | PASS | No Windows hardware-error events and no crash since the confirmatory run; ext4 error count still 1 (November 2026, before this campaign) | Pending |
 | Coherent checkpoint, exact source recorded | PASS | [Source map](V85_A0_SOURCE_MAP_AND_RISKS.md); clean tree, linear history, pull request #19 is not an ancestor | Pending |
-| Affected tests and full CI | **BLOCKED** until the hosted run of this commit passes. At de2de73 one job failed on V85-D21, which this commit corrects; `arm64` and `target-firmware` were skipped, which is not a pass | [Hosted CI report](V85_HOSTED_CI_REPORT.md) | Pending |
+| Affected tests and full CI | PASS for the jobs that ran | d199f32: 1,369 tests locally and in nine hosted jobs, none skipped (runs 50750464375 and 50750464371). `arm64` and `target-firmware` were skipped, which is not a pass; both are **DEFERRED**. ARM64 last passed at 13ec681, before option B. [Hosted CI report](V85_HOSTED_CI_REPORT.md) | Pending |
 
 ## Mandatory performance limits
 

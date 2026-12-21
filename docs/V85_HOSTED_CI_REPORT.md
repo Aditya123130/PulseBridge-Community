@@ -45,6 +45,7 @@ go/no-go report, which is written at the release-candidate decision.
 | a2d0a9f (A0, documents) | **failure** (50663970357) | cancelled (50663970377) | D20 again |
 | 67c455f (A0, documents) | **failure** (50664195585) | **failure** (50664195579) | D20 again. D21: the 3.14 suite, 1 failure |
 | de2de73 (A0, typing fix) | **failure** (50738045365) | success (50738045313) | D20 fixed: pyright passed in every `verify` job. D21: `verify (3.14)`, 3 failures, whose printed status shows the cause. Every other job that ran passed; `arm64` and `target-firmware` were skipped |
+| d199f32 (A0 gate) | success (50750464375) | success (50750464371) | Every job that ran passed. 1,369 tests in each of nine full-suite jobs, none skipped. `arm64` and `target-firmware` were skipped by configuration, which is not a pass |
 
 All run numbers are GitHub Actions run IDs in `Aditya123130/PulseBridge-Community`.
 
