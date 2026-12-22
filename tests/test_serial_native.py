@@ -372,7 +372,8 @@ class SerialProgramTests(SerialCase):
             list(pool.map(one, (1, 2), (460800, 921600), (7, 0xFFFFFFFF)))
 
     def test_sessions_with_the_software_device(self):
-        with Device('--fragment', 11, '--noise-every', 3, '--duplicate-every', 4, '--skip-sequence-every', 100) as device:
+        with Device('--fragment', 11, '--noise-every', 3, '--duplicate-every', 4, '--stale-every', 5,
+                    '--skip-sequence-every', 100) as device:
             summary, lines = self.session(1, device.path, '--device-seed', 7)
             # The next session of the same port, after the device has ended the last one.
             again, _ = self.session(2, device.path, '--device-seed', 7, '--baud', 921600)
@@ -382,7 +383,10 @@ class SerialProgramTests(SerialCase):
         self.assertEqual((report['handshakes'], report['requests'], report['wrong_settings'], report['rejected']),
                          (2, 3000, 0, 0))
         metrics = summary['metrics']
-        self.assertGreater(metrics['stale_replies'], 0)  # Repeated replies that arrived with the next one.
+        # 300 old replies come before their request's reply. A repeated reply counts as well when it
+        # arrives in a later read than the reply itself, which depends on timing; in the same read it
+        # is passed over, as in Python.
+        self.assertTrue(300 <= metrics['stale_replies'] <= 300 + 375, metrics['stale_replies'])
         self.assertEqual((metrics['sequence_gaps'], again['metrics']['responses']), (15, 1500))
 
     def test_failures_have_their_exit_status(self):

@@ -12,6 +12,7 @@
 #include <termios.h>
 
 #include <bit>
+#include <filesystem>
 #include <iostream>
 #include <memory>
 
@@ -123,7 +124,20 @@ int open_result(const std::string& port) {
     Link link(port);
     const int before = descriptors();
     const int rc = link.transport.open(link.stop);
-    CHECK(rc == 0 || descriptors() == before);  // A failed open keeps nothing.
+    // A failed open keeps nothing. Another thread of the process, a sanitizer's for one, may hold
+    // a descriptor for a moment, so a difference must last.
+    if (rc != 0 && descriptors() != before) {
+        for (int i = 0; i < 2000 && descriptors() != before; ++i) sleep_ms(1);
+        if (descriptors() != before) {
+            std::fprintf(stderr, "descriptors before the open: %d, now:\n", before);
+            for (const auto& entry : std::filesystem::directory_iterator("/proc/self/fd")) {
+                std::error_code error;
+                std::fprintf(stderr, "  %s -> %s\n", entry.path().filename().c_str(),
+                             std::filesystem::read_symlink(entry.path(), error).c_str());
+            }
+            CHECK(!"a failed open keeps nothing");
+        }
+    }
     return rc;
 }
 

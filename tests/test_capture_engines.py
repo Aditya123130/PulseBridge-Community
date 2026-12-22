@@ -1281,7 +1281,7 @@ class SelectionTests(unittest.TestCase):
                 thread.join(8)
                 self.assertFalse(thread.is_alive())
                 self.assertTrue(errors)
-                self.assertIn('pb-capture', thread_names())
+                self.assertIn('pb-capture', thread_names(), errors)
                 with self.assertRaises(ShutdownError):
                     client.close(timeout=.01)
                 with self.assertRaises(InvalidStateError):
