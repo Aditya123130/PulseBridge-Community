@@ -1,0 +1,14 @@
+id,title,origin,status_before_a3,status_after_a3,owner_stage,evidence,note
+A1-04,Allocations by the runtime threads while a capture runs,A1,Open (assigned to A3),Closed: 0 steady-state allocations on the acquisition and writer threads,A3,V85_A3_ALLOCATION_BASELINE.md,Claim limited to application-controlled operator new on the named threads; not the whole process
+A2-T11,Descriptor count differed once after a failed open (clang ASan),A2 hosted run 50865583361,Open (cause not established),Closed: measurement defect corrected and controlled,A3,V85_A3_A2_T11_INVESTIGATION.md,Cause established as a defect of the measurement that explains the observation; not proven to be the event of that run
+A2-T12,Capture writer not found by name once (Python 3.10 coverage),A2 hosted run 50865603673,Open (cause not established),Closed: naming race reproduced deterministically and corrected,A3,V85_A3_A2_T12_INVESTIGATION.md,
+A2-F1,CPU cost of a capture with the immediate policy above the 30 % budget,A2,Open,Open (unchanged budget),A4,V85_A3_PERFORMANCE_RESULTS.md,A3 does not change the wake policy; A3 measures whether it changed
+V85-D22,Median latency of batching,A2,Open,Open,A4,V85_A2_FINAL_GATE_DECISION.md,Not touched in A3
+V85-D13,Burst comparison of the study to be repeated with the native producer,A2,Open,Open,A8,V85_A2_D13_BURST_TIMING_REPORT.md,Not touched in A3
+A3-N1,A start of the largest capture configuration may be refused under strict overcommit,A3,—,Open (documented behaviour change),Owner,V85_A3_ALLOCATION_ARCHITECTURE.md,Earlier and explicit than the A2 failure during the session; owner to accept or ask for a smaller reservation
+A3-P1,Batch capture cost about 1.6 points of throughput loss and 2.1 points of CPU higher than A2 (pooled exploratory comparison),A3,—,Open (within every limit; cause not established),Owner / A4,V85_A3_PERFORMANCE_RESULTS.md,Not a limit failure; batching not changed in A3 to remove it
+E1,Endurance run,Plan,Deferred,Deferred,Later,—,
+P-HW,Dedicated-host performance and physical devices,Plan,Deferred,Deferred,Later,—,Pseudo-terminal results are not hardware results
+P-PL,Power-loss testing,Plan,Deferred,Deferred,Later,—,
+R-IND,Independent review,Plan,Deferred,Deferred,Later,—,
+O7,Pre-existing ext4 error count 1 on the Ubuntu disk (2026-11-29),Machine,Open (owner item),Open (unchanged; count still 1),Owner,CHECKPOINT.md,No new error in A3

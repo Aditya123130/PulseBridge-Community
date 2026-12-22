@@ -1,0 +1,21 @@
+requirement,source,implementation,verification,document,status
+Reconcile baseline and verify docs commit has no functional change,A3 prompt §2,—,git diff --name-only 0101ee1 9e5db91 (docs only); hosted runs of 9e5db91,V85_A3_BASELINE_RECONCILIATION.md,Done
+Storage inventory and readiness; nothing deleted,A3 prompt §3,—,Measurements of C: and the Ubuntu disk,V85_A3_STORAGE_INVENTORY.md,Done
+Classify allocations by phase; reproduce or explain 14–32,A3 prompt §4,tests/native/allocation_check.cpp,allocation_check --report before and after,V85_A3_ALLOCATION_BASELINE.md,Done (mechanism reproduced; exact counts explained)
+Instrumentation with positive controls; separate from benchmarks,A3 prompt §5,tests/native/check_support.h,positive_control in every run,V85_A3_ALLOCATION_BASELINE.md,Done
+Preallocated buffers; explicit maximum record size; bounded memory; smallest architecture,A3 prompt §6; roadmap A3,native/capture_engine.cpp (reserve in start; Bounded encoder); native/json.h,offers_never_allocate; steady_state_allocations; allocation_check,V85_A3_ALLOCATION_ARCHITECTURE.md; V85_A3_MEMORY_BOUND_ANALYSIS.md,Done
+Exhaustion and backpressure explicit; no silent drops; no unbounded growth,A3 prompt §7; roadmap A3,—,Engine runtime and serial checks listed per condition,V85_A3_RESOURCE_EXHAUSTION_RESULTS.md,Done
+A2-T11 investigated as its own finding,A3 prompt §8,tests/native/serial_check.cpp (exact descriptor check),open_failures; refused_lock_keeps_descriptor,V85_A3_A2_T11_INVESTIGATION.md,Closed
+A2-T12 investigated as its own finding,A3 prompt §8,native/capture_engine.cpp (name in start),writer_named_before_it_runs; writer named only when it runs,V85_A3_A2_T12_INVESTIGATION.md,Closed
+C ABI capture ABI Protocol 3 Python default unchanged,A3 prompt §9,—,Header diffs empty; consumer; same-bytes and differential tests,V85_A3_ABI_COMPATIBILITY.md,Done
+A2 vs A3 performance; budgets unchanged; immediate and batch separate,A3 prompt §10,—,serial_baseline.py --capture alternating A2 and A3,V85_A3_PERFORMANCE_RESULTS.md,"Done: limits unchanged; immediate CPU fails as before (A2-F1, A4); batch passes; A3-P1 recorded"
+Baseline tests plus new; coverage areas,A3 prompt §11,tests/test_runtime_native.py; tests/native/*,a1_checks gate,V85_A3_SANITIZER_RESULTS.md; V85_A3_SERIAL_REGRESSION.md,"Done: 1,420 passed, 0 failed, 0 skipped, 0 deferred locally"
+Keep 31 A1 and 29 A2 planted defects; add A3 defects,A3 prompt §11,tools/runtime_checks.py; tools/capture_engine_checks.py,Defect runs,V85_A3_NEGATIVE_CONTROLS.md,Done
+Platforms and sanitizers,A3 prompt §12,.github workflows (unchanged),Local g++ sanitizers; hosted clang ARM64 Python 3.10–3.14 ESP32,V85_A3_SANITIZER_RESULTS.md; V85_A3_HOSTED_CI_RECONCILIATION.md,"Done: local g++ sanitizers; clang, ARM64, Python 3.10–3.14 and ESP32 in hosted runs; no local clang"
+Deferred items kept in the register,A3 prompt §13,—,—,V85_A3_OPEN_FINDINGS_REGISTER.csv,Done
+Pool exhaustion and wraparound accounted for,Roadmap A3 acceptance,Bounded buffers; counter_limit,exact_limits; counter_limit; offer counter wraps (defect),V85_A3_MEMORY_BOUND_ANALYSIS.md,Done
+No stale lease lost wakeup or duplicate ownership,Roadmap A3 acceptance,No leases; single mutex swap,Lost wake-up planted defects; TSan,V85_A3_WRITER_SYNCHRONIZATION_REVIEW.md,Done
+ASan UBSan TSan pass with controls,Roadmap A3 acceptance,—,runtime_checks and capture_engine_checks sanitizers with planted controls,V85_A3_SANITIZER_RESULTS.md,Done (clean; planted controls reported)
+Measured allocation reduction or documented negative result,Roadmap A3 acceptance; M05,—,allocation_check before and after,V85_A3_ALLOCATION_BASELINE.md,Done (5–13 per session to 0)
+Topology comparison only where topology proves it,Roadmap A3,No new topology,Argument with measurements,V85_A3_PERFORMANCE_RESULTS.md,Done (no SPSC or fused writer built)
+Numeric differential of native analytics,Roadmap A3 evidence,Data plane unchanged,tests/test_dataplane_native.py in the regression run,V85_A3_BASELINE_RECONCILIATION.md,Done (existing differential rerun)
