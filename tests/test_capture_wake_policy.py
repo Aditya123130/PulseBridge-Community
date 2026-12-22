@@ -43,7 +43,25 @@ class ConfigTests(unittest.TestCase):
         fields = lambda c: (c.wake_policy, c.wake_batch_records, c.wake_budget_s)  # noqa: E731
         self.assertEqual(fields(config.for_engine('native')), ('immediate', 16, .002))
         self.assertEqual(fields(config.for_engine('python')), ('batch', 64, .010))
-        self.assertEqual(WAKE_POLICIES, ('immediate', 'batch', 'adaptive'))
+        self.assertEqual(WAKE_POLICIES, ('immediate', 'batch', 'adaptive', 'colocated'))
+
+    def test_colocated_is_an_explicit_native_only_policy(self):
+        """V8.5 A4 (owner-approved): opt-in, value 3, never a default, refused by the Python engine."""
+        self.assertEqual(WAKE_POLICIES.index('colocated'), 3)
+        self.assertNotIn('colocated', [policy for policy, _, _ in ENGINE_WAKE_DEFAULTS.values()])
+        config = CaptureConfig(wake_policy='colocated')
+        self.assertEqual(config.for_engine('native').resolved_wake(), ('colocated', 16, .002))
+        with self.assertRaisesRegex(ValueError, 'requires the native capture engine'):
+            config.for_engine('python')
+        # Like immediate, it takes every record at once, so a budget is unused and not checked.
+        CaptureConfig(wake_policy='colocated', wake_budget_s=.1, flush_interval_s=.05)
+        for bad in ('Colocated', 'immediate_colocated', 3):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                CaptureConfig(wake_policy=bad)
+        with tempfile.TemporaryDirectory() as directory:
+            with self.assertRaises(ValueError):
+                CaptureHandle(Path(directory) / 'x', session_id=SID, generation=3, config=config)
+            self.assertFalse((Path(directory) / 'x').exists())
 
     def test_an_unset_budget_never_exceeds_the_flush_interval(self):
         config = CaptureConfig(flush_interval_s=.001)
@@ -361,7 +379,7 @@ class NativeWakeTests(WakeContract, unittest.TestCase):
         good = native._WakeConfig(1, 16, 1_000_000)
         size = ctypes.sizeof(good)
         self.assertEqual(library.set_wake(engine, ctypes.byref(good), size), 0)
-        colocated = native._WakeConfig(3, 1, 1)  # V8.5 A4: C interface and runtime only, not CaptureConfig.
+        colocated = native._WakeConfig(3, 1, 1)  # V8.5 A4: PB_WAKE_IMMEDIATE_COLOCATED.
         self.assertEqual(library.set_wake(engine, ctypes.byref(colocated), size), 0)
         self.assertEqual(library.set_wake(engine, ctypes.byref(good), size), 0)
         for bad in (native._WakeConfig(4, 16, 1), native._WakeConfig(1, 0, 1), native._WakeConfig(1, 65537, 1),

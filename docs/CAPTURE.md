@@ -109,6 +109,12 @@ measurements, see the [scheduler specification](V85_ADAPTIVE_SCHEDULER_SPECIFICA
 and the [bottleneck analysis](V85_CAPTURE_BOTTLENECK_ANALYSIS.md). `adaptive` is
 experimental.
 
+`wake_policy='colocated'` (V8.5 A4, opt-in, native engine only) keeps `immediate`'s one
+wake per record but lets the writer wait on the CPU of the last admission, which lowers the
+cost of each wake. It is never a default. The Python engine refuses it with `ValueError`,
+so with `engine='auto'` and no native engine the capture fails at creation rather than
+running under another policy. See the [A4 ADR](V85_A4_ADR.md).
+
 `handle.stage_timing()` reports, for every written record, the time from admission to:
 
 | Stage | Ends when |
@@ -206,9 +212,9 @@ See [qualification](CAPTURE_QUALIFICATION.md) for the tests and how to repeat th
 | flush_records | 64 | integer 1..65536 |
 | flush_interval_s | 0.05 | finite positive, at most 60 |
 | fsync | false | boolean |
-| wake_policy | engine default: Python `batch`, native `immediate` | `immediate`, `batch` or `adaptive` |
+| wake_policy | engine default: Python `batch`, native `immediate` | `immediate`, `batch`, `adaptive`, or `colocated` (native only) |
 | wake_batch_records | engine default: Python 64, native 16 | integer 1..65536; the batch size, or the adaptive maximum |
-| wake_budget_s | engine default: Python 0.010, native 0.002, each capped at `flush_interval_s` | finite positive, at most 60; unless the resolved policy is `immediate`, at most `flush_interval_s` |
+| wake_budget_s | engine default: Python 0.010, native 0.002, each capped at `flush_interval_s` | finite positive, at most 60; unless the resolved policy is `immediate` or `colocated`, at most `flush_interval_s` |
 | stage_timing | true | boolean |
 
 The native engine reserves its memory at start, including 16 bytes per

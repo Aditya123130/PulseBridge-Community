@@ -976,6 +976,7 @@ class NativeEngineTests(EngineContract, unittest.TestCase):
 BATCH = dict(wake_policy='batch', wake_batch_records=16, wake_budget_s=.002)
 IMMEDIATE = dict(wake_policy='immediate', wake_batch_records=16, wake_budget_s=.002)
 ADAPTIVE = dict(wake_policy='adaptive', wake_batch_records=64, wake_budget_s=.002)
+COLOCATED = dict(wake_policy='colocated', wake_batch_records=16, wake_budget_s=.002)
 
 
 class PythonImmediateEngineTests(PythonEngineTests):
@@ -998,6 +999,11 @@ class NativeBatchEngineTests(NativeEngineTests):
 
 class NativeAdaptiveEngineTests(NativeEngineTests):
     WAKE = ADAPTIVE
+
+
+class NativeColocatedEngineTests(NativeEngineTests):
+    """The whole engine contract under the opt-in co-located policy, selected through CaptureConfig (V8.5 A4)."""
+    WAKE = COLOCATED
 
 
 class InterfaceTests(unittest.TestCase):
@@ -1027,8 +1033,9 @@ class InterfaceTests(unittest.TestCase):
         for name, number in native._SOURCES.items():
             self.assertEqual(codes['SOURCE_' + name.upper()], str(number))
         for number, name in enumerate(WAKE_POLICIES):
-            self.assertEqual(codes.pop('WAKE_' + name.upper()), str(number))
-        self.assertEqual(codes.pop('WAKE_IMMEDIATE_COLOCATED'), '3')  # V8.5 A4: native only, not in CaptureConfig.
+            # V8.5 A4: CaptureConfig's 'colocated' is PB_WAKE_IMMEDIATE_COLOCATED.
+            self.assertEqual(codes.pop('WAKE_' + ('IMMEDIATE_COLOCATED' if name == 'colocated' else name.upper())),
+                             str(number))
         self.assertEqual(len(codes), len(native._ERRORS) + len(native._SOURCES))
 
 
@@ -1172,6 +1179,19 @@ class SelectionTests(unittest.TestCase):
                 self.assertEqual(pi.capture_engines()['native_unavailable'], reason)
         with self.packaged(library), patch.object(native.sys, 'platform', 'win32'):
             self.assertEqual(pi.capture_engines()['native_unavailable'], 'unsupported_platform')
+
+    def test_colocated_is_never_replaced_by_the_python_engine(self):
+        """Without the native engine a co-located request fails visibly and creates no file."""
+        config = CaptureConfig(wake_policy='colocated')
+        with self.packaged(self.directory / 'missing.so'):
+            for engine in ('auto', 'python'):
+                with self.subTest(engine=engine), self.assertRaisesRegex(ValueError, 'native capture engine'):
+                    open_capture(self.directory / engine, session_id=SID, generation=1, config=config, engine=engine)
+                self.assertFalse((self.directory / engine).exists())
+        with self.packaged(fixture.library_path()):
+            handle = open_capture(self.directory / 'native', session_id=SID, generation=1, config=config)
+            self.addCleanup(lambda: handle.stop(timeout=10, cancel=True))
+            self.assertEqual((handle.engine, handle.wake_counters()['policy']), ('native', 'colocated'))
 
     def test_native_start_failure_is_reported_not_replaced(self):
         with self.packaged(fixture.library_path()):
