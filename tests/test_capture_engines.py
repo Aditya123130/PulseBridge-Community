@@ -298,7 +298,10 @@ class EngineContract:
             self.check_file(self.path)
 
     def test_concurrent_producers_past_the_byte_limit_end_the_capture(self):
-        handle = self.make(max_pending_records=65536, max_pending_bytes=4096)
+        # A full pipe stalls the writer: without it a writer that keeps up never reaches the
+        # byte limit, and the file limit ends the capture instead (hosted run 51048466106).
+        read, write, _ = self.full_pipe()
+        handle = self.make(_fd=write, max_pending_records=65536, max_pending_bytes=4096)
         admitted, deadline = [0] * 4, time.monotonic() + 20
 
         def produce(slot):
@@ -310,13 +313,14 @@ class EngineContract:
         for t in threads:
             t.join(30)
             self.assertFalse(t.is_alive())
+        self.assertEqual(handle.status().primary_error, 'byte_limit')
+        os.close(read)
         s = handle.wait(timeout=10)
         self.coherent(s)
-        self.assertEqual((s.primary_error, s.complete, s.pending), ('byte_limit', False, 0), s)
+        self.assertEqual((s.primary_error, s.complete, s.pending), ('byte_limit', False, 0), s)  # The broken pipe came second.
         self.assertEqual(s.admitted, sum(admitted) + 1)
         self.assertGreaterEqual(s.rejected, 1)
         self.assertLessEqual(s.high_water_bytes, 4096)
-        self.check_file(self.path)
 
     def test_concurrent_waiters_all_return(self):
         handle = self.make()
