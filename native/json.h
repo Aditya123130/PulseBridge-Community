@@ -1,5 +1,6 @@
 // Canonical JSON fragments identical to Python json.dumps(sort_keys=True,
 // separators=(',', ':'), ensure_ascii=True) for the fixed capture schemas.
+// Out is std::string or any type with push_back(char) and append(const char*, size_t).
 #pragma once
 #include <charconv>
 #include <cstdint>
@@ -8,14 +9,15 @@
 
 namespace pb {
 
-template <class Integer>
-inline void append_integer(std::string& out, Integer value) {
+template <class Out, class Integer>
+inline void append_integer(Out& out, Integer value) {
     char digits[24];
     const auto result = std::to_chars(digits, digits + sizeof digits, value);
-    out.append(digits, result.ptr);
+    out.append(digits, static_cast<std::size_t>(result.ptr - digits));
 }
 
-inline void append_unit(std::string& out, std::uint32_t unit) {
+template <class Out>
+inline void append_unit(Out& out, std::uint32_t unit) {
     static constexpr char digits[] = "0123456789abcdef";
     const char text[6] = {'\\', 'u', digits[unit >> 12 & 15], digits[unit >> 8 & 15],
                           digits[unit >> 4 & 15], digits[unit & 15]};
@@ -24,7 +26,8 @@ inline void append_unit(std::string& out, std::uint32_t unit) {
 
 // Strict UTF-8: rejects overlong forms, surrogates, truncation and values above
 // U+10FFFF. Returns false on invalid input; the caller discards the fragment.
-[[nodiscard]] inline bool append_string(std::string& out, std::string_view text) {
+template <class Out>
+[[nodiscard]] inline bool append_string(Out& out, std::string_view text) {
     out.push_back('"');
     std::size_t start = 0, i = 0;
     const auto at = [&](std::size_t n) { return static_cast<unsigned char>(text[n]); };
@@ -34,16 +37,16 @@ inline void append_unit(std::string& out, std::uint32_t unit) {
             ++i;
             continue;
         }
-        out.append(text, start, i - start);
+        out.append(text.data() + start, i - start);
         if (lead < 0x80) {
             switch (lead) {
-                case '"': out += "\\\""; break;
-                case '\\': out += "\\\\"; break;
-                case '\b': out += "\\b"; break;
-                case '\f': out += "\\f"; break;
-                case '\n': out += "\\n"; break;
-                case '\r': out += "\\r"; break;
-                case '\t': out += "\\t"; break;
+                case '"': out.append("\\\"", 2); break;
+                case '\\': out.append("\\\\", 2); break;
+                case '\b': out.append("\\b", 2); break;
+                case '\f': out.append("\\f", 2); break;
+                case '\n': out.append("\\n", 2); break;
+                case '\r': out.append("\\r", 2); break;
+                case '\t': out.append("\\t", 2); break;
                 default: append_unit(out, lead);
             }
             ++i;
@@ -68,7 +71,7 @@ inline void append_unit(std::string& out, std::uint32_t unit) {
         }
         start = i;
     }
-    out.append(text, start, i - start);
+    out.append(text.data() + start, i - start);
     out.push_back('"');
     return true;
 }

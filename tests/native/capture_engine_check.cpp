@@ -43,6 +43,7 @@ std::atomic<long> live{0}, writer_allocations{0}, main_allocations{0};
 long fail_allocation = -1;  // Main thread only: countdown to one failure.
 
 std::atomic<int> write_mode{0}, sync_error{0}, close_error{0}, create_error{0}, join_error{0};
+std::atomic<int> delay_start_ms{0};  // The next thread created runs only after this long.
 std::atomic<bool> writer_lock_fails{false};  // The writer thread's next mutex lock fails once.
 std::atomic<long> write_budget{0};
 std::atomic<int> gate{0};  // Writes allowed through in kGated mode.
@@ -145,8 +146,30 @@ int __wrap_close(int fd) {
     return result;
 }
 
+// A thread whose start is held back: it exists, but has run nothing yet.
+struct Delayed {
+    void* (*run)(void*);
+    void* data;
+    int ms;
+};
+
+void* delayed(void* p) {
+    const Delayed d = *static_cast<Delayed*>(p);
+    std::free(p);
+    std::this_thread::sleep_for(std::chrono::milliseconds(d.ms));
+    return d.run(d.data);
+}
+
 int __wrap_pthread_create(pthread_t* thread, const pthread_attr_t* attributes, void* (*run)(void*), void* data) {
     if (const int code = create_error.exchange(0); code != 0) return code;
+    if (const int ms = delay_start_ms.exchange(0); ms != 0) {
+        auto* d = static_cast<Delayed*>(std::malloc(sizeof(Delayed)));
+        if (d == nullptr) return EAGAIN;
+        *d = Delayed{run, data, ms};
+        const int code = __real_pthread_create(thread, attributes, delayed, d);
+        if (code != 0) std::free(d);
+        return code;
+    }
     return __real_pthread_create(thread, attributes, run, data);
 }
 
@@ -338,29 +361,143 @@ void writer_exception() {
     CHECK(!s.complete && s.primary_error == PB_WRITE_FAILED);
 }
 
-void offer_allocation_failure() {
-    auto* engine = start(config(open_file("partial-offer")));
-    std::uint64_t accepted = 0;
-    const auto s = sample(1);
-    fail_allocation = 0;  // The first growth of either queue buffer fails.
-    while (pb_engine_offer(engine, 3, &s) != 0) ++accepted;
-    CHECK(fail_allocation < 0);
+// A3 (A1-04): offers never allocate. Start reserves both queue buffers, so with every
+// allocation of the offering thread failing, the queue still fills to its record limit
+// while the writer is held, and the limit, not memory, refuses the next record.
+void offers_never_allocate() {
+    gate = 0;
+    blocked = false;
+    write_mode = kGated;
+    const auto c = config(open_file("partial-offer"));
+    auto* engine = start(c);
+    while (!blocked.load()) std::this_thread::yield();  // Held in its first write: it takes no record of ours.
+    std::uint64_t accepted = 0, offered = 0;
+    fail_allocation = 0;  // The first allocation by this thread would throw.
+    for (; offered < 3 * c.max_pending_records; ++offered) {
+        const auto s = sample(offered);
+        if (pb_engine_offer(engine, 3, &s) == 0) break;
+        ++accepted;
+    }
+    CHECK(fail_allocation == 0);  // Never reached.
+    fail_allocation = -1;
+    write_mode = kPass;
+    gate = 1'000'000;
     const auto after = finish(engine);
-    CHECK(after.primary_error == PB_BYTE_LIMIT && after.rejected == 1 && after.admitted == accepted + 1);
+    CHECK(offered < 3 * c.max_pending_records);  // One was refused.
+    CHECK(after.primary_error == PB_QUEUE_LIMIT && after.rejected == 1 && after.admitted == accepted + 1);
+    CHECK(accepted >= c.max_pending_records - 1);  // A full queue; the lifecycle record may hold one place.
     CHECK(!after.complete);
+}
+
+// A3: a record longer than the room left in the queue buffer is counted, not stored, and
+// refused by its length. Nothing grows: the escaped text (6 bytes for each control
+// character) is far longer than the buffer reserved for these limits.
+void oversized_record_never_allocates() {
+    auto c = config(open_file("partial-oversized"));
+    c.max_pending_bytes = 4096;
+    c.max_record_bytes = 1024;  // Room: 4096 + 1024 bytes.
+    auto* engine = start(c);
+    const std::string controls(4096, '\x01');
+    auto s = sample(1);
+    s.symbol = controls.data();
+    s.symbol_length = static_cast<std::uint32_t>(controls.size());
+    fail_allocation = 0;
+    CHECK(pb_engine_offer(engine, 3, &s) == 0);
+    CHECK(fail_allocation == 0);
+    fail_allocation = -1;
+    const auto after = finish(engine);
+    CHECK(after.primary_error == PB_RECORD_LIMIT && after.rejected == 1 && after.admitted == 1);
+    CHECK(!after.complete);
+}
+
+// A3: the queue fills to its byte limit with the writer held. The buffer has room for every
+// byte admission allows plus the record being encoded, so the next record is refused by the
+// byte limit and never by its length. The writer is held before the first offer, so every
+// record offered stays in the incoming buffer and the last one is encoded at its very end.
+void queue_fills_to_its_byte_limit() {
+    gate = 0;
+    blocked = false;
+    write_mode = kGated;
+    auto c = config(open_file("partial-bytes"));
+    c.max_pending_bytes = 16384;
+    c.max_record_bytes = 4096;
+    auto* engine = start(c);
+    while (!blocked.load()) std::this_thread::yield();
+    const std::string text(3000, 'y');  // About 3.4 KB a record: four fit, the fifth does not.
+    std::uint64_t accepted = 0;
+    for (std::uint64_t i = 0; i < 10; ++i) {
+        auto s = sample(i);
+        s.symbol = text.data();
+        s.symbol_length = static_cast<std::uint32_t>(text.size());
+        if (pb_engine_offer(engine, 3, &s) == 0) break;
+        ++accepted;
+    }
+    write_mode = kPass;
+    gate = 1'000'000;
+    const auto after = finish(engine);
+    CHECK(after.primary_error == PB_BYTE_LIMIT && after.rejected == 1);
+    CHECK(accepted >= 3 && after.admitted == accepted + 1);
+}
+
+long resident_kb() {
+    std::ifstream status("/proc/self/status");
+    for (std::string line; std::getline(status, line);)
+        if (line.rfind("VmRSS:", 0) == 0) return std::stol(line.substr(6));
+    return -1;
+}
+
+// A3: the largest configuration reserves two queue buffers of 256 MiB plus a record each.
+// They are address space: pages become resident only when records reach them. ASan writes
+// shadow memory for every allocation, so the resident check is left to the other builds.
+void largest_configuration_stays_virtual() {
+    auto c = config(open_file("complete-largest"));
+    c.max_pending_records = 65536;
+    c.max_pending_bytes = std::uint64_t{1} << 28;
+    c.max_record_bytes = 65536;
+    const long before = resident_kb();
+    auto* engine = start(c);
+    CHECK(engine != nullptr);
+    const long after = resident_kb();
+#if !defined(__SANITIZE_ADDRESS__)
+    CHECK(before > 0 && after - before < 16 * 1024);
+#endif
+    for (std::uint64_t i = 0; i < 2000; ++i) {
+        const auto s = sample(i);
+        CHECK(pb_engine_offer(engine, 3, &s) == 1);
+    }
+    const auto s = finish(engine);
+    CHECK(s.complete && s.admitted == 2001);
+}
+
+bool thread_named(std::string_view wanted) {
+    for (const auto& task : std::filesystem::directory_iterator("/proc/self/task")) {
+        std::ifstream comm(task.path() / "comm");
+        std::string name;
+        if (std::getline(comm, name) && name == wanted) return true;
+    }
+    return false;
+}
+
+// A2-T12: the writer can be found by its name as soon as start returns, though it has not run.
+void writer_named_before_it_runs() {
+    delay_start_ms = 200;
+    auto* engine = start(config(open_file("complete-named")));
+    CHECK(delay_start_ms == 0);  // The writer's start was held back.
+    CHECK(thread_named("pb-capture"));
+    const auto s = finish(engine);
+    CHECK(s.complete);
 }
 
 void steady_state_allocations() {
     auto* engine = start(config(open_file("complete-steady")));
-    offer_paced(engine, 5000);
-    const long warm = main_allocations;
-    offer_paced(engine, 20000);
-    const long extra = main_allocations - warm;
+    const long started = main_allocations;
+    offer_paced(engine, 25000);
+    const long extra = main_allocations - started;
     const auto s = finish(engine);
     CHECK(s.complete && s.written == 25001);
     CHECK(writer_allocations == 0);
-    CHECK(extra <= 8);  // Only a deeper backlog than before may grow a buffer.
-    std::printf("allocations: writer 0, producer after warm-up %ld for 20000 records\n", extra);
+    CHECK(extra == 0);  // A3: start reserves both queue buffers; offers never allocate.
+    std::printf("allocations: writer 0, producer 0 for 25000 records after start\n");
 }
 
 void write_faults() {
@@ -817,8 +954,12 @@ int main(int argc, char** argv) {
     const std::pair<const char*, void (*)()> checks[] = {
         {"invalid_configuration", invalid_configuration},
         {"start_failures", start_failures},
-        {"offer_allocation_failure", offer_allocation_failure},
+        {"offers_never_allocate", offers_never_allocate},
+        {"oversized_record_never_allocates", oversized_record_never_allocates},
+        {"queue_fills_to_its_byte_limit", queue_fills_to_its_byte_limit},
         {"steady_state_allocations", steady_state_allocations},
+        {"writer_named_before_it_runs", writer_named_before_it_runs},
+        {"largest_configuration_stays_virtual", largest_configuration_stays_virtual},
         {"write_faults", write_faults},
         {"transient_write_failure", transient_write_failure},
         {"flush_failure_inside_a_batch", flush_failure_inside_a_batch},
