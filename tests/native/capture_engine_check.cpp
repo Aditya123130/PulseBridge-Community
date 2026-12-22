@@ -1133,6 +1133,47 @@ void late_cancel_after_a_timed_out_stop() {
 
 }  // namespace
 
+// V8.5 A4 corrective (A4-F1): the adaptive controller alone, on a fixed admission
+// trace. The same trace in tests/test_capture_wake_policy.py must give the same
+// numbers from pi/capture.py's _AdaptiveTarget, so the engines' arithmetic agrees.
+struct TracePhase {
+    std::uint64_t mean, count, idle;
+};
+constexpr TracePhase kTrace[] = {{333'333, 3000, 0},     {20'000, 3000, 50'000'000}, {20'000, 2000, 0},
+                                 {80'000, 3000, 0},      {2'000'000, 200, 0},        {5'000, 1500, 400'000'000},
+                                 {900'000, 500, 0}};
+
+void adaptive_controller() {
+    AdaptiveTarget a;
+    a.reset(2'000'000, 64);
+    std::uint64_t x = 0x85, now = 0, target = 1, changes = 0, sum = 0, index = 0;
+    for (const auto& phase : kTrace) {
+        for (std::uint64_t k = 0; k < phase.count; ++k) {
+            x = x * 6364136223846793005ULL + 1442695040888963407ULL;
+            now += phase.mean * (700 + (x >> 33) % 600) / 1000;
+            const std::uint64_t next = a.observe(now, target);
+            changes += next != target;
+            target = next;
+            sum += target * ++index;
+        }
+        now += phase.idle;
+    }
+    CHECK(changes == 24 && target == 2 && a.ewma == 895'582 && sum == 2'536'190'357ULL);
+    // A4-F1 case: 3,000 records/s with a 2 ms budget (q = 3), jittered +-30 %:
+    // after 512 admissions at most 4 changes per 10,000 (the declared criterion).
+    a.reset(2'000'000, 64);
+    a.last = now = target = 1;
+    std::uint64_t late = 0;
+    for (std::uint64_t k = 0; k < 20'000; ++k) {
+        x = x * 6364136223846793005ULL + 1442695040888963407ULL;
+        now += 333'333 * (700 + (x >> 33) % 600) / 1000;
+        const std::uint64_t next = a.observe(now, target);
+        late += k >= 512 && next != target;
+        target = next;
+    }
+    CHECK(late <= 7 && target >= 2 && target <= 6);
+}
+
 int main(int argc, char** argv) {
     CHECK(argc == 3);
     directory = argv[1];
@@ -1166,6 +1207,7 @@ int main(int argc, char** argv) {
         {"wake_policies", wake_policies},
         {"concurrent_use_with_wake_policies", concurrent_use_with_wake_policies},
         {"colocated_immediate", colocated_immediate},
+        {"adaptive_controller", adaptive_controller},
         {"faults_under_every_policy", faults_under_every_policy}};
     for (const auto& [name, run] : checks) {
         run();

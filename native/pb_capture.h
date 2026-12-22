@@ -131,10 +131,13 @@ int pb_engine_destroy(pb_engine *engine) PB_NOEXCEPT;
  * IMMEDIATE wakes a waiting writer for every admitted record. It is the V8.4
  * behaviour and the default until pb_engine_set_wake is called. BATCH wakes
  * the writer once max_batch records are queued. ADAPTIVE sizes the batch from
- * an EWMA of admission gaps (weight 1/16): the records expected in half the
- * budget, at least 1 and at most max_batch. The size changes only after 32
- * admissions and by at least a quarter, except that it drops to 1 at once when
- * the rate falls below one record per budget.
+ * an EWMA of admission gaps (weight 1/64): about the records expected in half
+ * the budget, at least 1 and at most max_batch. The size changes only after 32
+ * admissions, with hysteresis (up at 1.5 times, down at two thirds, each with
+ * half a record of margin) and at most doubling or halving, except that an idle
+ * gap (at least the budget and 16 times the average) drops it to 1 at once, and
+ * the size held before an isolated idle gap is restored after 32 admissions if
+ * the rate still supports it (V8.5 A4 corrective, A4-F1).
  *
  * IMMEDIATE_COLOCATED (V8.5 A4) wakes the writer for every admitted record,
  * exactly as IMMEDIATE, and also places it: before each wait the writer moves to

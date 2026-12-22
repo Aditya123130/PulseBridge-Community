@@ -193,6 +193,68 @@ private:
     bool active_ = false;
 };
 
+// Adaptive batch size from admission times (V8.5 A4 corrective, A4-F1); see
+// pb_wake_config. pi/capture.py _AdaptiveTarget mirrors this arithmetic exactly.
+//
+// The EWMA of admission gaps has weight 1/64. A gap of at least the budget and
+// at least 16 times the EWMA is idleness, not rate: the first such gap drops the
+// target to 1 at once without entering the EWMA and remembers the target; a
+// second one in a row is a low rate, enters the EWMA and forgets it. Every other
+// change waits 32 admissions. Then a remembered target is restored if the rate
+// still supports it; otherwise q = budget / 2 / EWMA (in quarters, q4) moves the
+// target up when q >= 1.5 target + 0.5 and down when q <= target / 1.5 - 0.5,
+// at most doubling or halving it. State is fixed size and nothing allocates.
+struct AdaptiveTarget {
+    static constexpr std::uint64_t kSecond = 1'000'000'000, kDwell = 32;
+    std::uint64_t budget = 1, max_batch = 1, ewma = 1, last = 0, since = 0, resume = 1;
+    bool idle = false;
+
+    void reset(std::uint64_t budget_ns, std::uint64_t max) noexcept {
+        budget = budget_ns;
+        max_batch = max;
+        ewma = budget_ns;
+        since = 0;
+        resume = 1;
+        idle = false;
+    }
+
+    // Returns the new target for an admission at logical (ns); counts nothing.
+    [[nodiscard]] std::uint64_t observe(std::uint64_t logical, std::uint64_t target) noexcept {
+        const std::uint64_t gap = std::min(logical - std::min(logical, last), kSecond);
+        last = logical;
+        ++since;
+        if (gap >= budget && gap >= 16 * ewma) {
+            if (!idle) {
+                idle = true;
+                resume = target;
+                return change(target, 1);
+            }
+            resume = 1;
+        } else {
+            idle = false;
+        }
+        const auto current = static_cast<std::int64_t>(ewma);
+        ewma = static_cast<std::uint64_t>(current + (static_cast<std::int64_t>(gap) - current) / 64);
+        if (since < kDwell) return target;
+        const std::uint64_t q4 = budget * 2 / std::max<std::uint64_t>(ewma, 1);
+        if (resume > 1) {
+            const std::uint64_t remembered = std::exchange(resume, 1);
+            if (target == 1 && 3 * q4 + 6 > 8 * remembered) return change(target, remembered);
+        }
+        if (q4 >= 6 * target + 2 && target < max_batch)
+            return change(target, std::min({q4 / 4, 2 * target, max_batch}));
+        if (target > 1 && 3 * q4 + 6 <= 8 * target)
+            return change(target, std::max<std::uint64_t>({q4 / 4, (target + 1) / 2, 1}));
+        return target;
+    }
+
+private:
+    std::uint64_t change(std::uint64_t from, std::uint64_t to) noexcept {
+        if (to != from) since = 0;
+        return to;
+    }
+};
+
 }  // namespace
 
 struct pb_engine final {
@@ -311,8 +373,7 @@ public:
         policy_ = wake;
         // Adaptive starts as immediate and grows only from measured gaps.
         target_ = wake.policy == PB_WAKE_BATCH ? wake.max_batch : 1;
-        ewma_gap_ = wake.budget_ns;
-        since_target_ = 0;
+        adaptive_.reset(wake.budget_ns, wake.max_batch);
         linger_until_ = {};
         // A new policy applies to records admitted after it: those already
         // queued (the lifecycle record, at least) were admitted under the old one and
@@ -339,7 +400,7 @@ public:
         const std::lock_guard lock(mutex_);
         out = wake_stats_;
         out.target_batch = target_;
-        out.ewma_gap_ns = ewma_gap_;
+        out.ewma_gap_ns = adaptive_.ewma;
     }
 
 private:
@@ -349,21 +410,11 @@ private:
         return pending_ * 2 >= config_.max_pending_records || pending_bytes_ * 2 >= config_.max_pending_bytes;
     }
 
-    // Adaptive batch size from admission gaps; see pb_wake_config.
+    // Adaptive batch size from admission times; see AdaptiveTarget.
     void observe_gap(std::uint64_t logical) noexcept {
-        constexpr std::uint64_t kSecond = 1'000'000'000;
-        const std::uint64_t gap = std::min(logical - std::min(logical, last_admit_), kSecond);
-        last_admit_ = logical;
-        const auto ewma = static_cast<std::int64_t>(ewma_gap_);
-        ewma_gap_ = static_cast<std::uint64_t>(ewma + (static_cast<std::int64_t>(gap) - ewma) / 16);
-        const std::uint64_t expected = policy_.budget_ns / 2 / std::max<std::uint64_t>(ewma_gap_, 1);
-        const std::uint64_t wanted = std::clamp<std::uint64_t>(expected, 1, policy_.max_batch);
-        ++since_target_;
-        const std::uint64_t step = std::max<std::uint64_t>(1, target_ / 4);
-        const bool collapse = wanted == 1 && target_ != 1;
-        if (collapse || (since_target_ >= 32 && (wanted >= target_ + step || wanted + step <= target_))) {
-            target_ = wanted;
-            since_target_ = 0;
+        const std::uint64_t next = adaptive_.observe(logical, target_);
+        if (next != target_) {
+            target_ = next;
             ++wake_stats_.target_changes;
         }
     }
@@ -798,7 +849,8 @@ private:
     bool notify_after_unlock_ = false;  // Set by admit, consumed by offer (IMMEDIATE_COLOCATED).
     int producer_cpu_ = -1;  // CPU of the last admission under IMMEDIATE_COLOCATED.
     pb_wake_config policy_{PB_WAKE_IMMEDIATE, 1, 1};
-    std::uint64_t target_ = 1, ewma_gap_ = 0, last_admit_ = 0, since_target_ = 0;
+    std::uint64_t target_ = 1;
+    AdaptiveTarget adaptive_;
     pb_wake_stats wake_stats_{};
     bool timing_ = true;
     pb_stage_stats stages_{};

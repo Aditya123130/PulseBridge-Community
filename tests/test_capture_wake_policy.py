@@ -20,7 +20,7 @@ sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
 import capture_native_fixture as fixture  # noqa: E402
 from pi import CaptureConfig, CaptureReader  # noqa: E402
 from pi import _capture_native as native  # noqa: E402
-from pi.capture import CaptureHandle, _snapshot_from_row  # noqa: E402
+from pi.capture import CaptureHandle, _AdaptiveTarget, _snapshot_from_row  # noqa: E402
 from pi.capture_format import ZERO_HASH, encode_line  # noqa: E402
 from pi.capture_models import ENGINE_WAKE_DEFAULTS, WAKE_POLICIES  # noqa: E402
 
@@ -116,6 +116,102 @@ class ConfigTests(unittest.TestCase):
                 for bad in ('fast', 'batch:0', 'batch:16:100000', 'batch:1:2:3'):
                     with self.assertRaises(argparse.ArgumentTypeError):
                         parse(bad)
+
+
+class AdaptiveControllerTests(unittest.TestCase):
+    """V8.5 A4 corrective (A4-F1): the adaptive controller alone, on fixed admission times.
+
+    Criteria declared before the candidate was evaluated: at most 4 target changes per
+    10,000 admissions after 512 at a stationary rate; a settled target within [q/2, 2q]
+    for q = budget / 2 / mean gap; an idle gap drops the target to 1 at once; a burst
+    cycle costs at most 2 changes; each other change at most doubles or halves.
+    """
+    MASK = (1 << 64) - 1
+    # Mirrored by adaptive_controller in tests/native/capture_engine_check.cpp.
+    TRACE = ((333_333, 3000, 0), (20_000, 3000, 50_000_000), (20_000, 2000, 0), (80_000, 3000, 0),
+             (2_000_000, 200, 0), (5_000, 1500, 400_000_000), (900_000, 500, 0))
+
+    def gaps(self, mean, count, seed):
+        x = seed
+        for _ in range(count):
+            x = (x * 6364136223846793005 + 1442695040888963407) & self.MASK
+            yield mean * (700 + (x >> 33) % 600) // 1000
+
+    def run_phases(self, phases, budget=2_000_000, maximum=64, seed=0x85):
+        a, now, target, targets, changes = _AdaptiveTarget(budget, maximum), 0, 1, [], []
+        for mean, count, idle in phases:
+            for gap in self.gaps(mean, count, seed + len(targets)):
+                now += gap
+                after = a.observe(now, target)
+                if after != target:
+                    changes.append((len(targets), target, after))
+                target = after
+                targets.append(target)
+            now += idle
+        return a, targets, changes
+
+    def test_the_native_engine_gives_the_same_trace(self):
+        a, now, target, changes, total, index, x = _AdaptiveTarget(2_000_000, 64), 0, 1, 0, 0, 0, 0x85
+        for mean, count, idle in self.TRACE:
+            for _ in range(count):
+                x = (x * 6364136223846793005 + 1442695040888963407) & self.MASK
+                now += mean * (700 + (x >> 33) % 600) // 1000
+                after = a.observe(now, target)
+                changes += after != target
+                target = after
+                index += 1
+                total = (total + target * index) & self.MASK
+            now += idle
+        self.assertEqual((changes, target, a.ewma, total), (24, 2, 895_582, 2_536_190_357))
+
+    def test_a_stationary_rate_settles(self):
+        for budget, maximum in ((2_000_000, 64), (2_000_000, 8), (10_000_000, 64)):
+            for rate in (750, 1500, 2500, 3000, 3750, 5000, 7500, 15000, 60000, 200000):
+                mean = 1_000_000_000 // rate
+                q = budget / 2 / mean
+                with self.subTest(budget=budget, maximum=maximum, rate=rate):
+                    _, targets, changes = self.run_phases([(mean, 20000, 0)], budget, maximum)
+                    self.assertLessEqual(sum(1 for i, _, _ in changes if i >= 512), 7)
+                    low, high = max(1, min(maximum, q / 2)), max(1, min(maximum, 2 * q))
+                    self.assertTrue(low <= targets[-1] <= high or (q < 1.5 and targets[-1] <= 2), targets[-1])
+
+    def test_the_a4_oscillation_case_no_longer_oscillates(self):
+        # A4-F1: 272 changes in 9,000 admissions at 3,000/s with a 2 ms budget.
+        _, _, changes = self.run_phases([(333_333, 9000, 0)])
+        self.assertLessEqual(len(changes), 3)
+
+    def test_steps_reach_the_new_rate_with_few_changes(self):
+        for before, after in ((3000, 12000), (12000, 3000), (20000, 80000), (80000, 20000)):
+            with self.subTest(before=before, after=after):
+                _, targets, changes = self.run_phases([(10**9 // before, 6000, 0), (10**9 // after, 6000, 0)])
+                q = 1_000_000 / (10**9 // after)
+                low, high = max(1, min(64, q / 2)), min(64, 2 * q)
+                reached = next(i for i in range(6000, 12000) if low <= targets[i] <= high)
+                self.assertLessEqual(reached - 6000, 512)
+                self.assertLessEqual(sum(1 for i, _, _ in changes if i >= 6000), 4)
+
+    def test_an_idle_gap_collapses_at_once_and_a_burst_cycle_costs_two_changes(self):
+        _, targets, changes = self.run_phases([(5_000, 1000, 50_000_000)] * 8)
+        for cycle in range(1, 8):
+            self.assertEqual(targets[cycle * 1000], 1)
+            self.assertLessEqual(sum(1 for i, _, _ in changes if cycle * 1000 <= i < (cycle + 1) * 1000), 2)
+        self.assertGreater(max(targets[7500:]), 32)
+
+    def test_a_sustained_low_rate_is_not_restored(self):
+        # Every gap is idle: the first collapses, the rest are a low rate and enter the EWMA.
+        _, targets, _ = self.run_phases([(5_000, 2000, 0), (40_000_000, 100, 0)])
+        self.assertEqual(set(targets[2000:]), {1})
+
+    def test_each_change_is_bounded_except_collapse_and_restore(self):
+        _, _, changes = self.run_phases([(2_000_000, 3000, 0), (5_000, 3000, 0)])
+        self.assertTrue(changes)
+        for _, before, after in changes:
+            self.assertTrue(before / 2 <= after <= before * 2 or after == 1, (before, after))
+
+    def test_the_dwell_applies_to_growth_and_reduction(self):
+        _, _, changes = self.run_phases([(5_000, 3000, 0), (300_000, 3000, 0), (5_000, 3000, 0)])
+        indexes = [i for i, _, _ in changes]
+        self.assertTrue(all(b - a >= 32 for a, b in zip(indexes, indexes[1:])), indexes)
 
 
 # The lifecycle record queued at creation may be held for the whole budget, so a test

@@ -19,6 +19,50 @@ _WAKE_COUNTERS = ('notifies', 'wakes_notified', 'wakes_timed', 'batches', 'batch
                   'target_changes', 'max_queue_wait_ns', 'held_waits')
 
 
+class _AdaptiveTarget:
+    """Adaptive batch size from admission times; mirrors AdaptiveTarget in
+    native/capture_engine.cpp exactly (integer arithmetic, truncating like C++)."""
+    __slots__ = ('budget', 'max_batch', 'ewma', 'last', 'since', 'resume', 'idle')
+    SECOND, DWELL = 1_000_000_000, 32
+
+    def __init__(self, budget_ns, max_batch):
+        self.budget, self.max_batch, self.ewma = budget_ns, max_batch, budget_ns
+        self.last = self.since = 0
+        self.resume, self.idle = 1, False
+
+    def observe(self, logical, target):
+        """The new target for an admission at logical (ns); counts nothing."""
+        gap = min(logical - min(logical, self.last), self.SECOND)
+        self.last = logical
+        self.since += 1
+        if gap >= self.budget and gap >= 16 * self.ewma:
+            if not self.idle:
+                self.idle, self.resume = True, target
+                return self._change(target, 1)
+            self.resume = 1
+        else:
+            self.idle = False
+        delta = gap - self.ewma
+        self.ewma += delta // 64 if delta >= 0 else -(-delta // 64)
+        if self.since < self.DWELL:
+            return target
+        q4 = self.budget * 2 // max(self.ewma, 1)
+        if self.resume > 1:
+            remembered, self.resume = self.resume, 1
+            if target == 1 and 3 * q4 + 6 > 8 * remembered:
+                return self._change(target, remembered)
+        if q4 >= 6 * target + 2 and target < self.max_batch:
+            return self._change(target, min(q4 // 4, 2 * target, self.max_batch))
+        if target > 1 and 3 * q4 + 6 <= 8 * target:
+            return self._change(target, max(q4 // 4, (target + 1) // 2, 1))
+        return target
+
+    def _change(self, before, after):
+        if after != before:
+            self.since = 0
+        return after
+
+
 def _string_size(text):
     # Exact ensure_ascii=True JSON length without serializing or hashing. Fixed
     # schemas bound every string before this scan. Supplementary codepoints are
@@ -391,8 +435,7 @@ class CaptureHandle:
         self._wake_mode = WAKE_POLICIES.index(policy)
         self._wake_budget_ns = max(1, int(budget * 1e9))
         self._target = self._wake_max if self._wake_mode == 1 else 1
-        self._ewma_gap = self._wake_budget_ns
-        self._last_admit = self._since_target = 0
+        self._adaptive = _AdaptiveTarget(self._wake_budget_ns, self._wake_max)
         self._waiting = self._armed = False
         self._linger_until = 0
         self._wake_counts = dict.fromkeys(_WAKE_COUNTERS, 0)
@@ -405,18 +448,9 @@ class CaptureHandle:
         return not self._armed or len(self._queue) >= self._target or self._pressure()
 
     def _observe_gap(self, logical):
-        # Integer arithmetic identical to the native engine, truncating like C++.
-        gap = min(logical - min(logical, self._last_admit), 1_000_000_000)
-        self._last_admit = logical
-        self._ewma_gap = self._ewma_gap + int((gap - self._ewma_gap) / 16)
-        expected = self._wake_budget_ns // 2 // max(self._ewma_gap, 1)
-        wanted = min(max(expected, 1), self._wake_max)
-        self._since_target += 1
-        step = max(1, self._target // 4)
-        collapse = wanted == 1 and self._target != 1
-        if collapse or (self._since_target >= 32 and
-                        (wanted >= self._target + step or wanted + step <= self._target)):
-            self._target, self._since_target = wanted, 0
+        target = self._adaptive.observe(logical, self._target)
+        if target != self._target:
+            self._target = target
             self._wake_counts['target_changes'] += 1
 
     def _hold_locked(self, now):
@@ -485,7 +519,7 @@ class CaptureHandle:
         """Writer wake policy counters; names and meanings as pb_wake_stats."""
         with self._condition:
             counters: dict[str, int | str] = {**self._wake_counts, 'target_batch': self._target,
-                                              'ewma_gap_ns': self._ewma_gap}
+                                              'ewma_gap_ns': self._adaptive.ewma}
             counters['policy'] = WAKE_POLICIES[self._wake_mode]
             return counters
 
