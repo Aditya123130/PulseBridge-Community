@@ -1024,6 +1024,7 @@ class InterfaceTests(unittest.TestCase):
             self.assertEqual(codes['SOURCE_' + name.upper()], str(number))
         for number, name in enumerate(WAKE_POLICIES):
             self.assertEqual(codes.pop('WAKE_' + name.upper()), str(number))
+        self.assertEqual(codes.pop('WAKE_IMMEDIATE_COLOCATED'), '3')  # V8.5 A4: native only, not in CaptureConfig.
         self.assertEqual(len(codes), len(native._ERRORS) + len(native._SOURCES))
 
 

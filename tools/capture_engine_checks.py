@@ -54,11 +54,11 @@ DEFECTS = (
      NATIVE + 'test_file_budget_is_never_exceeded'),
     ('hash chain without separator', ENGINE, '        hash.update("\\n", 1);\n', '',
      NATIVE + 'test_complete_capture_is_canonical_and_verifies'),
-    ('writer not woken', ENGINE, '            wake_.notify_one();\n', '',
+    ('writer not woken', ENGINE, '            else wake_.notify_one();\n', '',
      NATIVE + 'test_flush_interval_runs_from_the_previous_flush'),
     # Wake policies (V8.5 M08): each defect is a lost or late wakeup a named test must notice.
     ('unarmed writer not woken for a held record', ENGINE,
-     'policy_.policy == PB_WAKE_IMMEDIATE || !armed_ ||', 'policy_.policy == PB_WAKE_IMMEDIATE ||',
+     'immediate() || !armed_ ||', 'immediate() ||',
      NATIVE_WAKE + 'test_a_partial_batch_is_written_within_the_budget'),
     ('held records ignore queue pressure', ENGINE, 'incoming_.sizes.size() >= target_ || pressure();',
      'incoming_.sizes.size() >= target_;', NATIVE_WAKE + 'test_pressure_wakes_before_the_batch_fills'),
