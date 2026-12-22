@@ -326,6 +326,18 @@ class LifecycleTests(RuntimeCase):
         self.assertEqual((done.returncode, done.stderr), (0, ''), done.stdout)
         self.assertEqual(done.stdout.count('\nok '), 11, done.stdout)
 
+    @unittest.skipIf(PREBUILT, 'tools/runtime_checks.py runs this program in the sanitizer builds')
+    def test_runtime_threads_do_not_allocate_while_capturing(self):
+        # A3 (A1-04): every allocation is counted by thread and session phase; the acquisition
+        # and capture threads make none between start and stop, with or without a capture.
+        program = fixture.build_runtime_check(self.directory / 'allocation_check', name='allocation_check')
+        work = self.directory / 'allocation-work'
+        work.mkdir()
+        done = subprocess.run([program, work], capture_output=True, text=True, timeout=300)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr[-4000:])
+        self.assertIn('no steady-state allocation by the runtime', done.stdout)
+        self.assertIn('"scenario":"positive_control","acquire":3,"writer":1', done.stdout)
+
 
 class ConformanceTests(RuntimeCase):
     """The same requests give the same samples, decisions and capture as the Python reference."""
