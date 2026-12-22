@@ -203,6 +203,11 @@ class EngineContract:
         i = 0
         while self.offer(handle, row(i)):
             i += 1
+            # Records still queued when the limit fails the capture are discarded, which would
+            # keep an overrun out of the file. Each record reaches the writer first.
+            deadline = time.monotonic() + 5
+            while handle.status().written < i and time.monotonic() < deadline:
+                time.sleep(.0005)
         s = handle.wait(timeout=10)
         self.coherent(s)
         self.assertEqual(s.primary_error, 'file_limit')
