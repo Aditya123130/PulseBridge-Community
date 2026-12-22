@@ -1,0 +1,83 @@
+# V8.5 stage A4: final gate decision
+
+**Disposition: BLOCKED on owner decisions.** A4's implementation and correctness criteria pass. The mandatory CPU limit
+is met by the new opt-in `colocated` policy, which keeps `immediate` semantics, but not by the default `immediate`
+policy. Accepting `colocated` as A2-F1's remedy is the owner's decision, so this record does not claim a PASS for A4.
+**A5 is not started.** This is not a release decision.
+
+| Item | Value |
+|---|---|
+| Code commit | `562561aa36a3847ae46057ae4778a96fc297bd47` |
+| Tree | `b58fe479449a3935bffaf5088e16f7cb2f510a0a` |
+| Measured source | `04e7eba` (tree `f2ebec00`), identical except one test (A4-T1) |
+| Branch | `development/v8.5-low-latency-architecture` (pushed without force) |
+| Base | `7d1964f` (A3 documents on A3 source `5de54c5`) |
+| Reviewer status | Self-verified by the implementing agent. **Not independently reviewed**; owner review pending |
+
+## Criteria
+
+PASS, FAIL, BLOCKED or DEFERRED. Test identifiers are in the [traceability matrix](V85_A4_TRACEABILITY_MATRIX.csv).
+
+| Id | Criterion | Implementation | Test or evidence | Result | Limits |
+|---|---|---|---|---|---|
+| A4-01 | A3 gate closed; A3-N1 properties verified | — | [A3 acceptance](V85_A4_A3_FINAL_ACCEPTANCE.md) | **PASS** | Self-review |
+| A4-02 | Baseline reconciled (docs-only `7d1964f`, hosted runs, PR 19 ancestry, object integrity) | — | `a4/baseline.txt` | **PASS** | — |
+| A4-03 | A2-F1 costs measured by controlled ablation | Temporary builds | [Root cause](V85_A4_A2F1_ROOT_CAUSE.md) | **PASS** | 6-round pilots; WSL2 |
+| A4-04a | Added CPU ≤ 30 % with `immediate` semantics (opt-in `colocated`) | `native/capture_engine.cpp` | Campaign: 24.7 % (CI 23.4–26.2) | **PASS** (exploratory) | WSL2; not formal qualification |
+| A4-04b | Added CPU ≤ 30 % under the **default** `immediate` | unchanged | Campaign: 51.0 % (CI 49.3–52.6) | **BLOCKED** (A2-F1 open; budget not revised) | Owner decision 1 |
+| A4-05 | `immediate` semantics preserved; no batching result reported as `immediate` | `immediate()` helper | `colocated_immediate` | **PASS** | — |
+| A4-06 | Defaults and budget unchanged | — | Header and wake-policy tests | **PASS** | — |
+| A4-07 | §7 alternatives compared; inferior options rejected with evidence | `--wake POLICY:N:US` | [Comparison](V85_A4_SCHEDULING_COMPARISON.md) | **PASS** | One budget (2 ms) |
+| A4-08 | Adaptive: bounded state, no starvation, no lost wakeup | unchanged | Planted defects; matrix; TSan; wake invariants | **PASS** | — |
+| A4-09 | Adaptive: no oscillation | unchanged | Wake runs, `target_changes` | **FAIL** (A4-F1, opt-in only) | Owner decision 4 |
+| A4-10 | Fixed fallback kept; adaptive opt-in | — | `concurrent_use_with_wake_policies` | **PASS** | — |
+| A4-11 | Fault injection (§8 list) under every policy | `faults_under_every_policy` | [Matrix](V85_A4_FAULT_INJECTION_MATRIX.md) | **PASS** | No power loss; no real devices |
+| A4-12 | No Protocol 3 or capture-format change | — | [Correctness](V85_A4_CAPTURE_CORRECTNESS_AND_DURABILITY.md) | **PASS** | — |
+| A4-13 | Python p99 against V8.4, original definitions, timing on and off | — | [Python report](V85_A4_PYTHON_P99_REPORT.md) | **PASS** for p99; regressions registered (V85-D22, A4-F2, A4-F3) | Owner decision 3 |
+| A4-14 | Matched method (paired, rotated, pilot, size from variance, raw data) | campaign scripts | [Evidence](V85_A4_MATCHED_BENCHMARK_EVIDENCE.md) | **PASS** | — |
+| A4-15 | Required metrics reported | — | Evidence, wake, memory and Python records | **PASS with limits** | No capture-path percentiles in the closed loop; no wake counters in the runtime summary (A4-R4) |
+| A4-16 | Inherited suites, sanitizers, planted defects; no skips counted | — | [Manifest](V85_A4_TEST_AND_SANITIZER_EVIDENCE_MANIFEST.md) | **PASS** | Local g++ |
+| A4-17 | Workspace protected; no concurrent heavy work during measurements | — | Load records | **PASS** | — |
+| A4-18 | Hosted CI on the exact SHA | — | [Hosted runs](#hosted-ci) | **PASS** on `562561a` (4 of 4); the failure on `04e7eba` is kept (A4-T1) | Hosted results exploratory |
+
+## Hosted CI
+
+Job lists and logs: `a4/hosted/<run>/`. Skipped jobs are listed separately and not counted as passes.
+
+| Commit | Run | Workflow (event) | Result | Jobs |
+|---|---|---|---|---|
+| `04e7eba` | 51048459261 | V8.5 development checks (push) | success | 17 success |
+| `04e7eba` | 51048459252 | Community verification (push) | success | 10 success; arm64 and target-firmware skipped (push event) |
+| `04e7eba` | 51048459611 | Community verification (dispatch) | success | 16 success |
+| `04e7eba` | 51048466106 | Software qualification (dispatch) | **failure** | 22 success, 1 failure (Suite on Python 3.12, native required: 1 of 1,421 tests, A4-T1); endurance and release staging skipped (not requested) |
+| `562561a` | 51056625917 | V8.5 development checks (push) | success | 17 success |
+| `562561a` | 51056625768 | Community verification (push) | success | 10 success; arm64 and target-firmware skipped (push event) |
+| `562561a` | 51056628700 | Community verification (dispatch) | success | 16 success, including arm64 and 5 target-firmware builds |
+| `562561a` | 51056635620 | Software qualification (dispatch, expected commit) | success | 23 success, including Python 3.10 to 3.14 with native required; endurance and release staging skipped (not requested) |
+
+The documentation commit that adds this record gets its own hosted runs; they are not part of this record.
+
+## By level
+
+| Level | Status |
+|---|---|
+| Implementation | **Complete** for the authorised A4 scope |
+| Correctness | **Pass** locally (1,421 tests, 0 failures, 0 skips; 139 planted defects; sanitizers). Hosted: see A4-18 |
+| Exploratory performance | `colocated` meets CPU and 10 % loss; `immediate` fails CPU; adaptive oscillates at small targets |
+| Formal qualification | **Not performed.** WSL2 only |
+| Release readiness | **Not claimed.** No tag, release or merge |
+
+## Owner decisions
+
+1. **A2-F1**: (a) accept `colocated` as the remedy with `immediate` still the default; (b) make `colocated` the native
+   default; or (c) keep A2-F1 open. Until then A4-04b stays BLOCKED.
+2. **API**: approve `PB_WAKE_IMMEDIATE_COLOCATED = 3` (additive, unreleased V8.5 API), and whether Python
+   `CaptureConfig` exposes it.
+3. **V85-D22**: accept or reject the Python batching trade-off.
+4. **A4-F1**: authorise the adaptive hysteresis remedy, or accept the finding (adaptive stays opt-in).
+5. **A3-P1**: confirm closure.
+
+## Open items
+
+[Register](V85_A4_DEFECT_AND_RISK_REGISTER.csv): A2-F1, V85-D22, A4-F1, A4-F2, A4-F3, A4-R1 to A4-R4; A3-P1 proposed
+closed; A4-T1 fixed in `562561a`. Carried from A3: V85-D13 (A8).

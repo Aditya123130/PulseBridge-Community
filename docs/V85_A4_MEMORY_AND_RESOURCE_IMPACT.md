@@ -1,0 +1,66 @@
+# V8.5 stage A4: memory and resource impact
+
+Status: **exploratory (WSL2).** A4 adds no allocation, buffer, thread or descriptor. Measured on `04e7eba`.
+
+## Static change
+
+| Item | Change |
+|---|---|
+| Engine members | `notify_after_unlock_` (bool), `producer_cpu_` (int), `own_cpus_` (`cpu_set_t`, 128 bytes), `placeable_` (bool), `writer_cpu_` (int), `placements_` (u64), `placed_` (time point): about 160 bytes per engine, fixed |
+| Queue buffers | Unchanged. Reservation in `start`: `min(max_pending_bytes, Q × M) + M` for each of the incoming and outgoing buffers ([A3 acceptance](V85_A4_A3_FINAL_ACCEPTANCE.md)) |
+| Heap in steady state | None added. Placement uses a stack `cpu_set_t` and two system calls, under the mutex, at most once per 10 ms |
+| Threads, descriptors | Unchanged: one writer thread and one capture file per capture |
+| `pb_wake_config`, `pb_wake_stats`, `pb_engine_*` symbols | Unchanged in size and number. One enum value added |
+
+## Measured: the A4 runtime per policy (closed loop, 8,000 events, 3 repetitions)
+
+`scripts/a4_rss.py` samples `/proc/PID/status` every 20 ms while the runtime runs: `VmHWM` (peak RSS), threads,
+descriptors. Output: `a4/rss.json`. All 24 runs exited 0 with complete sessions; every capture was complete.
+
+| Policy | Peak RSS (KiB), 3 runs | Threads | Descriptors |
+|---|---|---|---|
+| no capture | 10,344 / 10,272 / 10,304 | 3 | 5 |
+| `immediate` | 10,516 / 10,500 / 10,684 | 4 | 6 |
+| `colocated` | 10,512 / 10,492 / 10,496 | 4 | 6 |
+| fixed 4 | 10,492 / 10,476 / 10,564 | 4 | 6 |
+| fixed 16 | 10,536 / 10,492 / 10,516 | 4 | 6 |
+| fixed 64 | 10,544 / 10,472 / 10,480 | 4 | 6 |
+| timeout | 10,588 / 10,544 / 10,584 | 4 | 6 |
+| adaptive (64, 2 ms) | 10,552 / 10,512 / 10,408 | 4 | 6 |
+
+Capture adds about 0.2 MiB of resident memory, one thread (the writer) and one descriptor (the file) under every policy.
+The policies do not differ beyond run-to-run spread (about 0.1–0.2 MiB). The reserved queue buffers are mostly
+untouched at this rate, so they do not count as resident.
+
+## Queue high water (C interface, from the wake analysis)
+
+| Policy | High water at 200 / 1,000 / 3,000 / 10,000 records/s |
+|---|---|
+| `immediate` | 1 / 2 / 1 / 6 |
+| `colocated` | 1 / 4 / 2 / **62** |
+| fixed 4 | 1 / 4 / 4 / 6 |
+| fixed 16 | 2 / 3 / 8 / 18 |
+| fixed 64 | 1 / 5 / 9 / 27 |
+| timeout | 1 / 4 / 8 / 26 |
+| adaptive | 1 / 1 / 3 / 12 |
+
+All are far below the queue limit. `colocated` holds the most records when the producer saturates its CPU
+([wake analysis](V85_A4_WAKEUP_AND_CONTEXT_SWITCH_ANALYSIS.md)). It stays bounded by the configured limit, with an
+explicit `queue_limit` refusal beyond it (fault matrix, saturation row).
+
+## CPU
+
+Process CPU per event is in the [matched evidence](V85_A4_MATCHED_BENCHMARK_EVIDENCE.md). `colocated` places the writer
+on the producer's CPU. It uses no CPU outside the writer's own starting set, and it restores that set when the policy
+changes.
+
+## Allocation baseline
+
+The A3 allocation check (0 steady-state allocations on the acquisition and writer threads) is part of the inherited
+suite and passes at `04e7eba` (gate, `a4/verify-2/gate/`). It runs under the default policy. `colocated` adds no
+allocating call on the writer path: `sched_getcpu`, `pthread_setaffinity_np` and a stack `cpu_set_t`.
+
+## Limits
+
+RSS was sampled at 20 ms intervals, so a peak shorter than that is still caught by `VmHWM`, which the kernel keeps.
+One rate in the closed loop. WSL2 only. Not part of the matched campaign: it ran afterwards, on a quiet machine.

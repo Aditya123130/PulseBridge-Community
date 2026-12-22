@@ -1,0 +1,84 @@
+# V8.5 stage A4: A2-F1 root cause (added CPU of the `immediate` wake policy)
+
+Status: **root cause identified (exploratory, WSL2).** A2-F1 is the mandatory 30 % CPU limit exceeded by the native
+capture under the default `immediate` wake policy: about 51–55 % added process CPU in the A2 and A3 runs. The dominant
+cost is the cross-CPU wakeup of the writer for every record, which the producer thread pays. It is not the writer's work
+(SHA-256, encoding, write system calls).
+
+## Method
+
+The A2/A3 metric (`tools/serial_baseline.py`, closed loop over the pty software device, 8,000 events, `--queue 65536`),
+with the runtime built several times from one exported source. Each build turns off one part of the `immediate` path
+with a compile-time switch (`PB_ABL`, applied by `a4_ablate_patch.py` to a copy only; the repository never contained
+it). Every build ran in every round, order rotated, 6 rounds per pilot. Source: `7d1964f` (A3 code `5de54c5` plus
+documents). No profiler is installed on this host (no perf, strace, ltrace, bpftrace or valgrind), so attribution is by
+ablation and `wait4`/`getrusage` accounting only.
+
+| Switch | What the build changes | Valid capture? |
+|---|---|---|
+| 1 | No notify: the writer polls the queue every 1 ms | yes (timing differs) |
+| 2 | No SHA-256 chain | no (timing only) |
+| 4 | No write system calls | no (timing only) |
+| 8 | The writer does no per-record work (pops and counts) | no (timing only) |
+| 16 | The writer waits on the producer's CPU (`sched_getcpu` at admission, affinity in the wait) | yes |
+| 64 | The notify is issued after the producer releases the mutex | yes |
+| pinned | The whole runtime process on one CPU (`taskset -c 3`), compared with `none` pinned | yes |
+
+## Results (median of 6 paired rounds; evidence `a4/ablation/pilot.json`, `pilot2.json`)
+
+Per event; added CPU and loss are paired with `none` of the same round.
+
+| Variant | Process CPU | Producer (acquire) CPU | Added CPU | Loss | Voluntary switches |
+|---|---|---|---|---|---|
+| none | 121.7 µs | 106.6 µs | — | — | 2.0 |
+| `immediate` | 183.0 µs | 144.7 µs | **50.5 %** | 12.2 % | 3.0 |
+| no notify, 1 ms poll (1) | 138.3 µs | 110.5 µs | 13.9 % | 1.3 % | 2.3 |
+| no SHA-256 (2) | 178.4 µs | 144.6 µs | 46.8 % | 11.6 % | 3.0 |
+| no writes (4) | 180.6 µs | 143.6 µs | 48.5 % | 11.7 % | 3.0 |
+| no writer work (8) | 176.5 µs | 144.7 µs | 45.0 % | 11.2 % | 3.0 |
+| `batch` (16 records, 2 ms) | 136.7 µs | 109.8 µs | 12.4 % | 1.3 % | 2.3 |
+| `immediate`, process pinned to one CPU | 122.2 µs | 88.9 µs | 26.5 % (vs pinned none) | 6.8 % | 4.0 |
+
+Second pilot (same method, switches 16 and 64):
+
+| Variant | Process CPU | Producer CPU | Added CPU | Loss | Voluntary switches |
+|---|---|---|---|---|---|
+| `immediate` | 180.6 µs | 143.4 µs | 49.5 % | 11.4 % | 3.0 |
+| writer on the producer's CPU (16) | 157.3 µs | 119.6 µs | 30.0 % | 9.8 % | 3.8 |
+| notify after unlock (64) | 180.3 µs | 143.7 µs | 49.2 % | 10.9 % | 3.0 |
+| **both (80)** | 149.3 µs | 116.1 µs | **23.4 %** | **7.3 %** | 3.0 |
+| `immediate`, process pinned | 120.0 µs | 87.6 µs | 27.3 % | 7.7 % | 4.0 |
+
+## Attribution
+
+Of about 61 µs added per event under `immediate`:
+
+- **About 34–38 µs is on the producer thread**, and removing the notify removes it (switch 1: producer +4 µs). In a
+  WSL2 guest, waking a thread that sleeps on another virtual CPU costs the waker an inter-processor interrupt and
+  hypervisor exit. With the whole process on one CPU the producer pays about 9 µs per record for the same notify
+  (88.9 against 80.0 µs pinned), against about 38 µs across CPUs, so the price is the cross-CPU path, not the futex
+  call.
+- **About 6–7 µs is the writer's work** (switch 8 against `immediate`: 5.5 points). SHA-256 is about 4.6 µs (3.7
+  points), the write calls about 2.5 µs (2.0 points). Making the writer faster cannot reach 30 %.
+- The rest is the writer's own wake and sleep per record (one more voluntary switch per event).
+
+Lock contention is not the cause on its own: issuing the notify after unlock changes nothing by itself (switch 64,
+49.2 %). It matters only once the writer runs on the producer's CPU: a writer woken under the lock on the same CPU would
+run, block on the mutex and sleep again.
+
+## Consequence for the correction
+
+- Keep one wake per record (the `immediate` contract) and remove the cross-CPU wake: the writer waits on the producer's
+  CPU, and the producer notifies after unlocking. This is switch 80, the only valid-capture variant under 30 % that
+  keeps `immediate` semantics. Implemented as the explicitly selectable policy `colocated`
+  ([corrective implementation](V85_A4_A2F1_CORRECTIVE_IMPLEMENTATION.md)).
+- Batching policies avoid the per-record wake by design. They are not `immediate`, and their results are never reported
+  as an `immediate` improvement.
+- Writer micro-optimisation (hashing, encoding, I/O) is rejected as a route to 30 %: its whole cost is about 5.5 points.
+
+## Limits of this evidence
+
+Exploratory: WSL2 on a laptop, a software pty device, 6 rounds per pilot. The cross-CPU wake cost is a property of this
+virtualised host; on bare metal it may be smaller, and so may A2-F1 itself. The formal measurement is the matched
+campaign ([evidence](V85_A4_MATCHED_BENCHMARK_EVIDENCE.md)). It confirms the pilots: `immediate` 51.0 % (CI 49.3–52.6),
+`colocated` 24.7 % (CI 23.4–26.2), 20 blocks.
