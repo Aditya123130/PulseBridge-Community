@@ -60,7 +60,7 @@ bool valid_capture(const pb_rt_capture& c) noexcept {
            within(c.max_pending_bytes, 1, std::uint64_t{1} << 28) && within(c.max_record_bytes, 256, 65536) &&
            within(c.max_file_bytes, kFileReserve + c.max_record_bytes, std::uint64_t{1} << 40) &&
            within(c.max_duration_ns, 1, 24 * kHour) && within(c.flush_records, 1, 65536) &&
-           within(c.flush_interval_ns, 1, 60 * kSecond) && c.wake_policy <= PB_WAKE_ADAPTIVE &&
+           within(c.flush_interval_ns, 1, 60 * kSecond) && c.wake_policy <= PB_WAKE_IMMEDIATE_COLOCATED &&
            within(c.wake_max_batch, 1, 65536) && within(c.wake_budget_ns, 1, c.flush_interval_ns);
 }
 

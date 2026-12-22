@@ -174,6 +174,14 @@ DEFECTS = (
     ('time stamps truncated', ENGINE, 'number(",\\"received_ns\\":", s.received_ns);',
      'number(",\\"received_ns\\":", static_cast<std::uint32_t>(s.received_ns));',
      'DifferentialTests.test_engines_agree_on_random_captures'),
+    # V8.5 A4: the co-located immediate policy and the budget of partial batches.
+    ('A4: co-located notify dropped', ENGINE,
+     '        if (notify) wake_.notify_one();  // Only IMMEDIATE_COLOCATED defers it; see admit.\n', '', PROGRAM),
+    ('A4: writer keeps its placement under another policy', ENGINE,
+     'placeable_ = pthread_setaffinity_np(pthread_self(), sizeof own_cpus_, &own_cpus_) == 0;',
+     'placeable_ = true;', PROGRAM),
+    ('A4: partial batch not woken at its budget', ENGINE, '                auto until = std::min(due, limit);',
+     '                auto until = limit;', PROGRAM),
 )
 
 

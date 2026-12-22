@@ -47,7 +47,8 @@ constexpr char kHelp[] =
     "  --capture FILE        write a capture to a new file\n"
     "  --capture-id UUID     random if absent\n"
     "  --capture-queue N     capture queue records (1024)\n"
-    "  --wake POLICY         immediate (default), batch or adaptive\n"
+    "  --wake POLICY[:N[:US]] immediate (default), colocated, batch or adaptive;\n"
+    "                        N records per batch (16), US budget in microseconds (2000)\n"
     "  --fsync               sync the file before the capture is complete\n"
     "Serial device\n"
     "  --port PATH           a serial port with a PulseBridge device, such as /dev/ttyUSB0\n"
@@ -166,11 +167,24 @@ Options parse(int argc, char** argv) {
         }
         else if (name == "--capture-queue") c.capture.max_pending_records = number(name, value);
         else if (name == "--wake") {
-            const std::string_view policy = value;
+            std::string_view policy = value, rest;
+            if (const auto colon = policy.find(':'); colon != policy.npos) {
+                rest = policy.substr(colon + 1);
+                policy = policy.substr(0, colon);
+            }
             if (policy == "immediate") c.capture.wake_policy = PB_WAKE_IMMEDIATE;
+            else if (policy == "colocated") c.capture.wake_policy = PB_WAKE_IMMEDIATE_COLOCATED;
             else if (policy == "batch") c.capture.wake_policy = PB_WAKE_BATCH;
             else if (policy == "adaptive") c.capture.wake_policy = PB_WAKE_ADAPTIVE;
             else usage("--wake: unknown policy " + std::string(policy));
+            if (!rest.empty()) {
+                const auto colon = rest.find(':');
+                c.capture.wake_max_batch = small("--wake", rest.substr(0, colon));
+                if (c.capture.wake_max_batch == 0 || c.capture.wake_max_batch > 65536)
+                    usage("--wake: records per batch must be 1 to 65536");
+                if (colon != rest.npos) c.capture.wake_budget_ns = number("--wake", rest.substr(colon + 1), 1000);
+                if (c.capture.wake_budget_ns == 0) usage("--wake: the budget must be at least 1 microsecond");
+            }
         }
         else if (name == "--port") {
             c.transport = PB_RT_TRANSPORT_SERIAL;

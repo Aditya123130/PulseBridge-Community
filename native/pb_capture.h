@@ -136,6 +136,16 @@ int pb_engine_destroy(pb_engine *engine) PB_NOEXCEPT;
  * admissions and by at least a quarter, except that it drops to 1 at once when
  * the rate falls below one record per budget.
  *
+ * IMMEDIATE_COLOCATED (V8.5 A4) wakes the writer for every admitted record,
+ * exactly as IMMEDIATE, and also places it: before each wait the writer moves to
+ * the CPU on which the last record was admitted, if that CPU is in the writer's
+ * own CPU set, at most once per 10 ms, and the producer notifies it after
+ * releasing the engine's lock. A notify then wakes a thread on the producer's own
+ * CPU instead of interrupting another one. The writer shares that CPU with the
+ * producer and does not migrate while it waits, so on a busy CPU it is delayed by
+ * the OS scheduler like any thread. Under any other policy it gets its own CPU set
+ * back. Native engine only; it is not the default.
+ *
  * After taking two or more records the writer keeps a deadline one budget
  * ahead, so the records that follow need no notify. Under every policy a
  * waiting writer is also woken for the first record it has no deadline for, at half the record or byte limit, and on stop, cancel
@@ -146,7 +156,7 @@ int pb_engine_destroy(pb_engine *engine) PB_NOEXCEPT;
  * (IMMEDIATE, when the writer keeps up) to at most the budget plus the flush
  * interval; budget_ns may not exceed the flush interval. Admission, ordering,
  * accounting, flushing, sync and the file format are unchanged. */
-enum { PB_WAKE_IMMEDIATE = 0, PB_WAKE_BATCH = 1, PB_WAKE_ADAPTIVE = 2 };
+enum { PB_WAKE_IMMEDIATE = 0, PB_WAKE_BATCH = 1, PB_WAKE_ADAPTIVE = 2, PB_WAKE_IMMEDIATE_COLOCATED = 3 };
 
 typedef struct {
     uint32_t policy;    /* PB_WAKE_* */

@@ -361,7 +361,10 @@ class NativeWakeTests(WakeContract, unittest.TestCase):
         good = native._WakeConfig(1, 16, 1_000_000)
         size = ctypes.sizeof(good)
         self.assertEqual(library.set_wake(engine, ctypes.byref(good), size), 0)
-        for bad in (native._WakeConfig(3, 16, 1), native._WakeConfig(1, 0, 1), native._WakeConfig(1, 65537, 1),
+        colocated = native._WakeConfig(3, 1, 1)  # V8.5 A4: C interface and runtime only, not CaptureConfig.
+        self.assertEqual(library.set_wake(engine, ctypes.byref(colocated), size), 0)
+        self.assertEqual(library.set_wake(engine, ctypes.byref(good), size), 0)
+        for bad in (native._WakeConfig(4, 16, 1), native._WakeConfig(1, 0, 1), native._WakeConfig(1, 65537, 1),
                     native._WakeConfig(1, 16, 0), native._WakeConfig(1, 16, 50_000_001)):
             self.assertEqual(library.set_wake(engine, ctypes.byref(bad), size), 22)
         self.assertEqual(library.set_wake(engine, ctypes.byref(good), size - 1), 22)

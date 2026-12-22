@@ -199,7 +199,7 @@ class ABITests(RuntimeCase):
                 dict(capture_id=b'0' * 36), dict(fsync=2), dict(stage_timing=2), dict(reserved=1),
                 dict(max_pending_records=0), dict(max_pending_records=65537), dict(max_pending_bytes=0),
                 dict(max_record_bytes=255), dict(max_file_bytes=1), dict(max_duration_ns=0), dict(flush_records=0),
-                dict(flush_interval_ns=0), dict(wake_policy=3), dict(wake_max_batch=0), dict(wake_budget_ns=0),
+                dict(flush_interval_ns=0), dict(wake_policy=4), dict(wake_max_batch=0), dict(wake_budget_ns=0),
                 dict(wake_budget_ns=60 * SECOND)))]
         for expected, fields in cases:
             with self.subTest(**{k: str(v) for k, v in fields.items()}):
@@ -465,6 +465,17 @@ class ProgramTests(RuntimeCase):
         self.assertEqual((code, lines[0]['reason'], lines[0]['capture']['state']), (4, 'capture_start_failed', 'none'))
         self.assertIn('File exists', errors)
 
+    def test_every_wake_form_writes_a_complete_capture(self):
+        """V8.5 A4: the co-located policy, fixed batches, the time-only policy and adaptive."""
+        for number, wake in enumerate(('colocated', 'immediate', 'batch:4:2000', 'batch:64:500',
+                                       'batch:65536:2000', 'adaptive:64:2000')):
+            with self.subTest(wake=wake):
+                path = self.directory / f'wake-{number}.jsonl'
+                code, lines, errors = self.run_program('--events', 300, '--capture', path, '--wake', wake)
+                self.assertEqual((code, errors, lines[0]['capture']['state'], lines[0]['capture']['written']),
+                                 (0, '', 'complete', 301))
+                self.assertTrue(CaptureReader(path).verify().complete)
+
     def test_named_workloads_and_the_event_limit_in_any_order(self):
         for arguments in (('--events', 5, '--workload', 'burst'), ('--workload', 'burst', '--events', 5)):
             code, lines, _ = self.run_program(*arguments)
@@ -492,6 +503,8 @@ class ProgramTests(RuntimeCase):
         wrong.write_text('1\ntwo\n')
         for arguments in (['--unknown', '1'], ['--events'], ['--events', '-1'], ['--events', '1x'], ['--events', ''],
                           ['--workload', 'x'], ['--wake', 'x'], ['--threshold', 'nan'], ['--threshold', '2x'],
+                          ['--wake', 'batch:0'], ['--wake', 'batch:65537'], ['--wake', 'batch:x'],
+                          ['--wake', 'batch:4:'], ['--wake', 'batch:4:0'], ['--wake', 'colocated:4:2x'],
                           ['--ready-n', '4294967298'], ['--duration-ms', str(1 << 63)], ['--queue', '0'],
                           ['--session-id', 'x'], ['--session-id', 'z' * 36], ['--capture-id', 'x'], ['--capture', ''],
                           ['--schedule', empty], ['--schedule', wrong], ['--schedule', self.directory / 'missing']):

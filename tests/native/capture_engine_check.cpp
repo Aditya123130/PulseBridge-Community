@@ -723,7 +723,7 @@ void wake_policies() {
     auto* engine = start(c);
     pb_wake_config bad{PB_WAKE_BATCH, 16, c.flush_interval_ns + 1};
     CHECK(pb_engine_set_wake(engine, &bad, sizeof bad) == EINVAL);
-    bad = {3, 16, 1'000'000};
+    bad = {4, 16, 1'000'000};
     CHECK(pb_engine_set_wake(engine, &bad, sizeof bad) == EINVAL);
     CHECK(pb_engine_set_wake(engine, &bad, sizeof bad - 1) == EINVAL);
     pb_wake_stats stats{};
@@ -770,7 +770,7 @@ void concurrent_use_with_wake_policies() {
         c.max_pending_bytes = 1u << 28;
         c.flush_interval_ns = 2'000'000;
         auto* engine = start(c);
-        set_wake(engine, round % 2 ? PB_WAKE_BATCH : PB_WAKE_ADAPTIVE, 1 + round % 64, 1 + 100'000 * (round % 20));
+        set_wake(engine, static_cast<std::uint32_t>(round % 4), 1 + round % 64, 1 + 100'000 * (round % 20));
         std::atomic<std::uint64_t> accepted{0};
         std::vector<std::thread> threads;
         for (int slot = 0; slot < 3; ++slot)
@@ -784,7 +784,7 @@ void concurrent_use_with_wake_policies() {
             });
         threads.emplace_back([&] {  // Policy changes while records wait.
             for (int n = 0; n < 20 && status(engine).writer_alive; ++n) {
-                set_wake(engine, static_cast<std::uint32_t>(n % 3), 1 + n, 1'000'000);
+                set_wake(engine, static_cast<std::uint32_t>(n % 4), 1 + n, 1'000'000);
                 (void)wake_stats(engine);
                 std::this_thread::sleep_for(std::chrono::microseconds(200));
             }
@@ -795,6 +795,194 @@ void concurrent_use_with_wake_policies() {
         const auto s = finish(engine);
         CHECK(s.admitted == accepted + 1);
         CHECK((s.complete != 0) == !cancel);
+    }
+}
+
+// V8.5 A4: the co-located form of IMMEDIATE takes every record at once and wakes the writer
+// for it, like IMMEDIATE. The writer waits on one CPU of its own set, and gets its own set
+// back under any other policy.
+cpu_set_t writer_cpus(pb_engine* engine) {
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    CHECK(pthread_getaffinity_np(engine->writer_.native_handle(), sizeof set, &set) == 0);
+    return set;
+}
+
+void wait_until_the_writer_waits(pb_engine* engine) {
+    const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+    for (;;) {
+        const auto entered = status(engine).writer_waits;
+        const auto w = wake_stats(engine);
+        if (entered > w.wakes_notified + w.wakes_timed) return;
+        CHECK(std::chrono::steady_clock::now() < limit);
+        std::this_thread::yield();
+    }
+}
+
+void offer_one_and_wait(pb_engine* engine, std::uint64_t index) {
+    const auto s = sample(index);
+    CHECK(pb_engine_offer(engine, 3, &s) == 1);
+    const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+    while (status(engine).pending != 0) {
+        CHECK(std::chrono::steady_clock::now() < limit);
+        std::this_thread::yield();
+    }
+}
+
+void colocated_immediate() {
+    auto c = config(open_file("complete-colocated"));
+    c.flush_interval_ns = 60'000'000'000;
+    c.flush_records = 65536;
+    auto* engine = start(c);
+    const cpu_set_t own = writer_cpus(engine);
+    set_wake(engine, PB_WAKE_IMMEDIATE_COLOCATED, 1, 1);
+    for (std::uint64_t i = 0; i < 3000; ++i) offer_one_and_wait(engine, i);
+    wait_until_the_writer_waits(engine);
+    const auto w = wake_stats(engine);
+    // Nothing was held: the lifecycle record may share sample 0's batch, no other batch has two.
+    CHECK(w.held_waits == 0 && w.batched_records == 3001 && w.max_batch_taken <= 2 && w.batches >= 3000);
+    const cpu_set_t placed = writer_cpus(engine);
+    CHECK(CPU_COUNT(&placed) == 1);
+    for (int cpu = 0; cpu < CPU_SETSIZE; ++cpu)
+        if (CPU_ISSET(static_cast<std::size_t>(cpu), &placed)) CHECK(CPU_ISSET(static_cast<std::size_t>(cpu), &own));
+    {
+        const std::lock_guard lock(engine->mutex_);
+        CHECK(engine->placements_ >= 1 && engine->writer_cpu_ >= 0);
+    }
+    set_wake(engine, PB_WAKE_IMMEDIATE, 1, 1);
+    offer_one_and_wait(engine, 3000);
+    wait_until_the_writer_waits(engine);
+    const cpu_set_t back = writer_cpus(engine);
+    CHECK(CPU_EQUAL(&back, &own));
+    const auto s = finish(engine);
+    CHECK(s.complete && s.written == 3002);
+}
+
+// V8.5 A4 fault matrix: every scheduling configuration compared in A4 keeps the capture
+// contracts under short and interrupted writes, ENOSPC, sync and close failures, a stalled
+// writer with stop, cancel and saturation, and low-rate partial batches.
+struct Policy {
+    const char* name;
+    std::uint32_t policy, batch;
+    std::uint64_t budget_ns;
+};
+constexpr Policy kPolicies[] = {
+    {"immediate", PB_WAKE_IMMEDIATE, 1, 1}, {"colocated", PB_WAKE_IMMEDIATE_COLOCATED, 1, 1},
+    {"fixed4", PB_WAKE_BATCH, 4, 2'000'000}, {"fixed16", PB_WAKE_BATCH, 16, 2'000'000},
+    {"fixed64", PB_WAKE_BATCH, 64, 2'000'000}, {"timeout", PB_WAKE_BATCH, 65536, 2'000'000},
+    {"adaptive", PB_WAKE_ADAPTIVE, 64, 2'000'000}};
+
+pb_engine* start_with(const pb_config& c, const Policy& p) {
+    auto* engine = start(c);
+    set_wake(engine, p.policy, p.batch, p.budget_ns);
+    return engine;
+}
+
+// The writer blocks in its first write: the lifecycle record's flush (flush_records 1).
+pb_engine* start_stalled(pb_config c, const Policy& p) {
+    gate = 0;
+    blocked = false;
+    write_mode = kGated;
+    c.flush_records = 1;
+    auto* engine = start_with(c, p);
+    while (!blocked.load()) std::this_thread::yield();
+    return engine;
+}
+
+void faults_under_every_policy() {
+    for (const auto& p : kPolicies) {
+        const std::string tag = p.name;
+        for (const int mode : {kTiny, kInterrupted}) {
+            write_mode = mode;
+            auto* engine = start_with(config(open_file("complete-matrix-" + tag + "-write-" + std::to_string(mode))), p);
+            offer_paced(engine, 500);
+            const auto s = finish(engine);
+            write_mode = kPass;
+            CHECK(s.complete && s.written == 501 && s.os_error == 0);
+        }
+        {
+            const std::string name = "partial-matrix-" + tag + "-full";
+            write_budget = 5000;
+            write_mode = kFull;
+            auto* engine = start_with(config(open_file(name)), p);
+            offer_paced(engine, 500);
+            const auto s = finish(engine);
+            write_mode = kPass;
+            CHECK(!s.complete && s.os_error == ENOSPC && s.cleanup_error == PB_CLOSE_FAILED);
+            CHECK(s.primary_error == PB_WRITE_FAILED || s.primary_error == PB_FLUSH_FAILED);
+            CHECK(std::filesystem::file_size(directory / name) == 5000 && s.bytes_written == 5000);
+        }
+        {
+            auto c = config(open_file("partial-matrix-" + tag + "-sync"));
+            c.fsync = 1;
+            sync_error = EIO;
+            auto* engine = start_with(c, p);
+            offer_paced(engine, 100);
+            const auto s = finish(engine);
+            CHECK(!s.complete && !s.synced && s.primary_error == PB_SYNC_FAILED && s.os_error == EIO && s.written == 101);
+        }
+        {
+            auto* engine = start_with(config(open_file("partial-matrix-" + tag + "-close")), p);
+            offer_paced(engine, 100);
+            close_error = EIO;
+            const auto s = finish(engine);
+            CHECK(!s.complete && s.cleanup_error == PB_CLOSE_FAILED && s.primary_error == PB_OK && s.written == 101);
+        }
+        {  // A stalled writer, then a stop: every queued record is written.
+            auto* engine = start_stalled(config(open_file("complete-matrix-" + tag + "-stall")), p);
+            for (std::uint64_t i = 0; i < 50; ++i) {
+                const auto s = sample(i);
+                CHECK(pb_engine_offer(engine, 3, &s) == 1);
+            }
+            pb_engine_request_stop(engine, 0);
+            gate = 1'000'000;
+            const auto s = finish(engine);
+            write_mode = kPass;
+            CHECK(s.complete && s.written == 51);
+        }
+        {  // A stalled writer, then a cancel: the queued records are discarded, not written.
+            auto* engine = start_stalled(config(open_file("partial-matrix-" + tag + "-cancel")), p);
+            for (std::uint64_t i = 0; i < 100; ++i) {
+                const auto s = sample(i);
+                CHECK(pb_engine_offer(engine, 3, &s) == 1);
+            }
+            pb_engine_request_stop(engine, 1);
+            gate = 1'000'000;
+            const auto s = finish(engine);
+            write_mode = kPass;
+            CHECK(s.cancelled && !s.complete && s.written + s.discarded == 101 && s.discarded >= 99);
+        }
+        {  // Saturation: the queue limit refuses a record, visibly, and nothing grows.
+            auto c = config(open_file("partial-matrix-" + tag + "-saturated"));
+            c.max_pending_records = 64;
+            auto* engine = start_stalled(c, p);
+            std::uint64_t accepted = 0;
+            for (std::uint64_t i = 0; i < 200; ++i) {
+                const auto s = sample(i);
+                if (pb_engine_offer(engine, 3, &s) == 0) break;
+                ++accepted;
+            }
+            const auto full = status(engine);
+            CHECK(full.rejected == 1 && full.primary_error == PB_QUEUE_LIMIT && full.high_water_records <= 64);
+            gate = 1'000'000;
+            const auto s = finish(engine);
+            write_mode = kPass;
+            CHECK(!s.complete && s.admitted == accepted + 1 && s.rejected == 1 && accepted <= 64);
+        }
+        {  // Low rate: each record is a partial batch, taken within its budget, not at the flush
+           // interval (10 s here) or the duration limit. Scheduling delay is allowed for.
+            auto c = config(open_file("complete-matrix-" + tag + "-low-rate"));
+            c.flush_interval_ns = 10'000'000'000;
+            auto* engine = start_with(c, p);
+            for (std::uint64_t i = 0; i < 5; ++i) {
+                offer_one_and_wait(engine, i);
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+            const auto w = wake_stats(engine);
+            CHECK(w.max_queue_wait_ns < p.budget_ns + 500'000'000);
+            const auto s = finish(engine);
+            CHECK(s.complete && s.written == 6);
+        }
     }
 }
 
@@ -976,7 +1164,9 @@ int main(int argc, char** argv) {
         {"many_lifecycles", many_lifecycles},
         {"concurrent_use", concurrent_use},
         {"wake_policies", wake_policies},
-        {"concurrent_use_with_wake_policies", concurrent_use_with_wake_policies}};
+        {"concurrent_use_with_wake_policies", concurrent_use_with_wake_policies},
+        {"colocated_immediate", colocated_immediate},
+        {"faults_under_every_policy", faults_under_every_policy}};
     for (const auto& [name, run] : checks) {
         run();
         std::printf("ok %s\n", name);

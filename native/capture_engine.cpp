@@ -23,6 +23,7 @@
 
 #include <fcntl.h>
 #include <pthread.h>
+#include <sched.h>
 #include <signal.h>
 #include <unistd.h>
 
@@ -43,6 +44,7 @@ constexpr std::string_view kOpen = "{\"data\":";
 constexpr std::string_view kDigest = ",\"sha256\":\"";
 constexpr std::string_view kClose = "\"}\n";
 constexpr std::size_t kEnvelope = kOpen.size() + kDigest.size() + 64 + kClose.size();
+constexpr std::chrono::milliseconds kPlacementDwell{10};  // Least time between two moves of the writer.
 
 std::uint64_t elapsed_ns(Clock::time_point from, Clock::time_point to) noexcept {
     const auto value = std::chrono::duration_cast<nanoseconds>(to - from).count();
@@ -241,7 +243,17 @@ public:
     }
 
     bool offer(std::uint64_t generation, const pb_sample* sample) noexcept {
-        const std::lock_guard lock(mutex_);
+        bool result, notify;
+        {
+            const std::lock_guard lock(mutex_);
+            result = offer_locked(generation, sample);
+            notify = std::exchange(notify_after_unlock_, false);
+        }
+        if (notify) wake_.notify_one();  // Only IMMEDIATE_COLOCATED defers it; see admit.
+        return result;
+    }
+
+    bool offer_locked(std::uint64_t generation, const pb_sample* sample) noexcept {
         if (generation != config_.generation || closed_) return false;
         std::uint64_t logical = 0;
         if (!open_offer(logical)) return false;
@@ -292,7 +304,7 @@ public:
     }
 
     bool set_wake(const pb_wake_config& wake) noexcept {
-        if (wake.policy > PB_WAKE_ADAPTIVE || wake.max_batch < 1 || wake.max_batch > 65536 ||
+        if (wake.policy > PB_WAKE_IMMEDIATE_COLOCATED || wake.max_batch < 1 || wake.max_batch > 65536 ||
             wake.budget_ns < 1 || wake.budget_ns > config_.flush_interval_ns)
             return false;
         const std::lock_guard lock(mutex_);
@@ -356,9 +368,14 @@ private:
         }
     }
 
+    // IMMEDIATE and its co-located form take every record at once.
+    [[nodiscard]] bool immediate() const noexcept {
+        return policy_.policy == PB_WAKE_IMMEDIATE || policy_.policy == PB_WAKE_IMMEDIATE_COLOCATED;
+    }
+
     // Whether a waiting writer must run now for this admission.
     [[nodiscard]] bool must_wake() const noexcept {
-        return policy_.policy == PB_WAKE_IMMEDIATE || !armed_ || incoming_.sizes.size() >= target_ || pressure();
+        return immediate() || !armed_ || incoming_.sizes.size() >= target_ || pressure();
     }
 
     bool open_offer(std::uint64_t& logical) noexcept {
@@ -466,11 +483,16 @@ private:
         if (policy_.policy == PB_WAKE_ADAPTIVE) observe_gap(logical);
         last_logical_ = logical;
         if (incoming_.sizes.size() == 1) first_queued_ = logical;
+        const bool colocated = policy_.policy == PB_WAKE_IMMEDIATE_COLOCATED;
+        if (colocated) producer_cpu_ = sched_getcpu();
         if (waiting_ && must_wake()) {
             // One notify per wait: the writer re-reads the queue when it runs.
             waiting_ = false;
             ++wake_stats_.notifies;
-            wake_.notify_one();
+            // A co-located writer runs on this CPU: woken under the lock, it would only
+            // block on it, so offer notifies it once the lock is released.
+            if (colocated) notify_after_unlock_ = true;
+            else wake_.notify_one();
         }
         return true;
     }
@@ -484,6 +506,8 @@ private:
         out += "\"state\":\"active\"";
         encode_suffix(out);
         admit(out, logical);
+        // Never left deferred: no later offer is certain to consume it.
+        if (std::exchange(notify_after_unlock_, false)) wake_.notify_one();
     }
 
     // --- writer thread ---
@@ -544,6 +568,7 @@ private:
     // One wait of the writer. armed says whether the writer will wake by itself
     // in time for every record already queued; until it is, admission notifies.
     void wait_locked(std::unique_lock<std::mutex>& lock, Clock::time_point until, bool armed, bool held) {
+        if (writer_cpu_ >= 0 || policy_.policy == PB_WAKE_IMMEDIATE_COLOCATED) place_writer();
         waiting_ = true;
         armed_ = armed;
         ++waits_;
@@ -551,6 +576,31 @@ private:
         const bool timed = wake_.wait_until(lock, until) == std::cv_status::timeout;
         ++(timed ? wake_stats_.wakes_timed : wake_stats_.wakes_notified);
         waiting_ = armed_ = false;
+    }
+
+    // IMMEDIATE_COLOCATED: the writer waits on the CPU of the last admission, within its own
+    // CPU set and at most once per kPlacementDwell, so a notify wakes a thread on the
+    // producer's CPU. Under any other policy it gets its own CPU set back. A failed call
+    // leaves the writer where it is; it never runs outside its own set.
+    void place_writer() noexcept {
+        if (!placeable_) return;
+        if (policy_.policy != PB_WAKE_IMMEDIATE_COLOCATED) {
+            placeable_ = pthread_setaffinity_np(pthread_self(), sizeof own_cpus_, &own_cpus_) == 0;
+            writer_cpu_ = -1;
+            return;
+        }
+        const int cpu = producer_cpu_;
+        if (cpu < 0 || cpu >= CPU_SETSIZE || cpu == writer_cpu_ || !CPU_ISSET(static_cast<std::size_t>(cpu), &own_cpus_))
+            return;
+        const auto now = Clock::now();
+        if (writer_cpu_ >= 0 && now < placed_ + kPlacementDwell) return;
+        cpu_set_t one;
+        CPU_ZERO(&one);
+        CPU_SET(static_cast<std::size_t>(cpu), &one);
+        if (pthread_setaffinity_np(pthread_self(), sizeof one, &one) != 0) return;
+        writer_cpu_ = cpu;
+        placed_ = now;
+        ++placements_;
     }
 
     // Waits for work. Returns false once admission is closed and nothing is left.
@@ -563,7 +613,7 @@ private:
             if (const std::size_t queued = incoming_.sizes.size(); queued != 0) {
                 const auto first = origin_ + nanoseconds(first_queued_);
                 const auto due = first + nanoseconds(policy_.budget_ns);
-                if (closed_ || take_queued_ || policy_.policy == PB_WAKE_IMMEDIATE || queued >= target_ ||
+                if (closed_ || take_queued_ || immediate() || queued >= target_ ||
                     pressure() || now >= due || now >= limit) {
                     take_queued_ = false;
                     batch_first_ = first;
@@ -576,7 +626,7 @@ private:
                     // Two or more records within a budget suggest more are coming:
                     // stay armed for one budget, so the next record needs no notify,
                     // before sleeping without a deadline.
-                    linger_until_ = policy_.policy != PB_WAKE_IMMEDIATE && queued >= 2
+                    linger_until_ = !immediate() && queued >= 2
                                         ? now + nanoseconds(policy_.budget_ns) : Clock::time_point{};
                     std::swap(incoming_, outgoing_);
                     return true;
@@ -700,6 +750,7 @@ private:
 
     void run() noexcept {
         pthread_setname_np(pthread_self(), "pb-capture");
+        placeable_ = pthread_getaffinity_np(pthread_self(), sizeof own_cpus_, &own_cpus_) == 0;
         bool complete = false;
         std::uint32_t code;
         try {
@@ -744,6 +795,8 @@ private:
     bool take_queued_ = false;
     bool closed_ = false, cancelled_ = false, waiting_ = false, exited_ = false, decided_ = false;
     bool armed_ = false;  // The waiting writer has a deadline covering every queued record.
+    bool notify_after_unlock_ = false;  // Set by admit, consumed by offer (IMMEDIATE_COLOCATED).
+    int producer_cpu_ = -1;  // CPU of the last admission under IMMEDIATE_COLOCATED.
     pb_wake_config policy_{PB_WAKE_IMMEDIATE, 1, 1};
     std::uint64_t target_ = 1, ewma_gap_ = 0, last_admit_ = 0, since_target_ = 0;
     pb_wake_stats wake_stats_{};
@@ -762,6 +815,11 @@ private:
     std::uint64_t since_flush_ = 0, taken_ = 0;
     bool time_batch_ = false;
     Clock::time_point oldest_{}, batch_first_{}, last_flush_{};
+    cpu_set_t own_cpus_{};  // The writer's CPU set when it started.
+    bool placeable_ = false;  // own_cpus_ is known, so the writer can be moved and moved back.
+    int writer_cpu_ = -1;  // The one CPU the writer is placed on, or -1 for its own set.
+    std::uint64_t placements_ = 0;
+    Clock::time_point placed_{};
 
     std::mutex join_mutex_;
     std::thread writer_;

@@ -167,7 +167,7 @@ typedef struct {
     uint64_t flush_records;       /* 1..65536 */
     uint64_t flush_interval_ns;   /* 1 ns..60 s */
     uint64_t wake_budget_ns;      /* 1 ns..flush_interval_ns */
-    uint32_t wake_policy;         /* PB_WAKE_* of pb_capture.h: 0 immediate, 1 batch, 2 adaptive */
+    uint32_t wake_policy;         /* PB_WAKE_* of pb_capture.h: 0 immediate, 1 batch, 2 adaptive, 3 co-located */
     uint32_t wake_max_batch;      /* 1..65536 */
     uint32_t stage_timing;        /* 0 or 1 */
     uint32_t reserved;            /* 0 */
