@@ -120,15 +120,30 @@ struct Link {
     std::array<std::uint8_t, kSessionRead> buffer{};
 };
 
+// Descriptors of this process that refer to path. A failed open of path can keep only such a
+// descriptor, and no other thread opens the port, so the number is exact.
+int referring(const std::string& path) {
+    std::error_code error;
+    const auto target = std::filesystem::canonical(path, error);
+    if (error) return 0;
+    int count = 0;
+    for (const auto& entry : std::filesystem::directory_iterator("/proc/self/fd"))
+        count += std::filesystem::read_symlink(entry.path(), error) == target;
+    return count;
+}
+
 int open_result(const std::string& port) {
     Link link(port);
-    const int before = descriptors();
+    const int before = descriptors(), on_port = referring(port);
     const int rc = link.transport.open(link.stop);
-    // A failed open keeps nothing. Another thread of the process, a sanitizer's for one, may hold
-    // a descriptor for a moment, so a difference must last.
-    if (rc != 0 && descriptors() != before) {
-        for (int i = 0; i < 2000 && descriptors() != before; ++i) sleep_ms(1);
-        if (descriptors() != before) {
+    // A2-T11: a failed open keeps no descriptor of the port, checked exactly, at once.
+    if (rc != 0) CHECK(referring(port) == on_port);
+    // Nor any other. The count is of the whole process, where another thread (a sanitizer's, the
+    // device's) may hold a descriptor for a moment: in this sample, so a new one must last 2 s,
+    // or in the first, so fewer now is no leak.
+    if (rc != 0 && descriptors() > before) {
+        for (int i = 0; i < 2000 && descriptors() > before; ++i) sleep_ms(1);
+        if (descriptors() > before) {
             std::fprintf(stderr, "descriptors before the open: %d, now:\n", before);
             for (const auto& entry : std::filesystem::directory_iterator("/proc/self/fd")) {
                 std::error_code error;
