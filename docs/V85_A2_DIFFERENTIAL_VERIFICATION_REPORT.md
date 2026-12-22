@@ -46,7 +46,8 @@ Exhaustive parts, all equal to Python:
 | Single-bit error of a reply | All 272, all refused |
 | Acknowledgement lines, valid and malformed | About 540 |
 
-Hosted runs repeat this with 3,400 seeds on each of three targets: pending.
+Hosted runs repeated this with 3,400 seeds on each of three targets, g++ x86-64, clang++ x86-64 and g++
+ARM64, without a difference: run 50958273641 on `0101ee1` ([hosted CI](V85_A2_HOSTED_CI_REPORT.md)).
 
 ## Capture contents
 

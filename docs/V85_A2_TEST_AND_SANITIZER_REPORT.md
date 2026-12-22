@@ -45,7 +45,7 @@ No sanitizer report is suppressed.
 |---|---|
 | `a2/tools-1` | Planted defects, invalid: the unchanged copy exceeded its time limit on the busy machine |
 | `a2/tools-2` | 27 of 30 detected. The three others are explained in the [control report](V85_A2_NEGATIVE_CONTROL_REPORT.md) |
-| `a2/gate` | Full suite: 1 of 1,418 failed, an older test with a race ([A2-T7](V85_A2_DEFECT_REGISTER.md)). Corrected. `a2/gate-2` and `a2/gate-3` passed with 1,418 tests; `a2/gate-4` is the run of the qualified source |
+| `a2/gate` | Full suite: 1 of 1,418 failed, an older test with a race ([A2-T7](V85_A2_DEFECT_REGISTER.md)). Corrected. `a2/gate-2` and `a2/gate-3` passed with 1,418 tests. `a2/gate-4`, `a2/gate-5` and `a2/gate-6` passed with 1,419; `a2/gate-6` is the run of the qualified source `0101ee1`. Hosted failures between them are in the [hosted CI report](V85_A2_HOSTED_CI_REPORT.md) |
 | `a2/gate-pre-stopped` | Full suite, stopped to correct a benchmark source (A2-T5) |
 | `a2/measure/m1*` | Measurement stopped because of defect A2-02 |
 

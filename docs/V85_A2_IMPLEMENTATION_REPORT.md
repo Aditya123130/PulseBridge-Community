@@ -8,7 +8,11 @@ decision is in the [gate decision](V85_A2_FINAL_GATE_DECISION.md).
 | | Commit |
 |---|---|
 | Start | `b0117b04cac776004cf08fac39d5a23e6fd180fb` |
-| **Qualified source** | The commit that adds this report |
+| Implementation | `acdc1fa7502977d205571a37aa059c110745bcca` |
+| Correction of one hosted check, no product or test change | `e10ae26cf12c55c4cb580b19618bf8a06fe4f554` |
+| Test corrections A2-T9 | `8a3d456e8d951148b850a6e2455b42dd37a2d51c` |
+| Test corrections A2-T10 to A2-T12 | `6da1a19c27c14c5d7a3de1e8f86a5b2c9537ca7a` |
+| Test correction A2-T13: **the qualified source** | `0101ee19fe633ec6be3ee6721d4a1deadea69162` |
 | Documentation | The commit after it; no code changes |
 
 ## Scope
@@ -55,7 +59,7 @@ slow runtime.
 | `native/pb_runtime.h` | Comments |
 | `native/fixture/` | New: the software device, for tests and trials |
 | `native/build.py` | New option `--device` |
-| `tests/native/serial_check.cpp`, `serial_bench.cpp`, `check_support.h`, `tests/test_serial_native.py` | New, 14 tests |
+| `tests/native/serial_check.cpp`, `serial_bench.cpp`, `check_support.h`, `tests/test_serial_native.py` | New, 15 tests |
 | `tests/test_runtime_native.py` and its helpers | Serial is supported now; one new test |
 | `tools/runtime_checks.py`, `serial_baseline.py` | 29 planted defects, sanitizers and the baseline for the serial transport |
 | `.github/workflows/v85-development.yml` | Serial tests on three targets and in the container without Python |

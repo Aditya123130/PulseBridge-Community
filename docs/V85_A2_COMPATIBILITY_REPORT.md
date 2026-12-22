@@ -4,13 +4,14 @@
 
 ## Compared with the start of the stage
 
-`b0117b0` against the qualified source, built with the same compiler:
+`b0117b0` against `acdc1fa`, built with the same compiler. The qualified commit `0101ee1` has the same
+`native/` and `pi/` content.
 
 | Item | Result |
 |---|---|
 | `pi/`: all Python code and Studio | Identical. Git tree `ca5f1deb` |
-| `libpulsebridge_capture.so` | Pending |
-| `libpulsebridge_dataplane.so` | Pending |
+| `libpulsebridge_capture.so` | Identical, SHA-256 `e949393c…` |
+| `libpulsebridge_dataplane.so` | Identical, SHA-256 `e9f3e159…` |
 | `setup.py`, `pyproject.toml`, `firmware/`, sources and headers of the capture engine and data plane | Identical |
 
 ## The runtime's C interface

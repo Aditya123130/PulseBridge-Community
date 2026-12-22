@@ -11,7 +11,7 @@
 | Compare scalar and accelerated CRC | PASS | [Baseline](V85_A2_PERFORMANCE_BASELINE.md) |
 | Every split point and the malformed corpus pass the oracle | PASS | [Differential report](V85_A2_DIFFERENTIAL_VERIFICATION_REPORT.md) |
 | No unbounded allocation | PASS | [Resource report](V85_A2_RESOURCE_AND_ALLOCATION_REPORT.md) |
-| 10,000 differential seeds locally, at least 3,000 hosted | PASS locally: 10,000. Hosted: pending | Differential report |
+| 10,000 differential seeds locally, at least 3,000 hosted | PASS locally: 10,000. Hosted: 3,400 on each of three targets, run 50958273641 | Differential report, [hosted CI](V85_A2_HOSTED_CI_REPORT.md) |
 | Native transport demonstrates benefit | PASS over pseudo-terminals: 33 % more events per second, 54 % less CPU | Baseline |
 | Transport contract, CRC vectors, differential logs, per-byte costs | Delivered | The documents above |
 | Independent review | DEFERRED | None took place |
