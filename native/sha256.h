@@ -1,15 +1,39 @@
-// Portable FIPS 180-4 SHA-256 with no external dependency.
+// FIPS 180-4 SHA-256 with no external dependency. The portable code is the
+// reference; x86-64 CPUs with the SHA extensions use them for the same digest.
 #pragma once
 #include <array>
 #include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#if defined(__x86_64__) && defined(__GNUC__)
+#define PB_SHA256_X86 1
+#include <cpuid.h>
+#include <immintrin.h>
+#endif
 
 namespace pb {
 
+// Whether this CPU has every instruction the accelerated path uses. These are
+// SSE registers, which every x86-64 system saves, so no XGETBV check is needed.
+inline bool sha256_accelerated() noexcept {
+#ifdef PB_SHA256_X86
+    static const bool available = [] {
+        unsigned a = 0, b = 0, c = 0, d = 0;
+        if (__get_cpuid(1, &a, &b, &c, &d) == 0 || (c & bit_SSSE3) == 0 || (c & bit_SSE4_1) == 0) return false;
+        return __get_cpuid_count(7, 0, &a, &b, &c, &d) != 0 && (b & (1U << 29)) != 0;
+    }();
+    return available;
+#else
+    return false;
+#endif
+}
+
 class Sha256 {
 public:
+    // accelerate == false forces the portable path, so tests can compare both.
+    explicit Sha256(bool accelerate = true) noexcept : accelerated_(accelerate && sha256_accelerated()) {}
+
     void update(const char* data, std::size_t size) noexcept {
         if (size == 0) return;
         total_ += size;
@@ -62,6 +86,9 @@ private:
         0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2};
 
     void compress(const unsigned char* p) noexcept {
+#ifdef PB_SHA256_X86
+        if (accelerated_) return compress_x86(p);
+#endif
         std::uint32_t w[64];
         for (std::size_t i = 0; i < 16; ++i)
             w[i] = std::uint32_t{p[4 * i]} << 24 | std::uint32_t{p[4 * i + 1]} << 16 |
@@ -90,11 +117,46 @@ private:
         for (std::size_t i = 0; i < 8; ++i) state_[i] += next[i];
     }
 
+#ifdef PB_SHA256_X86
+    // The instructions keep the state as {a,b,e,f} and {c,d,g,h}, high word first.
+    __attribute__((target("sha,sse4.1,ssse3"))) void compress_x86(const unsigned char* p) noexcept {
+        const auto load = [](const void* from) noexcept {
+            return _mm_loadu_si128(static_cast<const __m128i*>(from));
+        };
+        const __m128i swap = _mm_set_epi64x(0x0c0d0e0f08090a0b, 0x0405060700010203);
+        const __m128i badc = _mm_shuffle_epi32(load(state_.data()), 0xb1);
+        const __m128i efgh = _mm_shuffle_epi32(load(state_.data() + 4), 0x1b);
+        const __m128i abef_before = _mm_alignr_epi8(badc, efgh, 8);
+        const __m128i cdgh_before = _mm_blend_epi16(efgh, badc, 0xf0);
+        __m128i abef = abef_before, cdgh = cdgh_before;
+        __m128i w[4];  // The last 16 schedule words, oldest group first.
+        for (std::size_t i = 0; i < 4; ++i) w[i] = _mm_shuffle_epi8(load(p + 16 * i), swap);
+        for (std::size_t group = 0; group < 16; ++group) {
+            __m128i& now = w[group % 4];
+            if (group >= 4) {
+                const __m128i last = w[(group + 3) % 4];
+                const __m128i middle = _mm_alignr_epi8(last, w[(group + 2) % 4], 4);
+                now = _mm_sha256msg2_epu32(_mm_add_epi32(_mm_sha256msg1_epu32(now, w[(group + 1) % 4]), middle), last);
+            }
+            const __m128i round = _mm_add_epi32(now, load(K.data() + 4 * group));
+            cdgh = _mm_sha256rnds2_epu32(cdgh, abef, round);
+            abef = _mm_sha256rnds2_epu32(abef, cdgh, _mm_shuffle_epi32(round, 0x0e));
+        }
+        abef = _mm_add_epi32(abef, abef_before);
+        cdgh = _mm_add_epi32(cdgh, cdgh_before);
+        const __m128i feba = _mm_shuffle_epi32(abef, 0x1b);
+        const __m128i dchg = _mm_shuffle_epi32(cdgh, 0xb1);
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(state_.data()), _mm_blend_epi16(feba, dchg, 0xf0));
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(state_.data() + 4), _mm_alignr_epi8(dchg, feba, 8));
+    }
+#endif
+
     std::array<std::uint32_t, 8> state_{0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
                                         0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19};
     std::array<unsigned char, 64> block_{};
     std::size_t used_ = 0;
     std::uint64_t total_ = 0;
+    bool accelerated_;
 };
 
 }  // namespace pb

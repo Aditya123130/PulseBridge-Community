@@ -18,6 +18,7 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 ENGINE, ADAPTER, JSON = 'native/capture_engine.cpp', 'pi/_capture_native.py', 'native/json.h'
+SHA = 'native/sha256.h'
 NATIVE, PROGRAM = 'NativeEngineTests.', 'NativeFaultTests.test_fault_injection_program'
 PY, PYTHON = 'PythonEngineTests.', 'pi/capture.py'
 SELECTED = ''  # --select: only defects whose name contains this text
@@ -198,6 +199,16 @@ DEFECTS = (
      'placeable_ = true;', PROGRAM),
     ('A4: partial batch not woken at its budget', ENGINE, '                auto until = std::min(due, limit);',
      '                auto until = limit;', PROGRAM),
+    ('SHA-256: portable schedule wrong', SHA, 'std::rotr(y, 19) ^ (y >> 10)', 'std::rotr(y, 19) ^ (y >> 11)', PROGRAM),
+    ('SHA-256: padding limit wrong', SHA, 'if (used_ > 56) {', 'if (used_ > 64) {', PROGRAM),
+)
+# These change only the path that needs the x86 SHA extensions, so elsewhere no test can notice them.
+ACCELERATED_DEFECTS = (
+    ('SHA-256: accelerated schedule wrong', SHA, '_mm_alignr_epi8(last, w[(group + 2) % 4], 4)',
+     '_mm_alignr_epi8(last, w[(group + 2) % 4], 8)', PROGRAM),
+    ('SHA-256: accelerated state order wrong', SHA, '_mm_alignr_epi8(dchg, feba, 8)', '_mm_alignr_epi8(feba, dchg, 8)', PROGRAM),
+    ('SHA-256: portable path cannot be forced', SHA, 'accelerated_(accelerate && sha256_accelerated())',
+     'accelerated_(accelerate || sha256_accelerated())', PROGRAM),
 )
 
 
@@ -211,7 +222,12 @@ def tests(root, names, env=None, timeout=900):
 
 
 def defects(results):
-    chosen = [defect for defect in DEFECTS if SELECTED in defect[0]]
+    cpuinfo = Path('/proc/cpuinfo')
+    accelerated = cpuinfo.exists() and ' sha_ni' in cpuinfo.read_text()
+    chosen = [defect for defect in DEFECTS + (ACCELERATED_DEFECTS if accelerated else ()) if SELECTED in defect[0]]
+    results['defects_not_applicable'] = [] if accelerated else [defect[0] for defect in ACCELERATED_DEFECTS]
+    if not accelerated:
+        print('not applicable (no SHA instructions):', results['defects_not_applicable'], flush=True)
     if not chosen:
         raise SystemExit(f'No planted defect name contains {SELECTED!r}')
     results['defects_selected'] = SELECTED or 'all'

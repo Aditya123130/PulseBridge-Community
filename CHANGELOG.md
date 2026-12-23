@@ -6,6 +6,9 @@ unpublished candidates or corrective work folded into a later release. See
 
 ## 8.5.0.dev1 — Unpublished V8.5 development campaign
 
+- The native capture engine computes its SHA-256 chain with the x86 SHA instructions
+  when the CPU has them, checked at run time. Digests, capture format and API are
+  unchanged; other CPUs, including ARM64, keep the portable code.
 - Development identity for the revised V8.5 native-first campaign (stages A0–A9).
   Not published. Commit `13ec681` remains the qualified checkpoint of the original
   M01–M16 campaign; `8.5.0rc1` is reserved for the completed revised candidate.

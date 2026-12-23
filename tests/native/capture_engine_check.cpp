@@ -1174,6 +1174,35 @@ void adaptive_controller() {
     CHECK(late <= 7 && target >= 2 && target <= 6);
 }
 
+// Both SHA-256 paths give the FIPS 180-4 example digests, and the same digest for
+// every length around the block and padding limits, however the data is split.
+void sha256_paths() {
+    const auto digest = [](bool accelerate, std::string_view data, std::size_t split) {
+        pb::Sha256 hash(accelerate);
+        hash.update(data.data(), split);
+        hash.update(data.data() + split, data.size() - split);
+        const auto hex = hash.finish_hex();
+        return std::string(hex.data(), hex.size());
+    };
+    CHECK(!pb::Sha256(false).accelerated_);
+    CHECK(pb::Sha256().accelerated_ == pb::sha256_accelerated());
+    for (const bool accelerate : {false, true}) {
+        CHECK(digest(accelerate, "", 0) == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+        CHECK(digest(accelerate, "abc", 1) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        CHECK(digest(accelerate, "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq", 7) ==
+              "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1");
+    }
+    std::string data(700, '\0');
+    std::uint32_t x = 1;
+    for (char& byte : data) byte = static_cast<char>((x = x * 1664525U + 1013904223U) >> 24);
+    for (std::size_t size = 0; size <= data.size(); ++size) {
+        const std::string_view part(data.data(), size);
+        const std::size_t split = size == 0 ? 0 : (size * 37) % size;
+        CHECK(digest(true, part, split) == digest(false, part, size - split));
+    }
+    std::printf("sha256 instructions: %s\n", pb::sha256_accelerated() ? "used" : "not available, portable path only");
+}
+
 int main(int argc, char** argv) {
     CHECK(argc == 3);
     directory = argv[1];
@@ -1181,6 +1210,7 @@ int main(int argc, char** argv) {
     header.assign(std::istreambuf_iterator<char>(input), {});
     CHECK(!header.empty());
     const std::pair<const char*, void (*)()> checks[] = {
+        {"sha256_paths", sha256_paths},
         {"invalid_configuration", invalid_configuration},
         {"start_failures", start_failures},
         {"offers_never_allocate", offers_never_allocate},
