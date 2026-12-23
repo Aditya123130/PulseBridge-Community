@@ -236,7 +236,7 @@ bring `immediate` under 30 % here. Savings from fewer wakes and from cheaper wak
 
 1. How to resolve A2-F1: keep the limit and measure on bare-metal Linux, approve producer-side commit as a new policy, or name the policy that must meet the limit.
 2. The Python default batch size (64 or 16), and V85-D22.
-3. Acceptance of A4-F2, A4-F4, A4-F8 and A4-R1 as documented limits.
+3. Acceptance of A4-F2, A4-F4 and A4-R1 as documented limits. (A4-F8 has since been corrected.)
 4. Publication for hosted CI on the exact commit (Clang and ARM64 have not compiled the new code).
 
 ## 12. Limits of this evidence

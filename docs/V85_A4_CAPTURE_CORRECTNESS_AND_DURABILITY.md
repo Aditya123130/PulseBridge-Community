@@ -44,6 +44,21 @@ detected ([manifest](V85_A4_TEST_AND_SANITIZER_EVIDENCE_MANIFEST.md)).
 `0fa4bd3` changes where the engine's buffers live, not what it writes. Encoder, chain, footer, flush and sync rules are unchanged. The suite passes with
 1,482 tests, no failures and no skips, and 153 planted defects are detected.
 
-**A4-F8, found by reading, not changed:** the flush deadline is checked after each record of a batch. If it has passed when a `batch` or `adaptive` batch is
-taken, the first record is flushed alone and the rest wait for up to one more flush interval. The delay stays inside the documented bound of budget
-plus flush interval. Correcting it alters flush timing, so it is left to the owner.
+**A4-F8, corrected in both engines:** the flush deadline was checked after each record of a batch. If it had passed when a `batch` or `adaptive` batch was
+taken, the first record was flushed alone and the rest waited for up to one more flush interval, inside the documented bound of budget plus flush interval.
+The deadline is now served once, after the whole batch is written. Inside a batch only the record and size limits flush. File bytes, order, chain, sync and
+the bound itself are unchanged, and a policy that takes one record at a time behaves as before.
+
+| Check | Before | After |
+|---|---|---|
+| C++ engine, deadline passes before a batch is taken | Fails: later records of the batch are not readable | Passes |
+| Contract test, both engines, 1 s flush interval (limit 0.5 s) | 1.003 s until the batch is readable | Passes |
+| Python engine, deadline at each position of a batch of 8 | Up to 5 records left unflushed | All 8 flushed at every position |
+| Full suite | - | 1,494 tests, no failures and no skips |
+| Sanitizers; planted defects | - | Clean; 156 of 156 detected, 3 of them new for this rule |
+
+The before/after benchmark and the one-hour endurance run on this correction are recorded in the evidence manifest once complete; until then they are not claimed.
+
+**A4-F9, found on Windows, not changed:** `recover_capture` compares `stat()` of the path with `fstat()` of the open file, including the change time. On
+Windows the two can briefly differ for a file written a moment ago (3 of 40 fresh files), and recovery then refuses a good file with "source changed during
+validation". No data is altered, and a later attempt can succeed. The code is inherited and Windows is not a qualified platform.

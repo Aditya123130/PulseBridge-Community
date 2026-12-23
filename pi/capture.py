@@ -575,6 +575,7 @@ class CaptureHandle:
             since_flush = 0
             last_flush = time.monotonic()
             draining, run = False, 0  # Taking queued records one by one until the queue is empty.
+            left = 0  # Records still to write of those queued at the last look: one batch.
             timing, taken = self.config.stage_timing, 0
             while True:
                 with self._condition:
@@ -609,6 +610,7 @@ class CaptureHandle:
                         if not draining:
                             self._take_locked(now)
                             draining, run = True, 0
+                        left = (left or len(self._queue)) - 1
                         item = self._queue.popleft()
                         taken = now - self._origin
                         run += 1
@@ -640,7 +642,9 @@ class CaptureHandle:
                             else:
                                 self._stage_dropped += 1
                     since_flush += 1
-                if since_flush and (since_flush >= self.config.flush_records or
+                # A deadline that passes inside a batch is served after its last record: a flush in
+                # between would restart the interval and leave the rest waiting (V8.5 A4-F8).
+                if since_flush and (since_flush >= self.config.flush_records or not left and
                                     time.monotonic() - last_flush >= self.config.flush_interval_s):
                     stage = 'flush_failed'
                     self._file.flush()

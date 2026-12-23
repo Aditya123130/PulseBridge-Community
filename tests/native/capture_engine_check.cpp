@@ -876,6 +876,77 @@ void offer_one_and_wait(pb_engine* engine, std::uint64_t index) {
     }
 }
 
+long visible_lines(const std::string& name) {
+    std::ifstream in(directory / name, std::ios::binary);
+    return std::count(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>(), '\n');
+}
+
+// V8.5 A4-F8: a flush deadline that passes at any position of a batch flushes the whole batch.
+// The record at the position fills the output buffer, so its write is held at the gate until the
+// deadline has passed. Position -1: the deadline has passed before the batch is taken.
+void flush_deadline_inside_a_batch() {
+    constexpr int kRecords = 6;
+    const std::string big(4000, 'x');
+    for (const std::uint32_t policy : {PB_WAKE_BATCH, PB_WAKE_IMMEDIATE})
+        for (const int position : {-1, 0, 1, kRecords / 2, kRecords - 1}) {
+            // Immediate takes several records at once only after a stall: one position shows it.
+            if (policy == PB_WAKE_IMMEDIATE && position != 1) continue;
+            const std::string name = "complete-deadline-" + std::to_string(policy) + "-" + std::to_string(position + 1);
+            auto c = config(open_file(name));
+            c.flush_interval_ns = 150'000'000;
+            const auto interval = std::chrono::nanoseconds(c.flush_interval_ns);
+            const bool batch = policy == PB_WAKE_BATCH;
+            auto* engine = start(c);
+            pb_wake_config wake{policy, batch ? std::uint32_t{kRecords} : 64u, c.flush_interval_ns};
+            CHECK(pb_engine_set_wake(engine, &wake, sizeof wake) == 0);
+            while (visible_lines(name) != 2) std::this_thread::yield();  // Header and lifecycle record.
+            wait_until_the_writer_waits(engine);
+            const auto offer = [&](std::uint64_t index, bool large) {
+                auto s = sample(index);
+                if (large) {
+                    s.boot_id = s.symbol = s.source = big.data();
+                    s.boot_id_length = s.symbol_length = s.source_length = static_cast<std::uint32_t>(big.size());
+                }
+                CHECK(pb_engine_offer(engine, 3, &s) == 1);
+            };
+            std::uint64_t index = 0;
+            if (!batch) {  // The writer is held in this record's write while the batch queues up.
+                gate = 0;
+                blocked = false;
+                write_mode = kGated;
+                offer(index++, true);
+                while (!blocked.load()) std::this_thread::yield();
+            } else if (position < 0) {
+                std::this_thread::sleep_for(interval + std::chrono::milliseconds(20));
+            } else {
+                gate = 0;
+                blocked = false;
+                write_mode = kGated;
+            }
+            for (int i = 0; i < kRecords; ++i) offer(index++, i == position);
+            if (!batch) {
+                blocked = false;
+                gate = 1;  // The held record goes through; the writer then takes the others as one batch.
+            }
+            if (position >= 0) {
+                while (!blocked.load() || gate.load() > 0) std::this_thread::yield();
+                std::this_thread::sleep_for(interval + std::chrono::milliseconds(20));
+                write_mode = kPass;
+                gate = 1'000'000;
+            }
+            const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+            while (status(engine).pending != 0) {
+                CHECK(std::chrono::steady_clock::now() < limit);
+                std::this_thread::yield();
+            }
+            wait_until_the_writer_waits(engine);
+            // Every record is in the file before the writer waits again, not one interval later.
+            CHECK(visible_lines(name) == static_cast<long>(index) + 2);
+            const auto s = finish(engine);
+            CHECK(s.complete && s.written == index + 1);
+        }
+}
+
 void colocated_immediate() {
     auto c = config(open_file("complete-colocated"));
     c.flush_interval_ns = 60'000'000'000;
@@ -1086,6 +1157,9 @@ void ownership_and_signals() {
                 if (!line.starts_with("SigBlk:")) continue;
                 const auto mask = std::strtoull(line.c_str() + 8, nullptr, 16);
                 const auto has = [mask](int number) { return (mask >> (number - 1) & 1) != 0; };
+                // A new thread starts with every signal blocked until the C library restores its mask:
+                // look again. A mask that stays that way is never found, and fails below.
+                if (has(SIGSEGV)) continue;
                 CHECK(has(SIGINT) && has(SIGTERM) && has(SIGALRM) && !has(SIGSEGV) && !has(SIGABRT));
                 found = true;
             }
@@ -1270,6 +1344,7 @@ int main(int argc, char** argv) {
         {"write_faults", write_faults},
         {"transient_write_failure", transient_write_failure},
         {"flush_failure_inside_a_batch", flush_failure_inside_a_batch},
+        {"flush_deadline_inside_a_batch", flush_deadline_inside_a_batch},
         {"sync_and_close_faults", sync_and_close_faults},
         {"cancel_during_a_batch", cancel_during_a_batch},
         {"late_cancel_after_a_timed_out_stop", late_cancel_after_a_timed_out_stop},

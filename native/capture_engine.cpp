@@ -775,7 +775,10 @@ private:
                 }
                 // Only for the reported delay: a batch's first record counts from admission.
                 if (since_flush_++ == 0) oldest_ = i == 0 ? batch_first_ : Clock::now();
-                if (flush_due() && !flush()) {
+                // Only the record count is checked here. A deadline that passes inside a batch is
+                // served after its last record: a flush in between would restart the interval and
+                // leave the rest of the batch waiting for another one (V8.5 A4-F8).
+                if (since_flush_ >= config_.flush_records && !flush()) {
                     const std::lock_guard lock(mutex_);
                     fail(PB_FLUSH_FAILED);
                     discard_locked(i + 1);

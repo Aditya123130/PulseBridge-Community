@@ -88,6 +88,13 @@ DEFECTS = (
      NATIVE_STAGE + 'test_turning_timing_off_discards_what_was_measured'),
     ('flush interval runs from the record', ENGINE, 'return last_flush_ + nanoseconds', 'return oldest_ + nanoseconds',
      NATIVE + 'test_flush_interval_runs_from_the_previous_flush'),
+    # V8.5 A4-F8: a deadline inside a batch must flush all of it, not the first record after it.
+    ('flush deadline served inside a batch', ENGINE, 'if (since_flush_ >= config_.flush_records && !flush()) {',
+     'if (flush_due() && !flush()) {', PROGRAM),
+    ('batch taken late flushed one record at a time', ENGINE, 'if (since_flush_ >= config_.flush_records && !flush()) {',
+     'if (flush_due() && !flush()) {', NATIVE + 'test_a_batch_taken_after_the_flush_deadline_is_flushed_whole'),
+    ('Python: flush deadline served inside a batch', PYTHON, 'self.config.flush_records or not left and',
+     'self.config.flush_records or', PY + 'test_a_flush_deadline_at_any_position_of_a_batch_flushes_the_batch'),
     ('stale generation admitted', ENGINE, 'generation != config_.generation || closed_', 'generation == 0 || closed_',
      NATIVE + 'test_direct_stale_generation_is_refused'),
     ('late cancel rewrites a finished result', ENGINE, '        if (exited_) return;\n', '', PROGRAM),

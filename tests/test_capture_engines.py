@@ -242,6 +242,24 @@ class EngineContract:
         # Generous to scheduling, yet below the 0.3 s of hold plus a full interval.
         self.assertLess(sorted(delays)[2], .27)
 
+    def test_a_batch_taken_after_the_flush_deadline_is_flushed_whole(self):
+        """V8.5 A4-F8: the flush must not stop at the first record and restart the interval."""
+        interval, records = 1.0, 8
+        handle = self.make(**dict(dict(flush_interval_s=interval), wake_policy='batch', wake_batch_records=records,
+                                  wake_budget_s=interval))
+        lines = lambda: self.path.read_bytes().count(b'\n')  # noqa: E731
+        deadline = time.monotonic() + 10
+        while lines() < 2 and time.monotonic() < deadline:
+            time.sleep(.01)
+        time.sleep(interval * 1.1)  # The next record's flush is already due.
+        for i in range(records):
+            self.assertTrue(self.offer(handle, row(i)))
+        started = time.monotonic()
+        while lines() < records + 2 and time.monotonic() - started < 5:
+            time.sleep(.005)
+        self.assertLess(time.monotonic() - started, interval / 2)
+        self.assertTrue(handle.stop(timeout=10).complete)
+
     def test_every_small_queue_limit_makes_progress(self):
         for limit in (1, 2, 3, 4, 8):
             with self.subTest(limit=limit):
@@ -803,6 +821,39 @@ class PythonEngineTests(EngineContract, unittest.TestCase):
 
     def writer_task(self):
         return self.latest._thread.native_id
+
+    def test_a_flush_deadline_at_any_position_of_a_batch_flushes_the_batch(self):
+        """V8.5 A4-F8 with a controlled clock: it passes the deadline while one chosen record is written."""
+        records, interval = 6, 30
+        for position in range(records):
+            with self.subTest(position=position):
+                skew = [0]
+                clock = types.SimpleNamespace(monotonic=lambda: time.monotonic() + skew[0],
+                                              monotonic_ns=lambda: time.monotonic_ns() + skew[0] * 10**9,
+                                              get_clock_info=time.get_clock_info)
+                path = Path(self.directory.name) / f'deadline-{position}'
+                with patch.object(capture, 'time', clock):
+                    handle = self.create(path, session_id=SID, generation=3, config=CaptureConfig(
+                        flush_interval_s=interval, wake_policy='batch', wake_batch_records=records,
+                        wake_budget_s=interval).for_engine('python'))
+                    line, seen = handle._line, []
+
+                    def late(body):
+                        if body['kind'] == 'sample':
+                            if len(seen) == position:
+                                skew[0] += interval + 1
+                            seen.append(body['seq'])
+                        return line(body)
+                    handle._line = late
+                    for i in range(records):
+                        self.assertTrue(self.offer(handle, row(i)))
+                    deadline = time.monotonic() + 5
+                    while path.read_bytes().count(b'\n') < records + 2 and time.monotonic() < deadline:
+                        time.sleep(.005)
+                    visible = path.read_bytes().count(b'\n')
+                    self.assertTrue(handle.stop(timeout=10).complete)
+                self.assertEqual(visible, records + 2)
+                self.assertEqual(seen, list(range(2, records + 2)))
 
 
     def test_a_finished_writer_is_not_timed_out(self):
