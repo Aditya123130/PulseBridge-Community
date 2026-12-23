@@ -69,3 +69,37 @@ Evidence: `c/c4/sim-1.json` (a rejected candidate, 29 failures), `c/c4/sim-2-can
 - B bounds the wait to the writer's take, not to durability. Durable (synced) still follows the capture's sync rule.
 - Scheduling delay on a general-purpose OS is not bounded; the budget is a target, not a real-time guarantee.
 - Adaptive does not place the writer. `colocated` is a separate, `immediate`-semantics policy.
+
+## Upstream-assisted campaign: A4-F4
+
+The controller was **not** changed. Its cost fell because the writer's digest is faster on CPUs with SHA instructions.
+
+| `adaptive:64:2000`, 20 matched blocks | Added CPU (limit 30 %) | Loss |
+|---|---|---|
+| Portable SHA-256 | 31.7 % (30.7–32.1): fails | 7.1 % |
+| SHA instructions | **28.3 %** (27.8–29.0): meets | 6.5 % |
+
+**Condition:** this holds only on x86-64 CPUs with SHA instructions. On other CPUs the policy must be assumed to stay over the limit. It
+was also measured at one closed-loop rate only, about 3,000 events/s.
+
+### Changing loads
+
+Five blocks of five scenarios on `f9fdfc8` (`u/phase/candidate.jsonl`, `scripts/u_phase.py`), 100 captures, all complete with
+written = admitted and no refusal. Descriptive only: no acceptance limit was set for these loads.
+
+| Load on `adaptive:64:2000` | Target at the end | Target changes per phase | Longest wait of the run |
+|---|---|---|---|
+| Steps 200 → 1,000 → 3,000 → 8,000 → 3,000 → 200/s | 1, 1, 2, 6, 3, 1 | 0, 0, 1, 4, 3, 1 | 2.0–2.1 ms |
+| Alternating 500/s and 6,000/s, eight phases | 1 and 5 | 0–1 and 3 | 2.1 ms |
+| Bursts of 64 between two phases of 1,000/s | 2 in the bursts, then 1 | **199** in 6,400 events, then 3 | 1.3–1.5 ms |
+| Saturated producer at 3,000, 10,000 and 20,000/s, then back to 3,000/s | 2, 9, 14, 4 | 2, 5, 3, 3 | 2.0–2.1 ms |
+| 32 busy processes on 16 CPUs | 1, 4, 1 | 0, 25–36, 114–143 | 10.9–13.9 ms |
+
+- **Steady loads and steps are stable**, and the policy recovers: the target returns to 1 at low rates.
+- **Under bursts it is not stable.** The target changes about twice per burst of 64. The changes are bounded by the dwell of 32 admissions,
+  and neither the records nor the longest wait suffer, but the A4-F1 correction covers steady loads, not bursts.
+- **The settled target depends on the path.** At 3,000/s it is 2 when the rate rises and 3–4 when it falls, because of the hysteresis. That
+  changes the CPU cost: 54 µs per event on the way up, 39–44 µs on the way down.
+- **At low rates it saves nothing** against `immediate` (82 µs per event for both at 1,000/s). `batch` 16 costs 41 µs there.
+- On an overloaded host every policy except `colocated` waits 9–14 ms (`immediate` 10.7–10.8 ms), so that wait comes from the host's
+  scheduling, not from the policy.

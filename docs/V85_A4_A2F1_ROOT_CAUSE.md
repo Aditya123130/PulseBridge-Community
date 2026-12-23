@@ -106,3 +106,34 @@ together. The per-record figures therefore understate the cost of one wake.
 than the 30 % limit allows unless the writer is placed on the producer's CPU. That placement is `colocated`. A2-F1
 therefore stays **open** for `immediate`. The measured alternatives are `colocated` (same semantics, opt-in), `batch` and
 `adaptive`.
+
+## Upstream-assisted campaign: what remains possible for `immediate`
+
+New hypotheses only; rejected experiments were not repeated. 20 matched blocks, same method as before
+([evidence](V85_A4_MATCHED_BENCHMARK_EVIDENCE.md)), sources in the [research report](V85_A4_UPSTREAM_RESEARCH.md).
+
+| Hypothesis | Result | Decision |
+|---|---|---|
+| H1: SHA-256 through the CPU's instructions lowers the writer's work | `immediate` 50.2 % → **47.7 %** (46.9–48.4); `colocated` 24.6 % → 21.8 %; `adaptive` 31.7 % → 28.3 % | **Kept.** Not enough for `immediate` |
+| H2: the producer encodes, hashes and frames the record; the writer only does disk I/O and is notified when `immediate` would write anyway | **12.7 %** (12.2–13.4), 11.0 % with H1 | Works, but it is **not `immediate`**: isolated prototype |
+| Short scheduler slice for a `colocated` writer | CPU 43 instead of 40 µs per event. Longest waits get shorter, ordinary offers slower ([A4-R1](V85_A4_WAKEUP_AND_CONTEXT_SWITCH_ANALYSIS.md)) | No help for A2-F1; not adopted |
+| Writer that polls every 1 ms | About 21 ms of CPU per second when idle | Rejected |
+
+### Why 30 % is out of reach for `immediate` on this host
+
+1. `immediate` promises one wake of a sleeping writer per record. At these rates the writer sleeps at 99–100 % of admissions.
+2. The producer pays 34–38 of the about 61 µs added per event for that wake. The limit allows about 37 µs in total (30 % of about 124 µs).
+3. So even a writer with no work of its own would sit at about the limit. H1 confirms it: a four times faster digest gained 2.5 points.
+4. What is left is to wake less often, or to wake on the same CPU. The first changes the policy; the second is `colocated`.
+
+### Best results, and what each option means
+
+| Option | Added CPU | Loss | Change needed | Compatibility |
+|---|---|---|---|---|
+| `immediate` with H1 | 47.7 % | 11.3 % | None | None. **Fails the limit** |
+| `colocated` with H1 | 21.8 % | 7.3 % | None; opt-in today | One wake per record is kept; long waits when the producer saturates its CPU (A4-R1) |
+| Producer-side commit (H2 with H1) | 11.0 % | 3.9 % | A new, named policy value | Additive enum value, no format change. The record reaches the operating system by the same 8 KiB, 64-record or 50 ms rule, but until then it waits with the producer: 15 ms at 1,000/s, 50 ms at 200/s. In bursts an admission takes 2.3 µs (median) instead of 0.9 µs, because the producer hashes |
+| `batch` 16 with H1 | 10.4 % | 1.5 % | None; opt-in today | Up to 2 ms before the writer takes a record |
+
+**A2-F1 stays OPEN.** No permanent exception is proposed by this report. The owner can keep the limit and leave A4 blocked, authorise
+producer-side commit as a new policy, or name the policy that has to meet the limit.

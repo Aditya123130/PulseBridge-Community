@@ -72,3 +72,18 @@ The new adaptive controller adds a few integers per engine and no allocation, th
 
 Highest queue depth on `94732a0`, three repetitions: `colocated` 12–14 at 3,000/s and 55–63 at 10,000/s; adaptive 2–4 and 11–16;
 `immediate` 1–2 and 5–6. All are far below the queue limit.
+
+## Upstream-assisted campaign (`f9fdfc8`)
+
+The new hashing path adds no allocation, thread, descriptor or per-capture state. The allocation check passes.
+
+| Measure | Result |
+|---|---|
+| Native resident memory, paced loads up to 10,000/s | 14.4 MiB (median of 5) under every policy, the same as without capture |
+| Native resident memory, no pacing | 22–23 MiB, from a queue of about 38,000 records; 14.4 MiB without capture |
+| Python resident memory, 3,000/s | 39 MiB for V8.4 and for V8.5 |
+| Queue high water, native, 3,000/s paced | 2–3 for `immediate`, `colocated` and adaptive; 8 for `batch` 16 |
+| Queue high water, busy producer at 10,000/s | 5 `immediate`, 12 adaptive, 19 `batch` 16, 64 `colocated` |
+
+Over one hour the four native policies stay at 4.6 MiB. A Python process that repeats captures grows from 36 to 45 MiB with the native engine
+and from 35 to 37 MiB with the Python engine, which **fails E1** ([analysis](V85_A4_TEST_AND_SANITIZER_EVIDENCE_MANIFEST.md)).

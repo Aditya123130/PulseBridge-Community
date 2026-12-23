@@ -1,5 +1,75 @@
 # V8.5 stage A4: final gate decision
 
+**Disposition after the upstream-assisted campaign: BLOCKED. Recommendation for A4 closure: NO-GO.** One mandatory limit still fails: the
+default `immediate` policy adds 47.7 % CPU against a limit of 30 % (A2-F1). The Python p50 regression (V85-D22) is explained but not
+corrected, and repeated captures in a Python process fail the one-hour memory criterion (A4-F6). A documented non-conformance is not a pass. **A5 stays on HOLD.** This is not a release decision.
+
+| Item | Value |
+|---|---|
+| Code commit | `f9fdfc834ee41a84b5050b318dd632c2535b3baf`, on `f42f154` |
+| Published | **No.** Local commit only; hosted CI has not run on it |
+| Reviewer status | Self-verified by the implementing agent. **Not independently reviewed** ([review package](V85_A4_INDEPENDENT_REVIEW_PACKAGE.md)) |
+| Governing specification | V8.5 Revised Engineering Master Plan. No requirement, limit, default or stage dependency was changed |
+
+## Dispositions by area
+
+| Area | Result on `f9fdfc8` | Disposition |
+|---|---|---|
+| Native architecture | No structural change. One mutex, one writer and explicit refusal are kept ([audit](V85_A4_ARCHITECTURE_AUDIT.md)) | **PASS with limits** |
+| `immediate`, added CPU ≤ 30 % (mandatory) | 47.7 % (46.9–48.4) | **FAIL**, A2-F1 open |
+| `immediate`, loss ≤ 15 % (mandatory) | 11.3 % (11.1–11.7); misses the preferred 10 % | **PASS** |
+| `adaptive`, added CPU ≤ 30 % | 28.3 % (27.8–29.0), only on x86-64 CPUs with SHA instructions | **CONDITIONAL PASS**, A4-F4 |
+| Python late starts | Default `batch:64`: median 578 per block against about 4 to 17 for V8.4. `batch:8` and `batch:16`: at most 21 | **OPEN**, owner choice (A4-F3) |
+| Python median latency | p50 1.120 × V8.4 | **OPEN**, V85-D22 |
+| Python tail latency | 3,000/s: p99 0.869, p99.9 0.915 (**PASS**). Without pacing: p99.9 1.248 (**OPEN**, A4-F2) | **CONDITIONAL** |
+| `colocated` | 21.8 % added CPU. Waits up to 17.8 ms when the producer keeps its CPU busy | **PASS with a documented limit**, A4-R1 open |
+| Functional | 1,479 tests, 0 failures, 0 skips | **PASS** (local) |
+| Python compatibility | No Python source changed; fallback, defaults and explicit settings unchanged; no compiler needed | **PASS** |
+| Native API and ABI | Header unchanged | **PASS** |
+| Sanitizers | ASan, UBSan and TSan clean; the planted faults are reported | **PASS** (local, g++) |
+| Planted defects | 150 of 150 detected | **PASS** (local) |
+| One-hour endurance (E1) | One hour on the final code. Four native policies: flat memory. Capture cycles in a Python process: slope bounds 12.6 (native engine) and 1.21 MiB/h (Python engine) against 1.0; no record lost | **PASS** for the native policies; **FAIL** for the capture cycles, A4-F6 |
+| Hosted CI on the exact commit | Not run: publishing needs the owner's approval | **NOT RUN** |
+| Independent review | None has taken place | **NOT DONE** |
+| Physical hardware, bare metal, power loss, 24 h and 72 h endurance | Moved to after V8.6 by the owner; not waived | **DEFERRED** |
+| A4 closure | | **NO-GO** |
+| A5 entry | | **HOLD** |
+
+## Results by finding
+
+| Id | Disposition |
+|---|---|
+| A2-F1 | **Open.** 50.2 % → 47.7 % in matched blocks. Within the meaning of `immediate`, 30 % is out of reach on this host ([why](V85_A4_A2F1_ROOT_CAUSE.md)) |
+| V85-D22 | **Open.** Only `batch:1` brings p50 back (1.005), and it gives up the CPU saving (1.019 instead of 0.842) |
+| A4-F1 | **Corrected for steady loads.** Bursts of 64 still change the target about twice per burst; bounded, no effect on records or longest wait |
+| A4-F2 | **Open.** p99.9 without pacing 1.248 (1.114–1.332) |
+| A4-F3 | **Open, owner choice.** Batches of 8 or 16 remove the late starts, but double p99.9 in bursts |
+| A4-F4 | **Within the limit on CPUs with SHA instructions only** |
+| A4-R1 | **Open.** Caused by sharing one CPU with a busy producer; recovers at once. A shorter scheduler slice helps in part and was not adopted |
+| A4-F6 | **Open, new.** A Python process that repeats captures fails E1; live memory is nearly flat, the trigger is not established |
+| A4-F7 | **Open, new.** Each opened client keeps one named logger; small; not fixed because it is outside the authorised scope |
+| A4-R2, A4-R4 | **Open**, unchanged: WSL2 only; no wake counters in the runtime summary |
+
+### Ambitions of the plan against V8.4 (not acceptance limits)
+
+Python engine at 3,000/s: CPU per event −16 % (target −20 to −40 %), p99 −13 % (−30 to −50 %), p50 **+12 %** (−25 to −40 %). **None is met.**
+The native engine was not measured against V8.4 in the same runs, so nothing is claimed for it.
+
+## Owner decisions requested
+
+1. **A2-F1.** (a) Keep the limit on `immediate` and leave A4 blocked; (b) authorise producer-side commit as a new, named opt-in policy
+   (11.0 % added CPU as a prototype); or (c) name the existing policy that has to meet the limit. Recommended: (b), with
+   `immediate` unchanged. Work under (b) would need its own full verification.
+2. **A4-F3.** Python default batch size. Recommended: 16 if evenly paced data matters most; keep 64 if bursts matter most.
+3. **V85-D22.** Accept the p50 cost for the CPU saving, or choose `batch:1`.
+4. **A4-F4.** Accept closure for CPUs with SHA instructions only, or keep it open.
+5. **A4-F2 and A4-R1.** Accept as documented limits, or not.
+6. **A4-F6 and A4-F7.** Authorise the logger fix and a further investigation of the memory step, in A4 or in A5, where the plan's memory
+   baseline sits. Recommended: in A4, before a new one-hour run.
+7. **Publication.** Push the local commits to the development branch and run hosted CI on the exact commit.
+
+## Second A4 gate (`94732a0`), kept as history
+
 **Disposition after the corrective campaign: BLOCKED. A4 is not ready to close.** Correctness, compatibility and API criteria pass.
 Two mandatory points do not: the default `immediate` policy still exceeds the 30 % CPU limit (A2-F1), and the Python p50 regression
 (V85-D22) is explained but not corrected. **A5 is not started and is not ready to enter.** This is not a release decision.
@@ -10,7 +80,7 @@ Two mandatory points do not: the default `immediate` policy still exceeds the 30
 | Branch | `development/v8.5-low-latency-architecture` (pushed without force) |
 | Reviewer status | Self-verified by the implementing agent. **Not independently reviewed**; owner review pending |
 
-## Separate decisions
+### Separate decisions
 
 | Area | Decision |
 |---|---|
@@ -24,7 +94,7 @@ Two mandatory points do not: the default `immediate` policy still exceeds the 30
 | A4 closure readiness | **Not ready**, pending the owner decisions below |
 | A5 entry readiness | **Not ready.** Needs A4 closure and explicit approval |
 
-## Dispositions
+### Dispositions
 
 | Id | Disposition |
 |---|---|
@@ -39,7 +109,7 @@ Two mandatory points do not: the default `immediate` policy still exceeds the 30
 | A4-R1 | **Open, not mitigated.** Two guards tried and reverted; waits of 5.5–6.3 ms at 10,000/s with a saturated producer CPU |
 | A4-T1 | Closed. The corrected test passed 20 of 20 runs, 10 of them beside 12 busy processes, and fails when the byte limit is removed (`c/t1/`) |
 
-## Criteria changed by the corrective campaign
+### Criteria changed by the corrective campaign
 
 | Id | Criterion | Result on `94732a0` |
 |---|---|---|
@@ -51,7 +121,7 @@ Two mandatory points do not: the default `immediate` policy still exceeds the 30
 
 Other criteria are unchanged from the first gate below.
 
-## Owner decisions requested
+### Owner decisions requested
 
 1. **A2-F1:** keep the 30 % limit for `immediate` and leave A4 blocked, or accept `colocated` or `batch` as the way to meet it while
    `immediate` stays the default as a documented non-conformance.
@@ -60,7 +130,7 @@ Other criteria are unchanged from the first gate below.
 4. **A4-F4:** authorise retuning `adaptive`, or accept it as an opt-in policy that is over the limit at about 3,000/s.
 5. **A4-F2 and A4-R1:** accept as documented limitations, or not.
 
-## Hosted CI, corrective candidate
+### Hosted CI, corrective candidate
 
 Job lists: `a4/hosted/<run>/`. Skipped jobs are not counted as passes.
 

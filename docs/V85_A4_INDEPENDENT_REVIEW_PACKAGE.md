@@ -1,0 +1,43 @@
+# V8.5 A4: package for an independent reviewer
+
+**No independent review has taken place.** This page tells a reviewer what to check and how. The self-review at the end was done by the
+implementing agent and does not count as independent qualification.
+
+## What changed
+
+One product file, `native/sha256.h`: SHA-256 through the x86 SHA instructions when the CPU has them. Two test files changed with it:
+`tests/native/capture_engine_check.cpp` (`sha256_paths`) and `tools/capture_engine_checks.py` (five planted defects). There is no change to
+the API, ABI, defaults, wake policies, capture format, Protocol 3 or the Python engine.
+
+## Reproduce
+
+```bash
+python tools/capture_engine_checks.py --only defects --select SHA-256 --out /tmp/sha-defects
+python tools/capture_engine_checks.py --only sanitizers --out /tmp/engine-san
+python -m unittest discover -s tests
+```
+
+The benchmark scripts and raw rows are in the local evidence store (`u/`, `scripts/u_*.py`), which is not part of the repository. Ask the
+owner for a copy. The rules fixed before the runs are in `u/PREDECLARED_RULES.md`.
+
+## Questions worth asking
+
+1. Can the two digest paths differ for any length or split? The check covers every length from 0 to 700 bytes with one split each, and
+   three FIPS examples.
+2. Can the accelerated path run on a CPU without the instructions? The choice is CPUID leaf 1 (SSSE3, SSE4.1) and leaf 7 (SHA).
+3. Is pairing each run with `none` in the same block a fair measure of added CPU?
+4. Does the adaptive result hold on a CPU **without** the SHA instructions? No evidence says so: with portable hashing it is over the limit.
+5. Is `immediate` really unable to reach 30 %? The argument is in the A2-F1 root cause report.
+6. Would bare metal change the ranking? Not measured.
+7. What makes a Python process that repeats captures grow from 36 to 45 MiB in an hour (A4-F6)? The trigger is not established.
+
+## Adversarial self-review
+
+| Challenge | Answer |
+|---|---|
+| The gain depends on the CPU | True. The 28 % for `adaptive` holds only where the instructions exist. A4-F4 is therefore closed only for such CPUs |
+| No ARM64 or Clang build was run here | True. The code is guarded for x86-64 and GNU-compatible compilers. Hosted CI has to confirm both |
+| A planted defect might go unseen on hosted machines without the instructions | True for three of the five. They are reported there as not applicable, not as passed |
+| The prototype figure for producer-side commit looks like a pass for `immediate` | It is not. The writer sees records later, so it is a different policy and is not in the product |
+| Smaller Python batches look like a free improvement | They are not. In bursts, `batch:8` has about twice the p99.9 of `batch:64` |
+| The same agent wrote the code, the tests and this text | True. That is why independent review is still required |

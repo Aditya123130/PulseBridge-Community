@@ -472,3 +472,235 @@ defect sets ran on a quiet machine.
 | `c/verify-1-interrupted-shutdown/head.txt` | 82 | `3029c42110c3dcc709b65afd04d17cceefa1aeaeb49d89ae8aed420b4c5ff0c1` |
 | `c/verify-1-interrupted-shutdown/load-now.txt` | 73 | `98360b6e091dc566621e1b3c3338970bc47f09bdc9447a5f5ff5930028892721` |
 | `c/verify-1-interrupted-shutdown/status.txt` | 0 | `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855` |
+
+## Upstream-assisted campaign: verification of `f9fdfc8`
+
+Code commit `f9fdfc834ee41a84b5050b318dd632c2535b3baf`. The verified source (`u/verify-1/diff.patch`) is byte-identical to the commit.
+Script: `scripts/u_verify.sh 1`.
+
+| Step | Result | Skipped |
+|---|---|---|
+| ruff, pyright | clean, 0 errors | — |
+| Full suite, 126 modules | **1,479 tests, 0 failures, 0 errors** | 0 |
+| Engine sanitizers | ASan with UBSan, and TSan: 169 contract tests each, clean; planted faults reported (1 of 1, 2 of 2) | 0 |
+| Runtime sanitizers | All programs clean over 60 rounds; address, thread and undefined controls detected | 0 |
+| Planted defects | Engine **88 of 88**, runtime **32 of 32**, serial **30 of 30**: 150 detected, 0 missed; the unmodified control passes | 0 |
+| Engine coverage | 753 of 765 lines, 627 of 692 branches | — |
+| Hosted CI, Clang, ARM64 | **Not run** for this commit | — |
+
+Five planted defects are new and cover hashing. Three of them need a CPU with SHA instructions. Elsewhere the tool reports them as not
+applicable, which is not a pass.
+
+### Endurance, one hour
+
+`scripts/u_endure.sh endurance 3630`, all six runs at once for 1.01 hours, judged by the unchanged `tools/endurance_criteria.py` (E1: upper
+bound of the memory slope below 1 MiB/h after 20 % warm-up). A 60-second trial came first; a wrong check in the script was corrected
+between two trials (`u/trial/`). The latencies below show stability while six runs share the host. They are not performance results.
+
+| Run | Captures (cancelled or killed) | Records written | Memory slope, upper bound | E1 |
+|---|---|---|---|---|
+| Native `immediate` | 122 (13) | 8,539,577 | 0.0001 MiB/h | **PASS** |
+| Native `colocated` | 122 (13) | 8,539,506 | 0.0014 MiB/h | **PASS** |
+| Native adaptive (64, 2 ms) | 122 (13) | 8,539,574 | 0.0011 MiB/h | **PASS** |
+| Native `batch` 16 | 122 (13) | 8,539,587 | 0.0019 MiB/h | **PASS** |
+| Capture cycles in a Python process, native engine | 1,526, and 169 kills | 2,880,175 | **12.6 MiB/h** (slope 9.8) | **FAIL** (A4-F6) |
+| Capture cycles in a Python process, Python engine | 1,529, and 169 kills | 2,836,588 | **1.21 MiB/h** (slope 1.01) | **FAIL** (A4-F6) |
+
+- **Records:** nothing was refused or failed in the four native runs, and admitted = written + discarded in every capture. Only cancelled
+  captures discarded records, 535–616 per run. All files verified, and every killed capture recovered to an unbroken prefix.
+- **Resources:** threads and descriptors were constant. Highest queue depth 65–71. Shutdown took at most 3.1 ms.
+- **Latency and writer:** median CPU per event and offer p99 changed by less than 1 % between the halves, except adaptive's p99, which fell
+  from 67 to 61 µs. Longest waits: `immediate` 20.3 ms, `colocated` 6.8, adaptive 4.3, `batch` 16 21.6 ms.
+- **Adaptive state:** 939 target changes in every 30-second capture, almost all in its burst part, constant over the hour.
+
+### Why the capture cycles fail E1 (A4-F6)
+
+The resident memory of the native cycles moved in steps of about 3 MiB up and down, stepped to about 44 MiB after 30 minutes, and rose by only
+0.4 MiB after that. Three follow-ups (`u/leak/`, `scripts/u_leak.py`, `u_leak2.py`) separate memory in use from memory held:
+
+| Follow-up | Memory in use |
+|---|---|
+| About 1,300 short captures in 8 minutes: `f9fdfc8`, `f42f154`, one allocator arena, Python engine | Flat in all four at matching states |
+| The endurance mix with kills, 7 minutes, 3 seeds each of `f9fdfc8` and `f42f154`, 2 of the Python engine | +9 to +30 KiB over 162–179 captures; the same for both libraries |
+| Allocation trace of 116 captures | Small. One item grows with every opened client: a named logger that is never released (A4-F7) |
+
+- The native engine itself does not leak: its four direct runs are flat over 8.5 million records each.
+- Live memory explains well under 1 MiB per hour. The rest is memory the process holds but does not use. The step to 44 MiB was **not
+  reproduced** in the shorter runs, so its trigger is **not established**.
+- The previous library behaves the same in the follow-ups. It was not run for a full hour, so an effect of this candidate is unlikely but not
+  formally excluded.
+- The hour was **not repeated** to look for a better result, and the criterion was not changed. **E1 is not met for these two runs.**
+
+### Not reproducible from the repository alone
+
+The measurement scripts and raw rows below are in the local evidence store, not in the repository. The hosted runs of earlier commits
+keep their logs on GitHub for a limited time. Small file reads were made on the machine during some measurement runs; no builds or tests
+ran beside them.
+
+### Scripts and evidence files
+
+| File | Bytes | SHA-256 |
+|---|---|---|
+| `scripts/u_after.sh` | 376 | `a19a4eb2619b79e92b15b92ddda68d14cee6ae62f83db1f2d16d6044b6602cae` |
+| `scripts/u_apply.sh` | 945 | `cfabdbd534c8a934ee8f41f74d0a38a981c8074f80d545797f772347a2c18258` |
+| `scripts/u_attr.sh` | 1,749 | `f37e3d1d831d808ac114b4dd2691059744873f99ef5d664523f39b0ae6a2b6c8` |
+| `scripts/u_closed.py` | 1,976 | `4d05060da79d957eff9d5ddf5c989c5a9a3856eff6581de211c42ac86ddedaf7` |
+| `scripts/u_closed_eval.py` | 863 | `c750e25f33f9e0f3ff3bae4147c2dce9befc168d805403c31b243602a38f26fb` |
+| `scripts/u_commit1.sh` | 1,332 | `ba217d50e31c7d2d11ba6db4327bf525d4cef031a00ee577a5434e4f338ffc85` |
+| `scripts/u_commit2.sh` | 501 | `6c1c3bc0ab5fe7e4821ae4eafd6acafb555d3a85b867c8f1f2b7642607bf29b2` |
+| `scripts/u_docs.py` | 8,520 | `90a0451fb56e7dab0c454ee47fc00ab5d141c33f39d1e6f14fa2eaa3744af0f7` |
+| `scripts/u_edit_endure.py` | 409 | `e264e6bfa58a4531c8fc5c47324f3bc963a7cc48c49c262ddaac408bfc32fb97` |
+| `scripts/u_endure.cpp` | 5,012 | `a82546ff50217ce838110f63c69174d55505f39147964f30ff4f144dbd545ca7` |
+| `scripts/u_endure.py` | 2,443 | `5a95989635ec26a41d65b4996e08d2fc649e8b2133196a8c33632c34a6b43382` |
+| `scripts/u_endure.sh` | 1,393 | `ed4b84355acf5d7d9e774801efd6280d4545f824937c03ef0872532435662843` |
+| `scripts/u_endure_sum.py` | 1,670 | `3b49ff2a21200afde43513b1c7a4e905c170847d21870e3b7699e8bbb493a9b5` |
+| `scripts/u_extra.sh` | 954 | `6719d98f31d6bd646e5f24cdbd9c5db157cacfeee5f3b0066868c04cfb504947` |
+| `scripts/u_impl.py` | 4,008 | `c09960e349916db63809edfb2716fd1f7e6fc8f8ca867c6b6ee3e7f5c9292af2` |
+| `scripts/u_leak.py` | 1,585 | `2850ce439b785e1b060e6c03faa7487c53bd5b5c4c1ab95c15ce2a9fc456b3bb` |
+| `scripts/u_leak2.py` | 2,361 | `eb9c0e214fbde8560a0dbe90f446c0179c6bc4f1a7b20cd4e2550810e7da1853` |
+| `scripts/u_links.py` | 1,123 | `a6ea1265a95d3abf34707dd5c25907ae168805c1488cf9fdb0be1417ca585b0b` |
+| `scripts/u_load.cpp` | 5,270 | `a8785fbf2dbecec98594b243c4a00475105302472bf291abf75a0bad0e618262` |
+| `scripts/u_native.py` | 1,512 | `c61dbc416b16b637113fda9d2b251254efec91a49c82d1b14d4ec4f88d04c0d5` |
+| `scripts/u_native.sh` | 757 | `a70e01a261cc1723a7824c415d9f050e50464f560febcbcd30edc5ef8f659abd` |
+| `scripts/u_native_table.py` | 1,266 | `3e76c02ac142d4e8c91aac8e7eff3dcb582fc85bbb8afe12e61f191cad325de1` |
+| `scripts/u_outcomes.py` | 757 | `dbf9de17383c74b75c6fc4c5a720a818fc7a3bf3c380d28bfab4d31eccdc1141` |
+| `scripts/u_phase.cpp` | 4,417 | `fe0e6afd4645b517147911811a61c119ca9ac7a6ce99ead9264f75b8a195c6ba` |
+| `scripts/u_phase.py` | 2,583 | `9da2d1af3d500b9aa6b3d5b42bc39f49e29ef759711b585888d4374adc660a5d` |
+| `scripts/u_phshort.py` | 946 | `aafd4ba7e7ec4b2696df1f691f125089ee51a9c9098d1c1d45cd53a352fe5507` |
+| `scripts/u_pins.sh` | 449 | `e3af769d18db7cc7237c7178d32eacac3a9eaad4c68a00e1ddc9b1d39774731e` |
+| `scripts/u_proto_patch.py` | 6,245 | `c2a7bd4ea7dbeb0f81f6c56b3c19a59a3cb1bb607234c55580980937091423ec` |
+| `scripts/u_py.py` | 2,473 | `c926cf7cf9a393062e9a631d069890ed716e83181b59a81d0108715e6230ee72` |
+| `scripts/u_py_eval.py` | 2,030 | `164a8f0b408ee500347fd585d2047eaedd0c8523d141888a7c1ab4392b322f70` |
+| `scripts/u_read.sh` | 996 | `b8cdafbf69a36433cc0ad73b9a62ba549624e9262bac49ca87264ac074bafa1e` |
+| `scripts/u_run.sh` | 835 | `6e798a2e73a1bed5d8b6863d7b527d48f102ef957146661685832b70f6c46b18` |
+| `scripts/u_sha_patch.py` | 4,041 | `2cb2693095027425011f4e37ebf22c02b2c77efd3f04c20fdd71e2a65ab33b99` |
+| `scripts/u_sha_test.cpp` | 1,065 | `ea94b06ec95af5a8ef501def2671d12a87527cdf602d09728fe14b971302a07a` |
+| `scripts/u_short.py` | 882 | `feac55c099cc20e0a7b2750b0b9ecb68a84d1baf1fac912ceb4e2d3bc6ae1347` |
+| `scripts/u_verify.sh` | 1,174 | `3dfa0a4752a797fb0bd444651b8f1da81db0d31d1ca0c045fc685a5868aac9b2` |
+| `scripts/u_verify_capture.py` | 1,256 | `41152022fe0ea2f5f169dd5791c5929f1c3a6c2b756e57252c27956575b2eb7f` |
+| `u/PLAN_CONFORMANCE.md` | 2,296 | `e947a54545b67f5667bdc64ed46ef722507e90c4fd5a81309daf81a7db4d726c` |
+| `u/PREDECLARED_RULES.md` | 2,090 | `1c84a985d16d9267188c81d2909e70542322b2682be70b963bc844c7eadfc97b` |
+| `u/candidate.txt` | 41 | `619fc0e6354a5bb9a57b395cd3c6c531ac2c707f8d7adbad2b4c90bf68ca50c4` |
+| `u/closed/campaign.jsonl` | 111,212 | `e36784db44338f77ad856db6ab86472b4595a1d0404aae7465c41595930d9043` |
+| `u/closed/final.txt` | 1,031 | `d8ed0ac22c9e928ae831936f1ec3d81905131776bf04b1df4e5437c3e27c1919` |
+| `u/closed/log.txt` | 434 | `7cc5f032c640a6ab4954752200eb41f3cd80d89dbbfa7fff3ceff5d73c1fd52e` |
+| `u/closed/pilot.txt` | 1,045 | `6421cfe97ff63a2ac56a461a5b286d0d9410909168264c696c4d154495011e1a` |
+| `u/closed/trial.jsonl` | 5,557 | `e71da3a01e216e2f7f89ef53ac0b4bb3acbed0193216ccec3bcca911936087e3` |
+| `u/endurance/adaptive.e1.json` | 722 | `51ff23f170ad0ab4b6822c0243fd588d50c74b42a1791c41a250df046826ee6c` |
+| `u/endurance/adaptive.jsonl` | 63,542 | `8056a43413576c6fe3eb89fe85616068258d7705ee917a41c712734e06895033` |
+| `u/endurance/batch16.e1.json` | 735 | `120e2cb47255a9bc2f16df31f677286f869ac7436d1c2afe1136538826700ad6` |
+| `u/endurance/batch16.jsonl` | 63,200 | `6f73f973f4b1baeee41cbf2c954284d2033c15862fc50e7c10f787bf9cab4d1e` |
+| `u/endurance/build.txt` | 272 | `3727c1e1fa9077c6c91b3d7c837478d8113825e8a4d22f17743f9c6604474317` |
+| `u/endurance/colocated.e1.json` | 720 | `36d256c1c920c9092ab19f3a6ffd29c282abf052287626301d6ea09d9e661dd6` |
+| `u/endurance/colocated.jsonl` | 63,078 | `9bfe09c1db65a4d774102bc122e458683672f97e806fbf268802a891306942f4` |
+| `u/endurance/cycles-native.e1.json` | 801 | `e6ad3f3ec1db371af5ad9ef29cc0bdf5cd0323d9b1ce09cb17ba02a5fb6ae9f4` |
+| `u/endurance/cycles-native.jsonl` | 14,702 | `d55187831e4d93c25cb6a137b6f1b4793e986f86d49d0c26339565bb3b370457` |
+| `u/endurance/cycles-native.txt` | 321 | `a6f063e5ca4fc4a188cbed75e325d61468720ffbb7576d30c2e5f9001f69a3a7` |
+| `u/endurance/cycles-python.e1.json` | 799 | `2f928afa22874cb87299a8707c972b648d433501d1b1b1b9298d4b4dc021c7ba` |
+| `u/endurance/cycles-python.jsonl` | 14,701 | `b3614b8967c6fc8490b5135308274c1d673d322acfe6aa5eaff060b277211ba5` |
+| `u/endurance/cycles-python.txt` | 321 | `69e7037e6c8997c735e9f35ebb85814c1d132317a674d7377a0077a960453891` |
+| `u/endurance/environment.txt` | 324 | `ae7048e832f79335718864d886912cf129a4d3b9405091ef29f1ad522315aeb1` |
+| `u/endurance/immediate.e1.json` | 720 | `8ef3e941e0510a1ffb4c43bd7d3f628c13c4453a50836d587b9ca89533546e14` |
+| `u/endurance/immediate.jsonl` | 63,331 | `44c0fb7ebc8cfa3e18a5251ed6ff95d9c2aa4dbd271a1da932a517802e65c317` |
+| `u/endurance/policies.txt` | 7 | `7a2a9c7be9c2c52b37ef239890ec1e600d912368f4bbf61818a3e38601cf1a5a` |
+| `u/leak/mix-base-1.jsonl` | 5,082 | `8d9bfde4b5ab08d256f8667263a793914d6ad081f2254c36ce011ecaf8bc16d0` |
+| `u/leak/mix-base-2.jsonl` | 4,915 | `bf0fd255777f1ccb1fd48105b49c37d49a31e801815862677cc6dbfd58276f8c` |
+| `u/leak/mix-base-3.jsonl` | 5,081 | `7db4828b053b4fec9583103a539789dcfbc401109805f4183b99f9bee84f2efa` |
+| `u/leak/mix-candidate-1.jsonl` | 5,082 | `331f51f34ee28c0ef7919ad2d291036e1d6cc075546adeb56f90858c08c746c6` |
+| `u/leak/mix-candidate-2.jsonl` | 4,915 | `1850286e1567ad3cdd0ca1a7120a2582344efd6fd74d55c488f147851353805f` |
+| `u/leak/mix-candidate-3.jsonl` | 5,081 | `a18a6894f12c1d5ba9aac852e56e6b82e26f44ffa4ce9424ffc35980a774e72f` |
+| `u/leak/mix-python-1.jsonl` | 5,050 | `b522ea5d6feccf7f7f986d7a60bced59800e6695f776e930afdcba21d4ef49d1` |
+| `u/leak/mix-python-2.jsonl` | 4,884 | `b4093216aaf0879ee3e2aa6a1c90dadcbab309a15c061e3a2e57eda6f897936d` |
+| `u/leak/native-base.jsonl` | 11,925 | `fa8316b4e94f425cbe7e2eb8706d75c8558ede6447c9c84975d8b2dd36e6178e` |
+| `u/leak/native-candidate.jsonl` | 11,916 | `9d89731b39d8d4859cbdbeebc63e9f950a4ab33f4616648f0df150fc5b93b8ca` |
+| `u/leak/native-one-arena.jsonl` | 11,976 | `8582cb77f8ee814b2ed14aed5098af26d9ffb8d2dd12a5918670eb72d08d35e5` |
+| `u/leak/python.jsonl` | 11,900 | `0711d5eb0e6d5021079189775ff969992e863305cb93feccf8ee67c278ac21a1` |
+| `u/leak/trace-native.jsonl` | 4,863 | `27638476b023123367872e481c7ba73fcd8d895cbaae82eb0d5adacd9b55bb2a` |
+| `u/leak/trace-native.txt` | 1,646 | `6a1cecbd28b86a8c6a4eae0df1b6eee83f5353314de525aa1804c3434860489d` |
+| `u/leak/trace-python.jsonl` | 4,859 | `8ae0f28e3f1622274a21969380c6cf5e92514eec3338f68db3e582f0753cba83` |
+| `u/leak/trace-python.txt` | 1,522 | `c25602d5bca957c6ad616cd17304e6c221bfdf52f920d0fd2fcb1cee92e51e97` |
+| `u/native/candidate.jsonl` | 275,655 | `cd7255a127fe53ef9f74a2f89e076ebc3aa9ed7e955d794d8be7ffdcd0502a9e` |
+| `u/native/candidate.txt` | 21,005 | `5467405cb27fd975b476e885b77e30eb8c7bf257c67d7d760a870a1034321aa6` |
+| `u/native/pilot0.jsonl` | 55,069 | `1a3e449518f17581cacd7c90eea1cd3b103b8dcf8860471f512186ccf7492196` |
+| `u/phase/candidate.jsonl` | 130,577 | `5c91c77d14eaa793d29756192b9484c530f9d6807b0bcf21e9f4f7560160ed60` |
+| `u/phase/candidate.txt` | 18,272 | `af22a65c107a038027696273421b88d06dcf884ec95dcacd0beefbbbb3d28903` |
+| `u/python/campaign.jsonl` | 311,314 | `ce6b60b8c598aebb194ecfed5febdf646207093915bfe59eba363a765fa66887` |
+| `u/python/final.txt` | 9,508 | `95a996fb099d7867ab91bccb3f606a3a8d93598a70c40ad5736ff561d114e86d` |
+| `u/python/log.txt` | 157 | `2cbd35af4380475dab4d2d87ee8eaeb7831c44e45c1ecad231760c8bcd3cdb74` |
+| `u/python-trial.jsonl` | 40,869 | `4f199a8840f8aad00a322f6cd0d677cfbcab41d230bb799d3a9b727bf57dc3ea` |
+| `u/trial/candidate.jsonl` | 55,123 | `a5cc122515239b4de1dceed9d6c35d56c7ccb48064cbc6314170f9dc89f3eaa2` |
+| `u/trial/candidate.txt` | 21,005 | `575f9f6431c53ff2eb5befc49f727d847004eca37bc2daa685bafa86c52a3b67` |
+| `u/trial/endure/adaptive.e1.json` | 404 | `8ef4372ad29d68a4ec7dd541b98927a62c4b4b3e9f01790668638f2d33f366dc` |
+| `u/trial/endure/adaptive.jsonl` | 1,681 | `9c69c3e3265e6d3d51bbc0bdf160cc96377179d281d94b3e4069a6b4b7a0af29` |
+| `u/trial/endure/batch16.e1.json` | 416 | `3e2c011816e319c00b648b0537a4631ea082ee16ebe8c0085a19cf5a0531009b` |
+| `u/trial/endure/batch16.jsonl` | 1,672 | `310bd7a6d5456accaf5eb3f5dd1e2156c08ed0339476045b32274d97caf48639` |
+| `u/trial/endure/build.txt` | 272 | `3727c1e1fa9077c6c91b3d7c837478d8113825e8a4d22f17743f9c6604474317` |
+| `u/trial/endure/colocated.e1.json` | 405 | `1c57d89afcfdbcb4e6238e79f9c0aad94dd0363d5178680cc7af3c731f5c19ae` |
+| `u/trial/endure/colocated.jsonl` | 1,669 | `b7764d644fa95ebafa4fd1dc442afa2a1d655dbe33edfb9a706930b7f4c528a3` |
+| `u/trial/endure/cycles-native.e1.json` | 422 | `0ef9bb27b559bcb7dbb177f0b0f705afa6d36367c528affc98b6a3602cc76477` |
+| `u/trial/endure/cycles-native.jsonl` | 594 | `a14e3ff3bd46990bdd0a1a3a98594d9a1bfbaba713060dad43eefeff788e3b1f` |
+| `u/trial/endure/cycles-native.txt` | 311 | `9ad963f2b1373b50e361ae17191305884763c9d0db575925952d3669cd290017` |
+| `u/trial/endure/cycles-python.e1.json` | 422 | `d9a9023468c0b1de628d97c950b710d7c24cf1fd3fcddd8535c7390544dc8343` |
+| `u/trial/endure/cycles-python.jsonl` | 594 | `505f63afe1afd76b0465bc091333c6005adf9ed1d86afda2795fb4434e9dc830` |
+| `u/trial/endure/cycles-python.txt` | 311 | `32355a28e6b9ca9f523ab11b5f6f3b671b22f7a9d32e25aa012c500cf8867b6e` |
+| `u/trial/endure/environment.txt` | 324 | `9b37757fb222bba4f37a0ad6bb6a067eca22241748683b874450a9ac50902879` |
+| `u/trial/endure/immediate.e1.json` | 418 | `10f8af78b71ae0bee140c08b6c57a218439abff5639492194df431cb8f4d915e` |
+| `u/trial/endure/immediate.jsonl` | 1,675 | `fc04ff6a4889ffcd655e07765e66a4108684e4b25257b67b818b032caa0f30d8` |
+| `u/trial/endure/policies.txt` | 7 | `7a2a9c7be9c2c52b37ef239890ec1e600d912368f4bbf61818a3e38601cf1a5a` |
+| `u/trial/endure-1-harness-errors/adaptive.e1.json` | 204 | `113587f42e405b502453d07db047e81ce886dcefee1c369bb6f5188db2d0da47` |
+| `u/trial/endure-1-harness-errors/adaptive.jsonl` | 1,756 | `470b93b8c5da5fdc2d1c45801c1dfa83b15461f3c6a87fd7f97d28238e9728fc` |
+| `u/trial/endure-1-harness-errors/batch16.e1.json` | 203 | `6183b6e2d984f1eae40cc5aab7ee3a4c558a2f4b168cd20165fc5f9200b3c516` |
+| `u/trial/endure-1-harness-errors/batch16.jsonl` | 1,744 | `b1e0bfcdbfd28b6ff4789d48047b6897c2475ed0e4c8806a9c12c8b2572ff18b` |
+| `u/trial/endure-1-harness-errors/build.txt` | 272 | `3727c1e1fa9077c6c91b3d7c837478d8113825e8a4d22f17743f9c6604474317` |
+| `u/trial/endure-1-harness-errors/colocated.e1.json` | 205 | `40a2de2bcd566cf856a7dd1de6e09fc2cb719e4e57865e93897fa19ad9c6a283` |
+| `u/trial/endure-1-harness-errors/colocated.jsonl` | 1,740 | `a2af53ae624a617ae40ba72028677d4f6d519006db43701c34174226e380e387` |
+| `u/trial/endure-1-harness-errors/cycles-native.e1.json` | 245 | `d107e98a70295d84dcee62bb700f0a6b06646f25725ae067d6d151d4524ff89b` |
+| `u/trial/endure-1-harness-errors/cycles-native.jsonl` | 547 | `9116a8185868d1ffc8f1ef5b08cf357042264a81cb1460df13ffdfaade5a9a87` |
+| `u/trial/endure-1-harness-errors/cycles-native.txt` | 1,087 | `3473288db3e347a88a7a5bb1e208ad119661ba1951dea1f600a436bb5360f4d2` |
+| `u/trial/endure-1-harness-errors/cycles-python.e1.json` | 245 | `b27faaeaeea07d06822dd0318d2455f4ae45a330a8579ed7a0885fe61bd30708` |
+| `u/trial/endure-1-harness-errors/cycles-python.jsonl` | 547 | `318e971b4483cf4e65d1eebd2c5ddcec75231d7351499ab4a50647cfb01dc715` |
+| `u/trial/endure-1-harness-errors/cycles-python.txt` | 1,087 | `3473288db3e347a88a7a5bb1e208ad119661ba1951dea1f600a436bb5360f4d2` |
+| `u/trial/endure-1-harness-errors/environment.txt` | 324 | `16b8633541e8a08e5dd610cb9d79f8fd7db45d37b544b9eeba21278749e7d8aa` |
+| `u/trial/endure-1-harness-errors/immediate.e1.json` | 205 | `7392f745e3dba322994256091b9afe0bda6e98ad5275042a1106243fa96ac8e8` |
+| `u/trial/endure-1-harness-errors/immediate.jsonl` | 1,745 | `f5dc4018fa4c4dad6be9b5f22b1023a3a133431253544dc6775381b44576e23d` |
+| `u/trial/endure-1-harness-errors/policies.txt` | 536 | `cb60790885cb3da3e20c06e9ec223a64dc4beff87b23336e89177cb5bc99f9d9` |
+| `u/trial/phase/candidate.jsonl` | 26,066 | `00271291d096971ade31ec74e99c6bce2566e124a9f0c50020423fc87ad626b8` |
+| `u/trial/phase/candidate.txt` | 17,802 | `8d8b27ca4eb6c11854aae3a658fca781a4d1547a6554cebcf422a496242259c0` |
+| `u/verify-1/diff.patch` | 10,131 | `66be6d67ef97d233971105e28007864cea70f44f0b1025cf284e09eb9dc68d36` |
+| `u/verify-1/engine-cov.log` | 1,579 | `46564a12a9d86f85d6c6d8d45920b4e72830352adc8fdef028b894a581af7157` |
+| `u/verify-1/engine-defects.log` | 11,085 | `80f4507982e0ebb8fe602760bb8891ec63a1d71f4f1ab28683f93fd926d46962` |
+| `u/verify-1/engine-san.log` | 1,729 | `3500c0540fdcadad1c6efec1cc53fd6d6e3c904d9a0462d227de0495556c44c5` |
+| `u/verify-1/gate/pyright.txt` | 37 | `6d88a1b220adb7a3d62092b6e38431f0b3fe8babe9864fab90e5849766260332` |
+| `u/verify-1/gate/ruff.txt` | 19 | `82b3e6a6c090a57601d22943bd23fca9218d1031dbe5a7b754092f9a156b4f18` |
+| `u/verify-1/gate/shard-0.log` | 887 | `51c893adb8d5acf6c2d0f18215ee8c7b0ef03bd62e4c56a4329b9553cef14966` |
+| `u/verify-1/gate/shard-1.log` | 530 | `fb02f842e1cfccbae085851d3d5944dcc538dfd2536ef17dd6ca98e3c0cc5a42` |
+| `u/verify-1/gate/shard-2.log` | 2,148 | `727831c22ba4fa10935338c62981b1e5cd91a880e889c39ebb9b5f1e3da4af1c` |
+| `u/verify-1/gate/shard-3.log` | 687 | `de0ae14b828fb512e6bd1248dfa144f5aae2bd778d5e7963752cb4e72146dfc0` |
+| `u/verify-1/gate/shard-4.log` | 546 | `c54e3845aaa34cd4be11d19835a9ea8acea56521bf0ec4af303348a5e00c13d1` |
+| `u/verify-1/gate/shard-5.log` | 1,581 | `d54f33823eded3f43dc4beff062f589faf374b210be871284772fa510b6039e9` |
+| `u/verify-1/gate/source.txt` | 109 | `e955095cd841d94017005045e956aa05f5dd7c428d701655437d3de6661024fa` |
+| `u/verify-1/gate.log` | 253 | `7d99a7c7beae6d13552eac223a00c439cca73c063501730edd763b6bdcaa7a51` |
+| `u/verify-1/head.txt` | 41 | `443c63a55a5db603a16f8a6ecb5e39ffa93509752c876db2fb849b89f8a054a8` |
+| `u/verify-1/runtime-defects/defects.json` | 22,144 | `1e293d620ea22aca030240bffe4ebd9ff524a0e9663e491dbe0266b52cc9d8a7` |
+| `u/verify-1/runtime-defects.log` | 23,186 | `3b1853e65469d49ed9aaecabcc1312576d8f2f01eab73064ef8ded51810e15ca` |
+| `u/verify-1/runtime-san/asan-allocation.log` | 13,884 | `4891742a492c285e240b28e6fc4d40bcd471be48f0126632f6c892df8fd283df` |
+| `u/verify-1/runtime-san/asan-check.log` | 545 | `835065b7f5b668da6951c2bd02a200e2f13831436ff3c196fe606759a8b7da4a` |
+| `u/verify-1/runtime-san/asan-consumer.log` | 36 | `635b73451b729671521b1ac8ad7b6fd152bbfdc5b618e286324803c0aafa7849` |
+| `u/verify-1/runtime-san/asan-program.log` | 1,124,291 | `1e56a899da2d8afeaf5ab03a9702ff2db61f0c8e8af0193d96c3675e37be12be` |
+| `u/verify-1/runtime-san/asan-serial.log` | 363 | `362ec4b56c457d807f72178ce07a53ac4e1ccaa8ceb090bb1bae5022c0eb2f49` |
+| `u/verify-1/runtime-san/asan-serial_differential.log` | 28 | `ef359f95b2055555a9c043699d33406ff07a6fe7486ef4a0e3a1ec101eba6505` |
+| `u/verify-1/runtime-san/asan-tests.log` | 432 | `e33d1fc90ae39d101680e8dc7eb43507f36e88d08f5aaad16f856cf811ec142e` |
+| `u/verify-1/runtime-san/control-address.log` | 5,347 | `9d28a829a29223e048e59fb946ce010d213692610fd4a12bfd4f4a83380fd7b4` |
+| `u/verify-1/runtime-san/control-thread.log` | 9,949 | `1c17dd002812bca4991b9d6071683e86421c83be42b92d260e850336ece10b52` |
+| `u/verify-1/runtime-san/control-undefined.log` | 1,806 | `ff06d2f8026620e0fc6e490787d55c3654c9094352f3b9e6d6be4ec72cbf954f` |
+| `u/verify-1/runtime-san/sanitizers.json` | 595 | `0050dbeed556004a171a086709812791531bb88a723084d903c216cf3876f176` |
+| `u/verify-1/runtime-san/tsan-allocation.log` | 13,884 | `ff2ca77a316373157095b139b5f055de99362fe150837f961e23413f74c6f004` |
+| `u/verify-1/runtime-san/tsan-check.log` | 545 | `6057bfb86bc4300be27613c18ff0487e76be3d35bc1b1997494fdc02a2c88fc8` |
+| `u/verify-1/runtime-san/tsan-consumer.log` | 36 | `635b73451b729671521b1ac8ad7b6fd152bbfdc5b618e286324803c0aafa7849` |
+| `u/verify-1/runtime-san/tsan-program.log` | 1,124,289 | `9892fbfb89244e09802d9ee182f7b2dd33aaac65f9fa226386ff5a1d1e74977f` |
+| `u/verify-1/runtime-san/tsan-serial.log` | 363 | `66ff808e3d334013a06f92a67493bbac7cd1b7740248e1451c30a95907450225` |
+| `u/verify-1/runtime-san/tsan-serial_differential.log` | 28 | `ef359f95b2055555a9c043699d33406ff07a6fe7486ef4a0e3a1ec101eba6505` |
+| `u/verify-1/runtime-san.log` | 3,678 | `d0feed008c64d4b95699e504f0a4c537d2fe98ddcd0fa2e6ee09b9527996dbb9` |
+| `u/verify-1/serial-defects/serial-defects.json` | 15,297 | `d7ffe5b001ed56696f6b63ff055d26f40025b5c8123e433bb4f6518c5f673129` |
+| `u/verify-1/serial-defects.log` | 16,306 | `89ac2d37dbfbef839f75019dec2965c57b277cabb8cf5db76985552f4e54f1a0` |
+| `u/verify-1/status.txt` | 110 | `d167339d8da42c063526de9cbe8b75a6e1f55a72bdc7501a410755986e2c3d8a` |

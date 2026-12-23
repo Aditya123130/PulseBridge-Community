@@ -90,3 +90,38 @@ up to 63 records, against 0.3–0.6 ms for `immediate`. **A4-R1 is not mitigated
 
 In the closed loop, voluntary and involuntary switches per event are unchanged for every policy except adaptive (2.52 voluntary,
 was 2.36).
+
+## Upstream-assisted campaign: A4-R1, long `colocated` waits
+
+Five blocks per case on `f9fdfc8` (`u/native/candidate.jsonl`, `u/phase/candidate.jsonl`). Every capture was complete and nothing was
+refused. The table gives the range of the longest wait over the five blocks.
+
+| Load | `colocated` | `immediate` | Main cause of the `colocated` wait |
+|---|---|---|---|
+| Idle for one second, then records | 0.3–0.4 ms | 0.2–0.5 ms | — |
+| Paced, 200 to 8,000/s | 0.2–2.2 ms | 0.3–0.5 ms | Occasional delay on a shared CPU |
+| Producer busy all the time, 3,000/s | **2.3–17.8 ms** | 0.3–2.7 ms | The policy: writer and producer share one CPU |
+| Producer busy all the time, 10,000/s | **5.0–6.7 ms** | 0.4–0.5 ms | The policy |
+| Contention that starts and ends (3,000, 10,000, 20,000/s, back to 3,000/s) | 5.6–6.6 ms during, at most 0.3 ms after | 0.4–0.7 ms | The policy; it recovers at once |
+| 32 busy processes on 16 CPUs | 4.0–4.9 ms | **10.7–10.8 ms** | The host's scheduler |
+
+- **Architectural part.** While the producer never sleeps, the writer has to wait for its turn on the same CPU. The 4–7 ms fit the
+  scheduler's time slice at 250 ticks per second. `immediate` does not have this wait, because its writer runs on another CPU.
+- **Host part.** On an overloaded host `immediate` waits longer than `colocated`. That delay is not caused by the wake policy.
+- The 17.8 ms is one block of five and is kept. No cause was isolated.
+
+**A shorter scheduler slice** for the writer (0.1 ms, isolated prototype, Linux 6.12 or later, no privilege needed) was measured in the same
+blocks:
+
+| | `colocated` | With the short slice |
+|---|---|---|
+| Longest wait, busy producer, 3,000/s | 2.3–17.8 ms | 0.3–3.8 ms |
+| Longest wait, busy producer, 10,000/s | 5.0–6.7 ms | 4.0–4.1 ms |
+| Offer p50, paced 3,000/s | 8.8 µs | 22.7 µs |
+| CPU per event, paced 3,000/s | 40 µs | 43 µs |
+| Offer p99 in bursts of 64 | 31 µs | 65 µs |
+
+It shortens the longest wait but does not remove it, and it makes the ordinary case slower for the producer. A single exploratory block had
+suggested the opposite effect on the wait; these five blocks replace it. It is **not adopted**: the result is a trade-off, and it would add an
+undocumented scheduling request to an existing policy. **A4-R1 stays open** as a documented limit: do not choose `colocated` when the
+producer keeps its CPU fully busy.

@@ -104,3 +104,71 @@ workload, pairing and bootstrap as above. Raw data: `c/c7/campaign/`.
   per record in the wake runs). `adaptive` is opt-in and not a default. It was **not** retuned after this result was seen.
 - Not covered: the Python engine was measured under its default policy (D18) and two diagnostics, not in every policy. Resident
   memory was not sampled again: the changes add a few integers per engine and no allocation.
+
+## Upstream-assisted campaign: SHA instructions and prototypes
+
+Status: **exploratory (WSL2).** Rules fixed before the runs (`u/PREDECLARED_RULES.md`); method, limits, pairing and bootstrap as above.
+Pilot of 10 blocks, kept in the data; the rule gave 20 blocks. Highest load at a block start 1.66 (gate 2.0). Every capture was complete.
+Raw data: `u/closed/campaign.jsonl`; scripts: `scripts/u_closed.py`, `u_closed_eval.py`. The measured header differs from the committed one
+only by a removed function attribute; the engine's machine code is identical.
+
+| Policy | `94732a0`: added CPU | With SHA instructions: added CPU | `94732a0`: loss | With SHA instructions: loss |
+|---|---|---|---|---|
+| `immediate` (default) | 50.2 % (49.6–50.5) | **47.7 %** (46.9–48.4): **fails** | 11.4 % | 11.3 % (11.1–11.7) |
+| `colocated` | 24.6 % (24.1–25.2) | **21.8 %** (21.5–22.0): meets | 7.9 % | 7.3 % (6.9–7.7) |
+| adaptive (64, 2 ms) | 31.7 % (30.7–32.1): fails | **28.3 %** (27.8–29.0): meets | 7.1 % | 6.5 % (6.4–7.2) |
+| fixed 16 | 12.8 % (12.0–13.6) | **10.4 %** (9.8–10.9): meets | 1.4 % | 1.5 % (1.1–2.0) |
+
+| Isolated prototype, not in the product | Added CPU | Loss |
+|---|---|---|
+| Producer-side commit, wake at the write points of `immediate` | 12.7 % (12.2–13.4) | 4.2 % (3.6–5.0) |
+| The same with SHA instructions | 11.0 % (10.5–11.6) | 3.9 % (3.6–4.3) |
+| Producer-side commit, `batch` 16 | 12.9 % (12.5–13.7) | 2.8 % (2.3–3.3) |
+| The same with SHA instructions | 10.5 % (9.9–10.7) | 1.5 % (1.2–2.0) |
+
+Fixed 16 had one disturbed block (standard deviation 11.6 and 9.2 points); it is kept, and the median and interval include it. One digest
+of 520 bytes takes 972 ns instead of 4,017 ns.
+
+### Before and after
+
+V8.4 has no `colocated`, `batch` or `adaptive` policy, and its engine was not run in this closed loop, so those cells are N/A. "Original A4"
+is `562561a`/`04e7eba`, "corrective baseline" is `94732a0`, measured in their own campaigns. Only the last two native columns come from the
+same blocks. The Python columns are the default `batch:64:10000` at 3,000/s.
+
+| Metric | V8.4 | Original V8.5 A4 | Corrective baseline | New candidate |
+|---|---|---|---|---|
+| Native `immediate`, added CPU | N/A | 51.0 % | 49.8 %; 50.2 % in the matched blocks | **47.7 %** |
+| Native `colocated`, added CPU | N/A | 24.7 % | 24.7 %; 24.6 % | **21.8 %** |
+| Native batch 16, added CPU | N/A | 12.0 % | 12.6 %; 12.8 % | **10.4 %** |
+| Adaptive, added CPU | N/A | 24.1 % | 31.0 %; 31.7 % | **28.3 %** |
+| Python CPU per event, ratio to V8.4 | 1 (343.7 µs) | 0.838 | 0.84 | 0.842 (no code change) |
+| Python p50, ratio | 1 (128.8 µs) | 1.119 | 1.113 | 1.120 (no code change) |
+| Python p99, ratio | 1 (313.4 µs) | 0.876 | 0.830 | 0.869 (no code change) |
+| Python p99.9, ratio | 1 (403.1 µs) | 0.909 | 0.852 | 0.915 (no code change) |
+| Python late starts per block, median | about 4 to 17 | 605 | 518 | 578 (no code change) |
+| Adaptive target changes, 9,000 admissions at 3,000/s | N/A | 272 | 1 | 1 in each of 5 runs of 6,000 |
+| `colocated`, longest wait, busy producer at 10,000/s | N/A | 6.2 ms | 5.5–6.3 ms | 5.0–6.7 ms |
+| Native throughput loss, `immediate` | N/A | 11.5 % | 11.7 %; 11.4 % | 11.3 % |
+| Python resident memory | 39 MiB | not sampled | not sampled | 39 MiB |
+
+### Open loop
+
+One producer offers records at a fixed rate through the C interface. Five blocks, medians; the longest wait is the highest of the five
+(`u/native/candidate.jsonl`). All captures were complete, with nothing refused. CPU includes the producer's own cost, 18–19 µs at
+1,000–3,000/s without capture. The figures are descriptive; the 30 % limit is defined on the closed loop only.
+
+| Policy | CPU per event, 1,000/s | 3,000/s | 8,000/s | Offer p50 / p99 at 3,000/s | Longest wait, 1,000 / 3,000 / 8,000/s |
+|---|---|---|---|---|---|
+| none | 19 µs | 18 µs | 17 µs | 0.1 / 0.1 µs | — |
+| `immediate` | 82 µs | 80 µs | 73 µs | 39 / 73 µs | 0.4 / 0.4 / 0.4 ms |
+| `colocated` | 43 µs | 40 µs | 48 µs | 9 / 29 µs | 2.2 / 0.6 / 0.4 ms |
+| adaptive (64, 2 ms) | 82 µs | 53 µs | 31 µs | 37 / 57 µs | 0.4 / 1.5 / 2.0 ms |
+| `batch` 16 (2 ms) | 41 µs | 31 µs | 27 µs | 3 / 7 µs | 2.5 / 2.6 / 2.4 ms |
+| Prototype: producer-side commit | 33 µs | 31 µs | 28 µs | 5 / 42 µs | **15.4 / 5.6 / 2.8 ms** |
+| Prototype: writer polls every 1 ms | 48 µs | 32 µs | 26 µs | 3 / 11 µs | 1.2 / 1.3 / 1.6 ms |
+
+- The producer-side commit prototype leaves a record in memory until the next write point, so its longest wait grows at low rates: 50 ms at
+  200/s, the flush interval. `immediate` also writes to the file only at those points, but its writer takes the record at once.
+- The polling prototype uses 21 ms of CPU per second when nothing arrives, against about 0.02 ms for the others. Rejected.
+- Without pacing, the queue holds about 38,000 records under every policy and the longest wait is 6–122 ms. That is backlog, not wake policy.
+- 64 due together: about 9 µs of CPU per event for `immediate`, `batch` 16 and adaptive, and 7 µs for `colocated`.

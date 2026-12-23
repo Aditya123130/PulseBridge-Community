@@ -1,5 +1,31 @@
 # V8.5 stage A4: executive summary
 
+**The upstream-assisted campaign made capture hashing four times faster on common x86-64 CPUs. That lowers the CPU cost of every native
+policy and brings `adaptive` under the 30 % limit on those CPUs. It does not bring the default `immediate` policy under the limit
+(47.7 %), and it does not correct the Python p50 regression. The A4 gate stays BLOCKED** ([decision](V85_A4_FINAL_GATE_DECISION.md)).
+All performance evidence is exploratory (WSL2). Code: `f9fdfc8`, local and not published.
+
+| Finding | Before (`94732a0`, same blocks) | After (`f9fdfc8`) |
+|---|---|---|
+| A2-F1: `immediate` added CPU (limit 30 %) | 50.2 % | 47.7 %: **open** |
+| `colocated` added CPU | 24.6 % | 21.8 %: meets the limit |
+| A4-F4: adaptive added CPU | 31.7 % | 28.3 %: meets the limit **on CPUs with SHA instructions** |
+| `batch` 16 added CPU | 12.8 % | 10.4 %: meets the limit |
+| V85-D22: Python p50 against V8.4 | 1.113 (earlier campaign) | 1.120, no code change: **open** |
+| A4-F3: Python late starts per block | 518 (earlier campaign) | 578 with the default; at most 21 with batches of 8 or 16: **owner choice** |
+| A4-F2: Python p99.9 without pacing | 1.262 (earlier campaign) | 1.248, no code change: **open** |
+| A4-R1: longest `colocated` wait, busy producer | 5.5–6.3 ms at 10,000/s | 5.0–6.7 ms at 10,000/s, one 17.8 ms at 3,000/s: **open** |
+
+- **Research:** the projects, versions, licences and decisions are in the [research report](V85_A4_UPSTREAM_RESEARCH.md). No upstream code was
+  copied and no dependency was added. The design is compared in the [architecture audit](V85_A4_ARCHITECTURE_AUDIT.md).
+- **Found but not adopted:** letting the producer do the hashing and framing brings an `immediate`-like policy to 11.0 %. It changes when the
+  writer sees a record, so it would be a new policy and needs the owner's approval.
+- **Verification:** 1,479 tests, 0 failures, 0 skips; 150 planted defects detected; sanitizers clean; one-hour endurance passes for four native policies and **fails the memory criterion** for repeated captures in a Python process (A4-F6), with no record lost.
+- **Not done:** hosted CI on this commit, independent review, physical hardware.
+- **Later stages:** [recommendations for A5 to A9](V85_A5_A9_RECOMMENDATIONS.md), planning only.
+
+## Corrective campaign (`94732a0`), kept as history
+
 **The corrective campaign fixed the adaptive oscillation and added the approved `colocated` option to Python, and all correctness
 checks pass. It did not bring the default `immediate` policy under the 30 % CPU limit, and it did not remove the Python p50
 regression. The A4 gate stays BLOCKED** ([decision](V85_A4_FINAL_GATE_DECISION.md)). All performance evidence is exploratory (WSL2).

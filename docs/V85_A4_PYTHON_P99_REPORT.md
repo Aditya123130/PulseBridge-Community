@@ -184,3 +184,71 @@ disabling it did not remove the tail. An earlier run (`tail-1`) is invalid becau
 load the p99.9 is better than V8.4 (0.852).
 
 **Disposition: A4-F2 stays open** as a rate-0 regression with a supported cause. No correction was found that keeps the design.
+
+## Upstream-assisted campaign: batch sizes compared (A4-F3, V85-D22, A4-F2)
+
+Same tool, boundary and pairing as the D18 procedure above, rules fixed first (`u/PREDECLARED_RULES.md`). Every value is the Python
+engine with a 10 ms budget. The Python engine hashes with `hashlib`, so the native SHA-256 change of this campaign does not affect it, and
+these runs are also the matched V8.4 comparison of the final candidate. No capture failed or was incomplete; load at most 1.42. Raw data:
+`u/python/campaign.jsonl`; reproduce with `scripts/u_py.py` and `scripts/u_py_eval.py`.
+
+**Steady 3,000 events/s, 12 blocks of 30,000 events.** Ratios to V8.4, paired per block, 95 % CI:
+
+| Batch | p50 | p99 | p99.9 | CPU per event | Late starts per block | Writer wakes per record |
+|---|---|---|---|---|---|---|
+| V8.4 (absolute) | 128.8 µs | 313.4 µs | 403.1 µs | 343.7 µs | 0–47 | — |
+| 1 (`immediate`) | **1.005** (0.998–1.021) | 0.999 (0.969–1.007) | 1.002 (0.959–1.033) | 1.019 (1.018–1.020) | 0–154, median 0 | 0.379 |
+| 4 | 1.121 (1.117–1.129) | 0.952 (0.929–0.966) | 0.990 (0.918–1.042) | 0.934 (0.931–0.938) | 0–12 | 0.182 |
+| 8 | 1.124 (1.115–1.134) | 0.901 (0.878–0.936) | 0.958 (0.912–0.996) | 0.875 (0.872–0.877) | **0–12** | 0.100 |
+| 16 | 1.119 (1.114–1.124) | 0.897 (0.841–0.919) | 0.944 (0.884–0.980) | 0.853 (0.851–0.857) | **3–21** | 0.049 |
+| 32 | 1.112 (1.108–1.126) | 0.863 (0.836–0.886) | 0.918 (0.885–0.945) | 0.840 (0.836–0.844) | 369–500 | 0.045 |
+| **64 (default)** | 1.120 (1.115–1.129) | 0.869 (0.830–0.907) | 0.915 (0.879–0.959) | 0.842 (0.837–0.849) | **547–677** | 0.051 |
+
+**Other loads, 6 blocks each.** Ratios to V8.4:
+
+| Batch | Bursts of 64: p99 | Bursts: p99.9 | Bursts: CPU | Unpaced: p99 | Unpaced: p99.9 | Unpaced: CPU | 200/s: CPU |
+|---|---|---|---|---|---|---|---|
+| 1 | 0.501 | 0.826 | 0.672 | 0.739 | 1.089 (1.070–1.163) | 0.597 | 0.946 |
+| 4 | 0.533 | 0.841 | 0.671 | 0.674 | 1.166 (0.990–1.224) | 0.593 | 0.813 |
+| 8 | 0.455 | 0.816 | 0.668 | 0.786 | 1.066 (1.012–1.130) | 0.603 | 0.862 |
+| 16 | 0.531 | 0.822 | 0.672 | 0.749 | 1.158 (0.908–1.179) | 0.600 | 0.782 |
+| 32 | 0.637 | 0.848 | 0.686 | 0.718 | 1.100 (1.069–1.159) | 0.595 | 0.791 |
+| **64** | **0.384** | **0.390** | 0.662 | **0.538** | **1.248** (1.114–1.332) | 0.597 | 0.792 |
+
+At 200/s no latency difference is clear, and there are too few events for tail percentiles. Resident memory is equal for every batch size
+(39 MiB steady, 36 MiB in bursts, 36–37 MiB unpaced). In bursts all 64 events are due together, so late starts are meaningless there.
+
+### What the comparison says
+
+- **A4-F3.** Batches of 16 or fewer remove the late starts. 16 costs about 1 % more CPU than 64, 8 about 4 %.
+- **It is a trade-off, not a free gain.** In bursts, the p99.9 of 8 or 16 is about twice that of 64 (2.2 ms against 1.1 ms), though
+  still better than V8.4 (2.7 ms).
+- **V85-D22.** No batch size from 4 upwards changes p50: about +12 % (+15 µs) for all of them. Only batch 1 restores it, and it gives up
+  the whole CPU saving (1.019 against 0.842) and the p99 gain.
+- **A4-F2.** Unpaced p99.9 is above V8.4 for every size in the median. The intervals of 4 and 16 include 1; those of 1, 8, 32 and 64 do
+  not. V8.5 handles about 6,900 events/s there against 4,124, so the loads differ.
+
+### Choices on the trade-off curve at 3,000/s
+
+| Choice | p50 | p99 | CPU | Late starts | Burst p99.9 |
+|---|---|---|---|---|---|
+| Keep 64 | +12 % | −13 % | −16 % | about 580 | 1.1 ms |
+| 16 | +12 % | −10 % | −15 % | about 9 | 2.2 ms |
+| 8 | +12 % | −10 % | −13 % | about 0 | 2.2 ms |
+| 1 | +0.5 % (within noise) | 0 % | +2 % | about 0 | 2.3 ms |
+
+**The default is unchanged** (`batch:64:10000`), and an explicit user setting always wins. If late starts matter more than bursts, 16 is
+the recommended value. That is the owner's decision.
+
+### Where the tail comes from (A4-F2)
+
+| Source of delay | Finding |
+|---|---|
+| Interpreter lock | Main cause: without the consumer thread the p99.9 falls from 1,149 to 180 µs (section above) |
+| Writer | A writer that yields every 8 records (`b64q8`) lowered the unpaced p99.9 to 0.622 (0.571–0.697) |
+| Queue | That prototype let the queue grow to 16,226 records and memory to 56 MiB, with a worst case of 13.9 ms |
+| Serialization | `hashlib` holds the lock below 2,048 bytes; a line has about 520, so hashing blocks the other threads |
+| Operating system | Not separated: no kernel tracing on this host |
+
+`b64q8` is **rejected** by the rule fixed beforehand: at 3,000/s it costs more CPU than the default (0.875 against 0.842), and it moves the
+backlog into memory. A4-F2 stays open. The installation still needs no compiler.
