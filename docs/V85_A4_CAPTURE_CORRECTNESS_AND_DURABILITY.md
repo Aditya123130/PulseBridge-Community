@@ -38,3 +38,12 @@ change. A4 changes only when the writer wakes and where it runs.
 The contracts above hold on `94732a0`. No encoder, reader, footer, protocol or sync rule changed. All 260 campaign runs and 84 wake
 runs completed with written = admitted. The suite passes with 1,479 tests, no failures and no skips, and 145 planted defects are
 detected ([manifest](V85_A4_TEST_AND_SANITIZER_EVIDENCE_MANIFEST.md)).
+
+## Architecture campaign
+
+`0fa4bd3` changes where the engine's buffers live, not what it writes. Encoder, chain, footer, flush and sync rules are unchanged. The suite passes with
+1,482 tests, no failures and no skips, and 153 planted defects are detected.
+
+**A4-F8, found by reading, not changed:** the flush deadline is checked after each record of a batch. If it has passed when a `batch` or `adaptive` batch is
+taken, the first record is flushed alone and the rest wait for up to one more flush interval. The delay stays inside the documented bound of budget
+plus flush interval. Correcting it alters flush timing, so it is left to the owner.

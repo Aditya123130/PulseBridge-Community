@@ -1,5 +1,36 @@
 # V8.5 stage A4: final gate decision
 
+**Disposition after the architecture campaign: BLOCKED. Recommendation for A4 closure: NO-GO.** `immediate` adds 48.4 % CPU against a
+mandatory 30 % (A2-F1), and `adaptive` no longer meets the limit with certainty (A4-F4). No design tested satisfies every requirement
+([topology decision](V85_A4_EXECUTION_TOPOLOGY_DECISION.md)). **A5 stays on HOLD.** This is not a release decision.
+
+| Item | Value |
+|---|---|
+| Code commit | `0fa4bd37e92c9affc8378a11f5f4bf0000ed4624`, on `6bf9d05` |
+| Published | **No.** Local commits only; hosted CI has not run on them |
+| Reviewer status | Self-verified by the implementing agent. **Not independently reviewed** |
+| Requirements, limits, defaults, public interfaces | Unchanged |
+
+| Area | Result on `0fa4bd3` | Disposition |
+|---|---|---|
+| `immediate`, added CPU ≤ 30 % (mandatory) | 48.4 % (47.4–49.4) | **FAIL**, A2-F1 |
+| `immediate`, loss ≤ 15 % (mandatory) | 11.7 % (11.2–12.9) | **PASS** |
+| `adaptive`, added CPU ≤ 30 % | 29.4 % (28.2–30.4); 28.3 % (27.8–29.0) one campaign earlier | **CONDITIONAL**, A4-F4: the upper bound is over the limit |
+| `colocated`; `batch` 16 | 22.7 %; 10.1 % | **PASS** |
+| Memory: capture buffers (A4-F6) and run loggers (A4-F7) | Corrected, with regression tests and planted defects | **CORRECTED** |
+| One-hour endurance (E1) | All six series pass on 0fa4bd3: four native policies and both Python-hosted engines, just over one hour each. The largest upper bound is 0.76 MiB/h (Python engine) against a limit of 1. | **PASS** |
+| Functional | 1,482 tests, 0 failures, 0 skips | **PASS** (local) |
+| Sanitizers; planted defects | Clean; 153 of 153 detected | **PASS** (local, g++) |
+| SHA-256 paths | Both match Python's `hashlib` for 600 inputs; also built without the x86 path | **PASS** (x86-64, g++) |
+| SHA-256 with Clang or on ARM64 | Not built since the code was added | **NOT RUN** |
+| Python p50, late starts, p99.9 without pacing | Unchanged by this campaign | **OPEN**: V85-D22, A4-F3, A4-F2 |
+| Hosted CI; independent review | None | **NOT RUN**; **NOT DONE** |
+| Physical hardware, bare metal, power loss, 24 h and 72 h | Moved to after V8.6 by the owner; not waived | **DEFERRED** |
+
+Owner decisions: see [section 11 of the topology decision](V85_A4_EXECUTION_TOPOLOGY_DECISION.md).
+
+## Third A4 gate (`f9fdfc8`), kept as history
+
 **Disposition after the upstream-assisted campaign: BLOCKED. Recommendation for A4 closure: NO-GO.** One mandatory limit still fails: the
 default `immediate` policy adds 47.7 % CPU against a limit of 30 % (A2-F1). The Python p50 regression (V85-D22) is explained but not
 corrected, and repeated captures in a Python process fail the one-hour memory criterion (A4-F6). A documented non-conformance is not a pass. **A5 stays on HOLD.** This is not a release decision.

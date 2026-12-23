@@ -178,7 +178,7 @@ libzmq and Zenoh all skip the notification when the consumer is awake [S]; Pulse
 | Short scheduler slice | 0 | 0 | - | mixed | 0 | 0 | - (Linux 6.12+) | 0 | no | - | REJECT |
 | Polling writer | 0 | mixed | + | - | 0 | 0 | 0 | 0 | no | 0 | REJECT |
 | Lock-free queue | - (new proofs) | 0 | 0 | 0 | 0 | 0 | 0 | 0 | maybe | - | REJECT |
-| io_uring writes | 0 | 0 | 0 | 0 | - | needs new failure tests | - | 0 | yes | - | REJECT |
+| io_uring writes | 0 | - (measured, see below) | 0 | 0 | - | needs new failure tests | - (refused by the default container filter) | 0 | yes | - | REJECT |
 | Smaller Python batch | 0 | see report | 0 | see report | 0 | 0 | 0 | default needs approval | no | 0 | owner decision |
 
 ## Provenance and licences
@@ -199,3 +199,18 @@ No third-party source was copied into PulseBridge, and no dependency was added. 
 
 Uncertain: patents were not searched for any project. File-level headers were not audited beyond the files cited above; that is needed
 before any future reuse. The Boost.Asio checkout holds no licence file at its root, so its licence is taken from its file headers.
+
+## Architecture campaign: execution models read
+
+Read at pinned commits, not built, run or copied. No licence or dependency change.
+
+| Project | Commit | Licence | What it shows [S] | Decision |
+|---|---|---|---|---|
+| Seastar | `4aa96b3c` | Apache-2.0 | Messages between cores are queued in groups, and a core is woken only after it has marked itself asleep | Not adopted: polling needs a dedicated CPU |
+| SPDK v25.09 | `a2f2a0b2` | BSD-3-Clause | An event for another reactor needs a notification only if that reactor is in interrupt mode; the others poll | Not adopted: permanent busy waiting |
+| libuv v1.51.0 | `5152db2c` | MIT | File work waits in a thread pool on one condition variable; io_uring with a kernel polling thread is off unless requested | Supports rejecting the polling form of BCNA |
+| Linux | `204d9a62` | GPL-2.0, read only | Ext4 refuses non-blocking buffered writes; io_uring then hands them to a kernel worker | Reason for the BCNA result |
+| glibc 2.43 | `f762ccf8` | LGPL-2.1-or-later | The mapping threshold rises when a large mapped block is freed | Cause of A4-F6 |
+
+**Measured by this project [E]:** a submission probe on ext4 (232 runs). One io_uring submission per record cost 62.6 to 355.6 µs against 60.1 µs for
+today's writer wake ([BCNA](V85_A4_EXECUTION_TOPOLOGY_DECISION.md)).

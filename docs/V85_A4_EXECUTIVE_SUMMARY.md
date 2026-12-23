@@ -1,5 +1,22 @@
 # V8.5 stage A4: executive summary
 
+**The architecture campaign found no design that meets every requirement, so A4 stays NO-GO** ([gate](V85_A4_FINAL_GATE_DECISION.md)).
+It recommends no new architecture: `batch:16:2000` and `colocated` already meet the CPU and loss limits
+([topology decision](V85_A4_EXECUTION_TOPOLOGY_DECISION.md)). Code: `0fa4bd3`, local. All performance evidence is exploratory (WSL2).
+
+| Topic | Result |
+|---|---|
+| Memory defects A4-F6 and A4-F7 | Corrected. The one-hour run on the final code passes in all six series. |
+| `immediate` added CPU (limit 30 %) | 48.4 %: **open** |
+| Root cause, challenged with ten hypotheses | One wake of a sleeping thread per record, made dearer by WSL2 halting idle CPUs. With CPUs kept awake it is 36.9 %, still not shown to pass |
+| `adaptive` added CPU | 29.4 %, upper bound 30.4 %: over the limit by its bound |
+| Fused design, hybrid flush, BCNA, HONCA | Rejected on evidence |
+| Producer-side commit | 10.5 %; best new opt-in candidate, not `immediate`, not adopted |
+| Python adaptive batching | Rejected by its preset rule; default unchanged |
+| Verification | 1,482 tests, 0 failures, 0 skips; 153 planted defects detected; sanitizers clean |
+
+## Upstream-assisted campaign (`f9fdfc8`), kept as history
+
 **The upstream-assisted campaign made capture hashing four times faster on common x86-64 CPUs. That lowers the CPU cost of every native
 policy and brings `adaptive` under the 30 % limit on those CPUs. It does not bring the default `immediate` policy under the limit
 (47.7 %), and it does not correct the Python p50 regression. The A4 gate stays BLOCKED** ([decision](V85_A4_FINAL_GATE_DECISION.md)).

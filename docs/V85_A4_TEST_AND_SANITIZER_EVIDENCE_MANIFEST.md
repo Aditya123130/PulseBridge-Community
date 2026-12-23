@@ -704,3 +704,44 @@ ran beside them.
 | `u/verify-1/serial-defects/serial-defects.json` | 15,297 | `d7ffe5b001ed56696f6b63ff055d26f40025b5c8123e433bb4f6518c5f673129` |
 | `u/verify-1/serial-defects.log` | 16,306 | `89ac2d37dbfbef839f75019dec2965c57b277cabb8cf5db76985552f4e54f1a0` |
 | `u/verify-1/status.txt` | 110 | `d167339d8da42c063526de9cbe8b75a6e1f55a72bdc7501a410755986e2c3d8a` |
+
+## Architecture campaign: verification of `0fa4bd3` (`v/verify-1/`)
+
+One run on the exact code commit; the only uncommitted file was a document. A few short checks ran at the same time; no timing
+result was taken from them.
+
+| Step | Result | Duration |
+|---|---|---|
+| Full suite, 126 modules in 6 shards | **1,482 tests, 0 failures, 0 errors, 0 skips** (536 + 227 + 186 + 208 + 156 + 169) | 254 s with ruff and pyright (both clean) |
+| Engine sanitizers: ASan with UBSan, TSan | Pass; planted faults reported | 226 s |
+| Runtime sanitizers | Pass, 60 rounds | 267 s |
+| Planted defects | **153 of 153**: engine 91, runtime 32, serial 30; unchanged controls pass | 955 s, 333 s, 258 s |
+| Engine coverage | 761 of 773 lines, 631 of 696 branches | 42 s |
+| SHA-256 against `hashlib` | 600 inputs, whole and split, with and without the x86 path: 0 differences | `v/sha/` |
+
+### Endurance, one hour, final code (`v/endure-final-2/`)
+
+Limit: the one-sided 95 % upper bound of the memory slope after the first 20 % must be below 1 MiB/h.
+
+| Series | Hours | Memory, MiB | Slope, MiB/h | Upper bound | Result |
+|---|---:|---:|---:|---:|---|
+| `immediate` | 1.016 | 4.42 → 4.52 | 0.00 | 0.00 | PASS |
+| `colocated` | 1.016 | 4.44 → 4.54 | 0.00 | 0.00 | PASS |
+| `adaptive` | 1.016 | 4.48 → 4.57 | 0.00 | 0.00 | PASS |
+| `batch:16` | 1.016 | 4.44 → 4.56 | 0.00 | 0.00 | PASS |
+| Python host, native engine | 1.009 | 35.65 → 36.27 | -0.62 | -0.05 | PASS |
+| Python host, Python engine | 1.009 | 34.50 → 35.39 | -0.22 | 0.76 | PASS |
+
+Each native policy ran 122 captures, 13 of them cancelled, and admitted 8,540,122 records; admitted = written + discarded + failed in every
+capture, with 0 failed and 0 refused. The Python engine has the least margin: its bound is 0.76 against 1. The six series ran at the same time.
+Files were read and small text files written during the hour; nothing was built or benchmarked.
+
+An earlier attempt (`v/endure-final/`) ended after about 33 minutes when the desktop app restarted. It is partial evidence only: not a pass and
+not a failure. This run was started once, in full, on the same commit.
+
+The failed run of `f9fdfc8` stays in `u/endurance`.
+
+### Evidence folders
+
+`v/arch` (comparison), `v/bcna`, `v/honca`, `v/py`, `v/root` (predictions, probe, diagnostics), `v/mem1`, `v/mem2`, `v/sha`, `v/upstream`. They are local and
+not part of the repository. Rules fixed before the runs: `v/PREDECLARED_RULES.md`, `v/DECISION_MATRIX_RULES.md`, `v/root/PREDICTIONS.md`.

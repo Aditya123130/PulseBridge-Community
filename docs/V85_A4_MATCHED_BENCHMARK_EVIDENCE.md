@@ -172,3 +172,17 @@ One producer offers records at a fixed rate through the C interface. Five blocks
 - The polling prototype uses 21 ms of CPU per second when nothing arrives, against about 0.02 ms for the others. Rejected.
 - Without pacing, the queue holds about 38,000 records under every policy and the longest wait is 6–122 ms. That is backlog, not wake policy.
 - 64 due together: about 9 µs of CPU per event for `immediate`, `batch` 16 and adaptive, and 7 µs for `colocated`.
+
+## Architecture campaign (`0fa4bd3` and prototypes)
+
+20 paired closed-loop blocks (180 runs) and 640 open-loop runs, none failed or removed. Tables and limits are in the
+[topology decision](V85_A4_EXECUTION_TOPOLOGY_DECISION.md); raw rows in `v/arch/`.
+
+| Policy | `f9fdfc8`, campaign before | `0fa4bd3` | Reading |
+|---|---|---|---|
+| `immediate` | 47.7 % (46.9–48.4) | 48.4 % (47.4–49.4) | Intervals overlap |
+| `colocated` | 21.8 % | 22.7 % (22.0–23.2) | No clear change |
+| `adaptive` | 28.3 % (27.8–29.0) | 29.4 % (28.2–30.4) | Intervals overlap, but the limit is no longer cleared |
+| `batch` 16 | 10.4 % | 10.1 % (9.5–11.6) | No clear change |
+
+The two campaigns ran at different times, so differences between the columns are not paired comparisons.

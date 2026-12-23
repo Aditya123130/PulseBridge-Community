@@ -252,3 +252,13 @@ the recommended value. That is the owner's decision.
 
 `b64q8` is **rejected** by the rule fixed beforehand: at 3,000/s it costs more CPU than the default (0.875 against 0.842), and it moves the
 backlog into memory. A4-F2 stays open. The installation still needs no compiler.
+
+## Architecture campaign: adaptive batching and native ownership
+
+252 runs; the table is in the [topology decision](V85_A4_EXECUTION_TOPOLOGY_DECISION.md), raw rows in `v/py/`.
+
+- An adaptive batch controller for the Python engine was tried as a prototype. It nearly removes late starts, but p50 does not improve, CPU is above
+  `batch:16` and p99.9 in bursts is 22 % above `batch:64`. It fails the rule fixed before the run and is **rejected**.
+- V85-D22, A4-F2 and A4-F3 stay **open**. Defaults are unchanged.
+- A session owned by the existing native runtime has about half the p50 and a third of the CPU at a steady 3,000/s. It uses its own synthetic device,
+  and it changes who acquires the data, so it is a proposal and not a correction of the Python engine.

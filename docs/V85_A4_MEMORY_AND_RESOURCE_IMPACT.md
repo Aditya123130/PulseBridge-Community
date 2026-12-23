@@ -87,3 +87,11 @@ The new hashing path adds no allocation, thread, descriptor or per-capture state
 
 Over one hour the four native policies stay at 4.6 MiB. A Python process that repeats captures grows from 36 to 45 MiB with the native engine
 and from 35 to 37 MiB with the Python engine, which **fails E1** ([analysis](V85_A4_TEST_AND_SANITIZER_EVIDENCE_MANIFEST.md)).
+
+## Architecture campaign (`0fa4bd3`): A4-F6 and A4-F7 corrected
+
+- **A4-F6 cause:** the C library raises its threshold for direct mappings after a large block is freed. Later capture buffers then came from the
+  shared heap, which kept the pages. The engine now maps its large buffers directly and returns them when a capture ends.
+- **A4-F7 cause:** each opened client registered a named logger for the life of the process. The logger is no longer registered.
+- Each correction has a regression test, and three planted defects check that the tests notice its removal.
+- **One hour on the final code:** All six series pass on 0fa4bd3: four native policies and both Python-hosted engines, just over one hour each. The largest upper bound is 0.76 MiB/h (Python engine) against a limit of 1.

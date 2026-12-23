@@ -6,7 +6,8 @@ implementing agent and does not count as independent qualification.
 ## What changed
 
 One product file, `native/sha256.h`: SHA-256 through the x86 SHA instructions when the CPU has them. Two test files changed with it:
-`tests/native/capture_engine_check.cpp` (`sha256_paths`) and `tools/capture_engine_checks.py` (five planted defects). There is no change to
+`tests/native/capture_engine_check.cpp` (`sha256_paths`) and `tools/capture_engine_checks.py` (five planted defects). `0fa4bd3` then changed `native/capture_engine.cpp`
+(mapped buffers) and `pi/transport.py` (unregistered logger), with tests. There is no change to
 the API, ABI, defaults, wake policies, capture format, Protocol 3 or the Python engine.
 
 ## Reproduce
@@ -29,7 +30,8 @@ owner for a copy. The rules fixed before the runs are in `u/PREDECLARED_RULES.md
 4. Does the adaptive result hold on a CPU **without** the SHA instructions? No evidence says so: with portable hashing it is over the limit.
 5. Is `immediate` really unable to reach 30 %? The argument is in the A2-F1 root cause report.
 6. Would bare metal change the ranking? Not measured.
-7. What makes a Python process that repeats captures grow from 36 to 45 MiB in an hour (A4-F6)? The trigger is not established.
+7. Is the cause given for A4-F6 right, and does `0fa4bd3` remove it without side effects? See the [memory report](V85_A4_MEMORY_AND_RESOURCE_IMPACT.md).
+8. Is the challenge of the A2-F1 root cause complete, and are its diagnostics fair? See the [topology decision](V85_A4_EXECUTION_TOPOLOGY_DECISION.md).
 
 ## Adversarial self-review
 

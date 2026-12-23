@@ -38,3 +38,12 @@ A4-U9,One-hour software endurance,Upstream-assisted prompt 21; plan E1,—,tools
 A4-U10,Independent review,Upstream-assisted prompt 22,—,—,—,V85_A4_INDEPENDENT_REVIEW_PACKAGE.md,NOT DONE: package prepared; self-review only
 A4-U11,Hosted CI on the exact commit,Upstream-assisted prompt 25 and 27,—,—,—,V85_A4_FINAL_GATE_DECISION.md,NOT RUN: publication not approved
 A4-U12,Recommendations for A5 to A9,Upstream-assisted prompt 23,None,—,—,V85_A5_A9_RECOMMENDATIONS.md,PASS (planning only)
+A4-V1,Memory and logger corrections with regression tests,Corrective prompt 2,native/capture_engine.cpp; pi/transport.py,tests/test_resource_ownership.py; tools/capture_engine_checks.py,v/mem1; v/mem2,V85_A4_MEMORY_AND_RESOURCE_IMPACT.md,PASS
+A4-V2,One-hour endurance on the final code,Corrective prompt 2 and 6; plan E1,—,tools/endurance_criteria.py E1,v/endure-final-2,V85_A4_TEST_AND_SANITIZER_EVIDENCE_MANIFEST.md,PASS
+A4-V3,Execution topologies compared with fixed weights and gates,Architecture prompt,None (prototypes outside the repository),v_closed.py; v_open.py; v_matrix.py,v/arch,V85_A4_EXECUTION_TOPOLOGY_DECISION.md,PASS (investigation); no topology meets every requirement
+A4-V4,BCNA candidate,BCNA prompt,None,v_uring.py,v/bcna,V85_A4_EXECUTION_TOPOLOGY_DECISION.md,PASS (investigation): rejected
+A4-V5,HONCA candidate,HONCA prompt,None,v_honca.sh,v/honca,V85_A4_EXECUTION_TOPOLOGY_DECISION.md,PASS (investigation): rejected
+A4-V6,Root cause of A2-F1 challenged,Root-cause prompt,None,v_root.py; v_chain2.sh,v/root,V85_A4_A2F1_ROOT_CAUSE.md,PASS (investigation); A2-F1 stays open
+A4-V7,Adaptive Python batching,Corrective prompt 3,None,v_py.py,v/py,V85_A4_PYTHON_P99_REPORT.md,PASS (investigation): candidate rejected
+A4-V8,SHA-256 portability,Corrective prompt 4,native/sha256.h,sha256_paths; v_sha_portable.sh,v/sha,V85_A4_TEST_AND_SANITIZER_EVIDENCE_MANIFEST.md,PARTIAL: x86-64 with g++ only; Clang and ARM64 NOT RUN
+A4-V9,Full verification of 0fa4bd3,Corrective prompt 6,—,v_verify.sh,v/verify-1,V85_A4_TEST_AND_SANITIZER_EVIDENCE_MANIFEST.md,PASS (local)

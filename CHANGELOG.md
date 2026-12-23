@@ -6,6 +6,9 @@ unpublished candidates or corrective work folded into a later release. See
 
 ## 8.5.0.dev1 — Unpublished V8.5 development campaign
 
+- Fix two causes of memory growth in a process that repeats captures or connections: the
+  native engine returns its capture buffers to the system when a capture ends, and an
+  opened client no longer leaves a named logger behind. No API, default or format change.
 - The native capture engine computes its SHA-256 chain with the x86 SHA instructions
   when the CPU has them, checked at run time. Digests, capture format and API are
   unchanged; other CPUs, including ARM64, keep the portable code.

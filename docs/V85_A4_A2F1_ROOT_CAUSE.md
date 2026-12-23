@@ -137,3 +137,14 @@ New hypotheses only; rejected experiments were not repeated. 20 matched blocks, 
 
 **A2-F1 stays OPEN.** No permanent exception is proposed by this report. The owner can keep the limit and leave A4 blocked, authorise
 producer-side commit as a new policy, or name the policy that has to meet the limit.
+
+## Architecture campaign: independent challenge of this root cause
+
+The attribution above was tested again with ten competing hypotheses, predictions written first, and minimal programs without capture,
+storage, hashing or queue ([method, tables and verdicts](V85_A4_EXECUTION_TOPOLOGY_DECISION.md)). Evidence: `v/root/`.
+
+- **Confirmed:** the cost sits in waking a sleeping thread on another CPU (51.2 µs), not in locks, copies, storage, migration, instrumentation or CPU accounting.
+- **Refined:** about half of that wake is the restart of a halted virtual CPU. In the engine, keeping both CPUs awake lowers the added cost from 63.0 to 27.4 µs per record.
+- **Corrected:** the environment does not explain the whole failure. In the acceptance benchmark with CPUs kept awake the baseline gets cheaper too, and
+  `immediate` still adds 36.9 % (29.9–40.2). A pass on bare metal must not be assumed.
+- New figure for `immediate` on `0fa4bd3`: 48.4 % (47.4–49.4). **A2-F1 stays open.**
