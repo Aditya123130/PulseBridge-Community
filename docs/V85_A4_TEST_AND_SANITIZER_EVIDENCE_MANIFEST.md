@@ -272,3 +272,203 @@ queue-limit sibling does. Log: `a4/hosted/51048466106/failed.txt`.
 | `a4/wakes-table.md` | 2,828 | `1df1e3528528413ec0feae6a5317ef6fcbde9f3fbe5c6fdc7fef67db0273c24a` |
 | `a4/wakes.json` | 14,480 | `2f4916d2c49086517ec1b29101a6bdd45730f232a8e577381ab093bc536da20f` |
 | `a4/wakes.out` | 3,277 | `511cf93f954dd4776352d6f4c65b6a8050b2822a4dfe032aa8ce7ece3d8b7a17` |
+
+## Corrective campaign: verification of `94732a0` (`c/verify-1/`)
+
+Tree clean at `94732a07cd3d27fb146220e54b12bf9bb09e0e84`. An earlier attempt was cut off when the computer was shut down normally. It is kept in
+`c/verify-1-interrupted-shutdown/` and is **not** counted. The complete run started again from the beginning.
+
+| Step | Result |
+|---|---|
+| Full suite, 6 shards, 126 modules | **1,479 tests, 0 failures, 0 errors, 0 skips** (539 + 233 + 180 + 199 + 159 + 169) |
+| ruff; pyright | All checks passed; 0 errors, 0 warnings |
+| Engine sanitizers (ASan/UBSan; TSan) | Program and 169 contract tests pass in each; the planted use-after-free and both planted data races are reported |
+| Runtime sanitizers | Pass, 60 rounds; controls reported |
+| Planted defects | Engine **83 of 83**, runtime **32 of 32**, serial **30 of 30** detected; unchanged controls pass |
+| A4-T1 (`c/t1/`) | 10 of 10 alone, 10 of 10 beside 12 busy processes; with the byte limit removed the 4 native variants fail, as they must |
+
+The suite shared the machine with an unrelated build for part of the run. That can cause a false failure, not a false pass. The sanitizer and
+defect sets ran on a quiet machine.
+
+### Corrective scripts
+
+| File | Bytes | SHA-256 |
+|---|---|---|
+| `scripts/c2_fs.sh` | 1,381 | `254131641ffd542e51320f2dd8531a5ea4c1228699b188e63ba7b8296465a4c1` |
+| `scripts/c2_wake.cpp` | 5,359 | `6ae376071f63a1953a956f3385e182ff710e67aa030452c8b7fc4574da618e53` |
+| `scripts/c2_wake.sh` | 877 | `088942c4fe4ec9c92205965fad69bf25876a1ec70e22ecadc5011824eec499be` |
+| `scripts/c5_cost.py` | 1,752 | `2af5d07f0c9e2d75ad5b5beafa539e8567c97c9b6e1c8cea4761a8a672358408` |
+| `scripts/c5_pair.py` | 899 | `2261540d43608477d1e77759fbc8de59036617ed5c2c8c5cc546270f97269d18` |
+| `scripts/c5_patch.py` | 2,822 | `604157371e48884a8607fa59ef2b9db0eaed16534d8eea22972b47fbae1bdafd` |
+| `scripts/c5_probe.py` | 4,099 | `74779e9250e46b59a3895709d8743e04b1dca413d601e9019fbe3fa79ea80c7f` |
+| `scripts/c5_probe_edit.py` | 1,153 | `4002a8380fbdaa292592310e0e89b1db4daa34c4097681301cbf2f249d71f85c` |
+| `scripts/c5_quiet.sh` | 1,163 | `b7fa7199767f550abc5628f7ee7aa04b9cdfd763726257a246fe404d86144dd8` |
+| `scripts/c5_quiet2.sh` | 1,163 | `1da7be1494b6e69e6fc752b8b8d03a22a81d940aafc4b1ee565f7243bbb0d193` |
+| `scripts/c5_run1.sh` | 824 | `38660804514b555d0c5e1cf63ffa16b5f0c31efa023acd6ce279abf148e70b0b` |
+| `scripts/c5_run2.sh` | 1,167 | `722a759b59d0b37d14a86e1c5aacb79a5464635c5a261e1df97cd6c1ab605b2c` |
+| `scripts/c5_tail.py` | 2,179 | `94e83cfa440a954d9afc4181b620c3285d69024a1db41d0c293fdf67f3496689` |
+| `scripts/c5_tail.sh` | 1,165 | `0ef9f975b255ffbd4e9aeebf182b34ca132d888700e6ee5561c9b2cf7f030da3` |
+| `scripts/c5_tail_edit.sh` | 1,103 | `f824b811b267d67157f3d80896e88a7b8041df67c6a5019b678cca407a9200c0` |
+| `scripts/c5_try.sh` | 495 | `e708a63f48b04839f005a2f4f70afc9c4f021fa4573af88c978e83fd6bcbf6f3` |
+| `scripts/c7_campaign.py` | 3,818 | `43a278b7472ed4ce2558a07a5424ac7ade653da0190f74baaff919c84d998135` |
+| `scripts/c7_diff.py` | 1,081 | `a8636fd4bf7f27dd032b580c295db0144fe60ed2c05f95e29f7d90c8c55df5b0` |
+| `scripts/c7_eval.py` | 3,087 | `83a946f9043847c71bd17df1c147c4480833c5f43be7213754b895f458b03a62` |
+| `scripts/c7_extra.py` | 1,130 | `2b4da23867dc47d92a54694027041cf279698d2ef6f735c5840117dd0c969242` |
+| `scripts/c7_run.sh` | 1,363 | `f13f1ef092663300daa6d0272624e7f4ca005ab33e41d217e3902e44d5b21fb4` |
+| `scripts/c8_defects.sh` | 1,038 | `310b8f4c6f946ee6512ec70a80e7277e4b455c42e308ad6a14ee9797bc603ca1` |
+| `scripts/c8_now.sh` | 863 | `ac0fcaa4900c49e69bb1e983b6bedf324975aa0bb65a4e3b55c08ccaff8ba68a` |
+| `scripts/c8_push.sh` | 989 | `b1a529a0fe77c6e5261cd9d8b7dd2252d42eaa0b529a6e0fafdb50c5f19f7ae4` |
+| `scripts/c8_queue.sh` | 1,424 | `3e04942f7b2883c11616508bbc325a9305df0b121289530274f120e2af8d8763` |
+| `scripts/c8_rest.sh` | 1,176 | `20d2c48dbad6821f715e2aab7e9f5b7a29bde01e3bef9bfbcbd50833c8c3692f` |
+| `scripts/c8_t1.sh` | 1,057 | `ba25b8237f0fa3fd4ba9721c3039b8f93d245e0fb6f8e3388d7ea1af4c0cf325` |
+
+### Corrective evidence files
+
+144 files, same rules as above.
+
+| File | Bytes | SHA-256 |
+|---|---|---|
+| `a4/hosted/51273256958/jobs.tsv` | 785 | `8d9e32c7d9fca45845bd0f4ca3e360d8ce99c963fbb031a32bd762bca6b06c61` |
+| `a4/hosted/51273256958/run.json` | 252 | `5c8e027571b5d956d421718a4489017e7a4855845e56345f20abe692fa72e7be` |
+| `a4/hosted/51273256959/jobs.tsv` | 1,610 | `ce6692046b132c91b129223161e86e2872ac2674d56f6245fb8753d04397cb7a` |
+| `a4/hosted/51273256959/run.json` | 253 | `22a541c4ffd56493a92801b3bd2710a68f1cc63a7ad5ec706352b0b88a9f26ac` |
+| `a4/hosted/51273257679/jobs.tsv` | 1,264 | `fc8c8b7ec39a7674e7787c7d69207f51ebc7f4e854431fb56c5d1b79d82a2f3a` |
+| `a4/hosted/51273257679/run.json` | 265 | `2793154419f3206d3b1e0e0696cedea5081a281f9677f94921fd6a0875ebec94` |
+| `a4/hosted/51273262815/jobs.tsv` | 2,087 | `ce323b9fced87c0d29d20ed1deebaf7bf50c6d63fbbc4a4e991394674bc9e728` |
+| `a4/hosted/51273262815/run.json` | 265 | `8ad51682afce9061200222c14a40db53bf5b682f600bc58912b87ff892024955` |
+| `c/c2/false-sharing.json` | 15,920 | `f1b7e31f6fb83e91a8045b487524a724a76a4551ded25a2cb2bb42dbb7caa82e` |
+| `c/c2/fs.load` | 58 | `1fea9a1c330a6e0b2c17b78f54a5399e8caefa3b3113254aaf4239799c56c694` |
+| `c/c2/wake-1.jsonl` | 6,755 | `56778bbd85b8b72729662e767b455abc24507e40e2a81a8e791c974fca12f2fa` |
+| `c/c2/wake-1.load` | 58 | `bcb1e144c124779f889613ab388b0a1cd9158e06eafa071a025f39da6c9f9a25` |
+| `c/c2-notes.txt` | 737 | `6f6561a569fbfc390e71f63cc63971d28044346ed64956859bf87bcfebc76a64` |
+| `c/c3/NOTES.txt` | 1,759 | `25262b63c9bc52a40eb012fcfa004491908bd3222bfe286d23d2df999d20f606` |
+| `c/c3/defects-placement.json` | 548 | `17ccbe524b63db88e5d5591e059650cfd650640c106cf3c8e472340c8702e24c` |
+| `c/c3/defects.json` | 1,203 | `29c81364bbb748728f5192fd4d020a7a47f2d921237973ae75a94f8584802c76` |
+| `c/c3/sat-baseline.json` | 6,501 | `ec8e6291fc9602f5226617ffcf27bf119d88be9523b6672f66f113d5126ee017` |
+| `c/c3/sat-guard-1.json` | 6,498 | `67ea4d90b75ac8a46b20b9e735b8ef1f8a4142c65e849e8e158590041c0dc301` |
+| `c/c3/sat-guard-2.json` | 23,582 | `247bf4493a59a521de44a80bd987391fa49bfc888ed507f804387c90f90674ca` |
+| `c/c4/CRITERIA.md` | 2,477 | `a0acb18985d2ef506d8e2bdb73bd94608d3ae834ced7edc012e11bc17d41aac0` |
+| `c/c4/defects-py-hyst.json` | 643 | `5b5527bfb8ccec12c0a0d94c3437d92ed4334e1d53d5882ff2fc39cf16709e63` |
+| `c/c4/defects.json` | 2,781 | `65431e4fec4d74c37a604be5e4fb0dea2be9026b73264d4b43c7d0d17e54ce50` |
+| `c/c4/sim-1.json` | 42,441 | `ace218e54e04a652b851a92620e0feff6a15b8eda28b5b56b7b9ceb22d710663` |
+| `c/c4/sim-2-candidate.json` | 42,452 | `eaef3b6995374b5f893460444ace994b885931c8f5e8d3e8a6eba85fa6abb986` |
+| `c/c5/NOTES.txt` | 1,254 | `3af97bc00499e69262caed805f6bec3ef51ba195bc87f1375a64b7c719247a81` |
+| `c/c5/cost-pair-1.txt` | 390 | `06e2cedcc2fa57c9d60a27ec38e91b10e74dea1cd32167c2aa27f1fab8f66d90` |
+| `c/c5/probe-1.jsonl` | 4,199 | `ac2c644680d0d8bdb7365e69ed509373de245be01e87e103378bd27b73d97b8c` |
+| `c/c5/probe-1.load` | 58 | `5294efdbb33681363ca092d5683005293736f59e1920dc8bd4aa2c70b6c6b417` |
+| `c/c5/probe-2.jsonl` | 8,028 | `841d127844e1d4473a2a604c1c46f7e1d05d8c8fa9631e19273c63d39bfb77ce` |
+| `c/c5/probe-2.load` | 58 | `76e87d488dbd5f43bbff61afd28f8dfaa644698c5b98a45d4d1e9085c27b3be4` |
+| `c/c5/quiet-1.jsonl` | 5,860 | `f8ce3210e764232dd36e175942802d32c46efd4ff69478f449df1292ee511aa8` |
+| `c/c5/quiet-1.load` | 56 | `935b133aa7e607f65e94751d39351ba95c356d651389268b395cfa132dbac01f` |
+| `c/c5/quiet-2.jsonl` | 6,342 | `020a31fd161e73b3e8736df0fd9343727d50a94abdaa2abe78e9861c9b90cbb6` |
+| `c/c5/quiet-2.load` | 56 | `a4035802d3504ef0012abfb215413d6c10323d1a87252517c7f680f7c02f5b1b` |
+| `c/c5/tail-1.jsonl` | 10,642 | `82413177e4bc67b61a1a8d7ff8778862d42a7446516ca9f17dc7777b39cf98f0` |
+| `c/c5/tail-1.load` | 61 | `a747e4a9aa6b679890b8b4c415f5173c487de845fb78d3c92cb5c09230fb1b3a` |
+| `c/c5/tail-2.jsonl` | 8,202 | `d200ec1b620271c468f92dcb27c6470b5f6e287c06185a43a72633d915688816` |
+| `c/c5/tail-2.load` | 56 | `a042ccb56c19b6f0c4f09bc82d6288516eb750860be8380e9742988df7f3276f` |
+| `c/c7/PREDECLARED_RULES.md` | 1,518 | `d1a4d33bb023791a3b3a5c1ec8128f334d25121b7bf66099759f45bb69b815f7` |
+| `c/c7/campaign/diff.json` | 471 | `6ac4fcbdc917e7de6581f9ca47f2a284f0baa39791a3773916916503cc050119` |
+| `c/c7/campaign/evaluation.json` | 5,881 | `865b35684cd9cdb4a3c90858b339ca27aae559d00501c446c471cd95184fa2dc` |
+| `c/c7/campaign/pilot-evaluation.json` | 5,907 | `d36437827927d2c68ea8e7345c88b68cbb6341c195ca5b52ce33f8850c8a65ae` |
+| `c/c7/campaign/programs.json` | 330 | `5451b22b418d1fd443e6cb368c943b7463663e4b1112314487690434b6a22857` |
+| `c/c7/campaign/runs.jsonl` | 160,201 | `07de58e04d9446fe0ab603173580a75f2d15882ce95896636af3c15ea30e85fe` |
+| `c/c7/d18-0/evaluation.json` | 3,756 | `faab48eaea45f436f9f1d16660cdb857444591a56e524c1d624b33ed4e49f835` |
+| `c/c7/d18-0/tool.sha256` | 131 | `e536504f01cc8fe38c4500856acf1f12ff15ce97bec0e0027cf8919193e40ff1` |
+| `c/c7/d18-0/v84-pass1.json` | 13,302 | `48098a2c7d1485f7552277d8e6c9641c78c1eec09d692997f6752a9e199800c3` |
+| `c/c7/d18-0/v84-pass1.log` | 2,153 | `4addf2fe6e629cd8668ea5ebdaf41512852a8c4281037b23133ab1451dd6cc5f` |
+| `c/c7/d18-0/v84-pass2.json` | 13,294 | `60db7b669829a62e239326797c0f1d9c64474a0b88df31d632e8df5d6a21fd69` |
+| `c/c7/d18-0/v84-pass2.log` | 2,152 | `a81db7b92ea0a234ffeb2aa53c98b5982e1d87866857349707b22eec84980178` |
+| `c/c7/d18-0/v85-commit.txt` | 41 | `c4924145a85470ac4c0424e8f069e2d14d7eb05a6a0b007f1814b4641c623cbe` |
+| `c/c7/d18-0/v85-dirty.txt` | 0 | `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855` |
+| `c/c7/d18-0/v85off-pass1.json` | 15,298 | `74183a6eec40c93157e42e51c716c02f2b6ea28b154758f5002d798b67b10f14` |
+| `c/c7/d18-0/v85off-pass1.log` | 2,149 | `581c07316493e41099e7d0cb2dc8bce576a71aee56b2d12049fd48a2fe8fdb86` |
+| `c/c7/d18-0/v85off-pass2.json` | 15,323 | `342a9c425a02e45f7d611ad69cd6414d2eda597de75f5210fc182e58939c49db` |
+| `c/c7/d18-0/v85off-pass2.log` | 2,169 | `97f35a31f15c4c8a8512532e06104d884e266b5cfd9366245d3a9ad20544637e` |
+| `c/c7/d18-0/v85on-pass1.json` | 15,290 | `1caa13ee4b25ae9596a6398ebf4764c3672596616981a3bec4212affee7e7b71` |
+| `c/c7/d18-0/v85on-pass1.log` | 2,174 | `6a6feb07b1a2d2f1bef230c2dc4a3c6dfb66b8186a066987a5bced52ffd189f7` |
+| `c/c7/d18-0/v85on-pass2.json` | 15,278 | `5be1be36b317311f4f1ad895050ea331c728505bf1bf55de5e436e41e0e0d1ee` |
+| `c/c7/d18-0/v85on-pass2.log` | 2,162 | `fd1a7222f7f89bc3ccab9f998b7c1a1346b8c9a7e2242939d89212942327f8db` |
+| `c/c7/d18-0.eval` | 2,874 | `5a9bd94246e49647991c44fa9989dd7d06f143a48a0451f0ede69409d8d69913` |
+| `c/c7/d18-0.log` | 5 | `d117fa006ba9208500b2930ce69cbde436c647afa917cb7396a9bc9111a46dd2` |
+| `c/c7/d18-3000/evaluation.json` | 3,587 | `1f3d10792d46b5099728023f76bac6f2c02f22cc25247be976ebd63daee70a5e` |
+| `c/c7/d18-3000/tool.sha256` | 131 | `e536504f01cc8fe38c4500856acf1f12ff15ce97bec0e0027cf8919193e40ff1` |
+| `c/c7/d18-3000/v84-pass1.json` | 13,240 | `ed767b9dae368e969bbf3ab036d3cec9fb90de89293f9d17957968aa07f70696` |
+| `c/c7/d18-3000/v84-pass1.log` | 2,152 | `62efb82521ce4dca0ddaad43e26a9b54ec5b51a781bd2b61ea96bb555711f8ed` |
+| `c/c7/d18-3000/v84-pass2.json` | 13,262 | `3db9511a8840b1eaa3fb0fc057ad597e16226bf30e81890190ec90c7b735dc87` |
+| `c/c7/d18-3000/v84-pass2.log` | 2,133 | `56f86832a068d1b4a499ec4c79fcaf589a5ee5b584495249418a672a6facc1f7` |
+| `c/c7/d18-3000/v85-commit.txt` | 41 | `c4924145a85470ac4c0424e8f069e2d14d7eb05a6a0b007f1814b4641c623cbe` |
+| `c/c7/d18-3000/v85-dirty.txt` | 0 | `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855` |
+| `c/c7/d18-3000/v85off-pass1.json` | 15,258 | `9fffd477acbc2392ff1a844f3cf21078734852d41486eafe9edd9156551c4ec8` |
+| `c/c7/d18-3000/v85off-pass1.log` | 2,136 | `0bed3f353201b3dc9f8cf5a548460f0bc18156f8c2611264399d4df76b9b7125` |
+| `c/c7/d18-3000/v85off-pass2.json` | 15,272 | `0112597ca0a922ceab475aa1210c3ebbb7190c1d31959f3e9ec7a4358d4251eb` |
+| `c/c7/d18-3000/v85off-pass2.log` | 2,137 | `cac23819913104afc2c9fc0b67a4b939c7665eb0afbecfb48b5085a407542a9c` |
+| `c/c7/d18-3000/v85on-pass1.json` | 15,317 | `0f30600da356296da8aebfa0e6cfa199ff271807b54b9b2ca56837b26df14c96` |
+| `c/c7/d18-3000/v85on-pass1.log` | 2,150 | `1c682633cafae1c7331568ee034332b21193de80eb8c0be21ce505c8e2bb938c` |
+| `c/c7/d18-3000/v85on-pass2.json` | 15,328 | `87b25db1b101bf7c62698f58d59794a39a04f9377717acab4e96df191dcb52d8` |
+| `c/c7/d18-3000/v85on-pass2.log` | 2,167 | `5130d32c8094cb04c51539e6a99e87f533f3e1fefb13ba2e06133f35e2e3ed40` |
+| `c/c7/d18-3000.eval` | 2,705 | `1f306bce778ce44ca1d3176acfe39859fd1bed9ce7e3fcd8b4ad18119d753d06` |
+| `c/c7/d18-3000.log` | 5 | `d117fa006ba9208500b2930ce69cbde436c647afa917cb7396a9bc9111a46dd2` |
+| `c/c7/head.txt` | 41 | `c4924145a85470ac4c0424e8f069e2d14d7eb05a6a0b007f1814b4641c623cbe` |
+| `c/c7/loads.txt` | 280 | `b2f058bbd3edc3c3e892684eb963709527368923af61281a13fa1ac1b46314fe` |
+| `c/c7/wakes-1.json` | 14,481 | `de226be389ba0bcedd5b5a3ff63fe57598bccc78c29ac8302adad7ba9313a188` |
+| `c/c7/wakes-1.txt` | 3,280 | `178d4b2a71b5cf76df97bba79ee8357edcef8d7ddef203b5c247811d7dd7b42d` |
+| `c/c7/wakes-2.json` | 14,480 | `28e04b04b834f3b5e55b90ca75a17eb2eca6ac9a4760732b07111364105313c8` |
+| `c/c7/wakes-2.txt` | 3,279 | `f6c0925829b7d09c02d76303c22e1551f373063e1ff6e32ba4b17f296c2d8906` |
+| `c/c7/wakes-3.json` | 14,481 | `95e789dbd9dff1a344fb21cdaedb7fb155c80160992fbe3a0b3ad09c47056be9` |
+| `c/c7/wakes-3.txt` | 3,280 | `6d9cd66bca978493cc885f69a881a99b56d8c31e89e1bd084d2de5bf52df5e42` |
+| `c/commit-c4.txt` | 1,554 | `ac9c74e619f6106da4338ef81a2ac817bc74a59a60f34a4b434275d87abbca57` |
+| `c/commit-c6.txt` | 844 | `2394e455e1cbbe144b02d9f8edd36c2b9a79243f0a2d7800437a7cb655b54c74` |
+| `c/t1/defect-limit-removed.txt` | 232 | `e63f063ba1253a973587e3b10fd088abe0a5376102e4b4fbeca6e7687ac90d70` |
+| `c/t1/loaded.txt` | 260 | `c6a976c70e4f4ceb62199b3ce4e195f4d4b9fb72ea0325f0465b5ec2f66a8e21` |
+| `c/t1/quiet.txt` | 260 | `858f5f5b1849f47e02a0e8f5461afa71b85202ee180ef851f8dfaffcb19d0b8b` |
+| `c/verify-1/engine-defects.log` | 10,232 | `478e9e2b41818e26e709946d2214547c837fbcab817b793c2f1b9cd4c01d3b40` |
+| `c/verify-1/engine-san.log` | 1,729 | `9ac016f9706c88ee543edd61c1302aaf33978c183d925e291f221f54473378eb` |
+| `c/verify-1/gate/pyright.txt` | 37 | `6d88a1b220adb7a3d62092b6e38431f0b3fe8babe9864fab90e5849766260332` |
+| `c/verify-1/gate/ruff.txt` | 19 | `82b3e6a6c090a57601d22943bd23fca9218d1031dbe5a7b754092f9a156b4f18` |
+| `c/verify-1/gate/shard-0.log` | 887 | `a8a84881a23a31f3b1c7e21bcc115d311bfe0574e96ab233b870de9ed2eba42a` |
+| `c/verify-1/gate/shard-1.log` | 530 | `ae64611a3d02de26f92cc5741cb058ad780f7f0ec83d6b122d7ba36a9829e87f` |
+| `c/verify-1/gate/shard-2.log` | 2,148 | `3ff665142c4d8e696f8fa6e8348beadbfa5e86a31afe4b1c50abaf14dbe10734` |
+| `c/verify-1/gate/shard-3.log` | 687 | `328b088803f9bd65ba8ddd62f7842590328a14f8488466663333fad7f286a2b3` |
+| `c/verify-1/gate/shard-4.log` | 546 | `810858a8b56453a2062d471efc84e1a595d036c9973f62aa689575bc4fa0dd64` |
+| `c/verify-1/gate/shard-5.log` | 1,581 | `8905692bd0a670f6b56e3e279bcef86acf53ab334d542edcd176acc26c1b0400` |
+| `c/verify-1/gate/source.txt` | 109 | `2c8af9bf875bb958072c4a14f696ee582a3669546d1ebdf344aa8d689c4fd252` |
+| `c/verify-1/gate.log` | 253 | `f6b43c80be3433e02360dc07d5f7c8a26ee995a55906a0134a379a133c8f103c` |
+| `c/verify-1/head.txt` | 82 | `3029c42110c3dcc709b65afd04d17cceefa1aeaeb49d89ae8aed420b4c5ff0c1` |
+| `c/verify-1/load-now.txt` | 111 | `2c001f2708850c5e366892cb929dd5fd15b50532ca62be8c38183451849b21b7` |
+| `c/verify-1/load-rest.txt` | 154 | `5730fb7adb48aa21713b11601a2ef6547c268b1153613fd58557a79ea4fd0564` |
+| `c/verify-1/runtime-defects/defects.json` | 22,002 | `7c64d7e6e1a2acc2f74ffff6ab4489dc82393e0a35aa1467381285734fc3e03a` |
+| `c/verify-1/runtime-defects.log` | 23,044 | `9cd462b67911aff93c34ae27178e4f3b5f38bab4ad65f5a40396dc6819cd9d67` |
+| `c/verify-1/runtime-san/asan-allocation.log` | 13,688 | `be2f80bc4707c65ead7b4d30069c9adf61ca0b7e4a27949dd3c064a25812d8fe` |
+| `c/verify-1/runtime-san/asan-check.log` | 545 | `835065b7f5b668da6951c2bd02a200e2f13831436ff3c196fe606759a8b7da4a` |
+| `c/verify-1/runtime-san/asan-consumer.log` | 36 | `635b73451b729671521b1ac8ad7b6fd152bbfdc5b618e286324803c0aafa7849` |
+| `c/verify-1/runtime-san/asan-program.log` | 1,094,327 | `772efe5f47797c59fa0ae593922242137e487a8e758fa3ae43739035abe8aad0` |
+| `c/verify-1/runtime-san/asan-serial.log` | 363 | `362ec4b56c457d807f72178ce07a53ac4e1ccaa8ceb090bb1bae5022c0eb2f49` |
+| `c/verify-1/runtime-san/asan-serial_differential.log` | 28 | `ef359f95b2055555a9c043699d33406ff07a6fe7486ef4a0e3a1ec101eba6505` |
+| `c/verify-1/runtime-san/asan-tests.log` | 432 | `beb3e658080c921ff8b949a8cf444f215d95ecf659527820f2d66215feffb7a4` |
+| `c/verify-1/runtime-san/control-address.log` | 5,345 | `5f62b9119cf65d6d9fa392994e3f28b0d03b813023c1a16d08ed1087327cb692` |
+| `c/verify-1/runtime-san/control-thread.log` | 9,947 | `bccd6b0ede87c50d14ba4fc2f37d415dfd7c21447af68dde63bd66292486add9` |
+| `c/verify-1/runtime-san/control-undefined.log` | 1,806 | `5735f6b85fcda08364a7a5fc1d13504785782c0ebfec3146dad18463676bb362` |
+| `c/verify-1/runtime-san/sanitizers.json` | 595 | `0050dbeed556004a171a086709812791531bb88a723084d903c216cf3876f176` |
+| `c/verify-1/runtime-san/tsan-allocation.log` | 13,687 | `8ab2cb32a16a20a47a3d36c9715dccfff4b2e3e2aa9cca456dc3924cd182c1bd` |
+| `c/verify-1/runtime-san/tsan-check.log` | 545 | `6057bfb86bc4300be27613c18ff0487e76be3d35bc1b1997494fdc02a2c88fc8` |
+| `c/verify-1/runtime-san/tsan-consumer.log` | 36 | `635b73451b729671521b1ac8ad7b6fd152bbfdc5b618e286324803c0aafa7849` |
+| `c/verify-1/runtime-san/tsan-program.log` | 1,094,317 | `dd77245105e288b97b0605bce7da78b6727c3a9d0f5413c9cd2676f649ac1993` |
+| `c/verify-1/runtime-san/tsan-serial.log` | 363 | `a071ad72e5bf046475ec388d0b7643f87494292074b5f27ec32b7a2c64f3706a` |
+| `c/verify-1/runtime-san/tsan-serial_differential.log` | 28 | `ef359f95b2055555a9c043699d33406ff07a6fe7486ef4a0e3a1ec101eba6505` |
+| `c/verify-1/runtime-san.log` | 3,678 | `d0feed008c64d4b95699e504f0a4c537d2fe98ddcd0fa2e6ee09b9527996dbb9` |
+| `c/verify-1/serial-defects/serial-defects.json` | 15,297 | `d7ffe5b001ed56696f6b63ff055d26f40025b5c8123e433bb4f6518c5f673129` |
+| `c/verify-1/serial-defects.log` | 16,306 | `6c4ca5c66ad8285ac99f95cfbbf937078338d429b7026c0725ff9e99d1b332eb` |
+| `c/verify-1/status.txt` | 0 | `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855` |
+| `c/verify-1-interrupted-shutdown/gate/pyright.txt` | 37 | `6d88a1b220adb7a3d62092b6e38431f0b3fe8babe9864fab90e5849766260332` |
+| `c/verify-1-interrupted-shutdown/gate/ruff.txt` | 19 | `82b3e6a6c090a57601d22943bd23fca9218d1031dbe5a7b754092f9a156b4f18` |
+| `c/verify-1-interrupted-shutdown/gate/shard-0.log` | 172 | `e3312b56362005e0c5df99023276847b7cd7da47dcbdd1903b4956d1831d826d` |
+| `c/verify-1-interrupted-shutdown/gate/shard-1.log` | 99 | `951ada436138da7555d7e456b99d9f7032bc0eb4ec7be4a2e7113cacd7cdb642` |
+| `c/verify-1-interrupted-shutdown/gate/shard-2.log` | 1,987 | `9f28a23b9104dfd405242fae38cb9911c1b3564232889a4d544a1cf83aff8938` |
+| `c/verify-1-interrupted-shutdown/gate/shard-3.log` | 687 | `0fc8ad1349a8f7e62ca2a94cbcc5ff11e8f8193bb9dbe1e6f8a9374688160a0d` |
+| `c/verify-1-interrupted-shutdown/gate/shard-4.log` | 6 | `895361ffbf88d5a8c40d47f8dd3d03df2042ca9360d08738bcbb4faa39495404` |
+| `c/verify-1-interrupted-shutdown/gate/shard-5.log` | 1,581 | `9ad0591d8a78a998d0803fb1da9f52ae65d69799281119a0bd2526c15c6a2057` |
+| `c/verify-1-interrupted-shutdown/gate/source.txt` | 109 | `2c8af9bf875bb958072c4a14f696ee582a3669546d1ebdf344aa8d689c4fd252` |
+| `c/verify-1-interrupted-shutdown/gate.log` | 0 | `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855` |
+| `c/verify-1-interrupted-shutdown/head.txt` | 82 | `3029c42110c3dcc709b65afd04d17cceefa1aeaeb49d89ae8aed420b4c5ff0c1` |
+| `c/verify-1-interrupted-shutdown/load-now.txt` | 73 | `98360b6e091dc566621e1b3c3338970bc47f09bdc9447a5f5ff5930028892721` |
+| `c/verify-1-interrupted-shutdown/status.txt` | 0 | `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855` |

@@ -64,3 +64,11 @@ allocating call on the writer path: `sched_getcpu`, `pthread_setaffinity_np` and
 
 RSS was sampled at 20 ms intervals, so a peak shorter than that is still caught by `VmHWM`, which the kernel keeps.
 One rate in the closed loop. WSL2 only. Not part of the matched campaign: it ran afterwards, on a quiet machine.
+
+## Corrective campaign
+
+The new adaptive controller adds a few integers per engine and no allocation, thread or descriptor. The A3 allocation check passes on
+`94732a0`. Resident memory was **not** sampled again, so the table above still describes `04e7eba`.
+
+Highest queue depth on `94732a0`, three repetitions: `colocated` 12–14 at 3,000/s and 55–63 at 10,000/s; adaptive 2–4 and 11–16;
+`immediate` 1–2 and 5–6. All are far below the queue limit.

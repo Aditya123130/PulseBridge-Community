@@ -1,9 +1,10 @@
 # V8.5 stage A4: adaptive wake policy specification
 
 Status: **specification of the implemented policy** (`PB_WAKE_ADAPTIVE = 2`, `--wake adaptive[:N[:US]]`, Python
-`wake_policy='adaptive'`). Unchanged in A4 apart from this record. **Opt-in: it is not a default** and stays so until the
-owner approves otherwise. Source: `native/capture_engine.cpp` (`observe_gap`, `must_wake`, `take_batch`,
-`wait_locked`); the Python engine mirrors it (`pi/capture.py`).
+`wake_policy='adaptive'`). **Opt-in: it is not a default** and stays so until the owner approves otherwise. The target
+controller was replaced in the A4 corrective campaign (`94732a0`, finding A4-F1); the wake, take and linger rules are
+unchanged. Source: `native/capture_engine.cpp` (`AdaptiveTarget`, `must_wake`, `take_batch`, `wait_locked`); the Python
+engine mirrors the controller with the same integer arithmetic (`_AdaptiveTarget` in `pi/capture.py`).
 
 ## Parameters
 
@@ -14,18 +15,20 @@ owner approves otherwise. Source: `native/capture_engine.cpp` (`observe_gap`, `m
 
 ## State (bounded, fixed size)
 
-`ewma_gap_` (u64 ns), `last_admit_` (u64), `target_` (1..N), `since_target_` (u64 admissions since the last change),
-`armed_`, `waiting_`, `linger_until_`, `first_queued_`. No allocation; nothing grows with time or rate.
+`AdaptiveTarget`: `ewma` (u64 ns), `last` (u64), `since` (admissions since the last change), `resume` (target remembered
+across an idle gap), `idle`. Engine: `target_` (1..N), `armed_`, `waiting_`, `linger_until_`, `first_queued_`. No allocation; nothing grows with time or rate.
 
 ## Rules
 
 | Input required by §7 | Rule as implemented |
 |---|---|
-| Arrival EWMA | At each admission: gap = time since the previous admission, capped at 1 s; `ewma += (gap − ewma) / 16` (integer, signed) |
-| Target | `wanted = clamp(B / 2 / max(ewma, 1), 1, N)`: the records expected in half the budget |
-| Hysteresis | The target changes only when `wanted` differs from it by at least `max(1, target / 4)` |
-| Minimum dwell | ... and only after 32 admissions at the current target |
-| Collapse | When `wanted` is 1 the target drops to 1 at once (low rate: no record waits for a batch that will not fill) |
+| Arrival EWMA | At each admission: gap = time since the previous admission, capped at 1 s; `ewma += (gap − ewma) / 64` (integer, signed) |
+| Target | `q = B / 2 / ewma`, computed in quarters: the records expected in half the budget, clamped to 1..N |
+| Hysteresis | Up when `q ≥ 1.5 × target + 0.5`; down when `q ≤ target / 1.5 − 0.5` |
+| Bounded step | One change at most doubles or halves the target |
+| Minimum dwell | Changes only after 32 admissions at the current target, except the idle collapse |
+| Idle collapse | A gap of at least B and at least 16 × `ewma` is idleness, not rate: the target drops to 1 at once and the gap does not enter the EWMA. A second such gap in a row is a low rate and does enter it |
+| Restore | 32 admissions after an isolated idle gap, the target held before it is restored if the current rate still supports it |
 | Oldest age | The writer takes the queue no later than B after the oldest queued record was admitted (`due = first + B`), plus scheduling delay |
 | Occupancy | A waiting writer is woken when the queue reaches the target, or at half the record or byte limit (`pressure()`), whichever comes first |
 | Linger | After taking 2 or more records the writer keeps a deadline one budget ahead, so the next records need no notify |
@@ -38,9 +41,28 @@ owner approves otherwise. Source: `native/capture_engine.cpp` (`observe_gap`, `m
 | No indefinite wait | Every queued record is covered by a deadline at most B away, and stop, cancel and failure wake the writer | `test_a_partial_batch_is_written_within_the_budget`; the A4 matrix's low-rate case (each record taken within B plus scheduling slack) |
 | No starvation | The writer takes the whole queue; ordering is FIFO; admission never waits for the writer | Order checks of every verified capture |
 | Bounded notifications | At most one notify per writer wait (`waiting_` cleared at the notify) | `notifies <= batches` in the wake measurements ([analysis](V85_A4_WAKEUP_AND_CONTEXT_SWITCH_ANALYSIS.md)) |
-| No oscillation | The dwell limits changes to one per 32 admissions; hysteresis needs a 25 % difference; the EWMA (1/16) smooths single gaps. A collapse needs `ewma >= B / 2`, which one short gap cannot cause | `test_adaptive_grows_at_high_rate_and_collapses_when_idle`; `target_changes` reported per run. **Not met at small targets (A4-F1):** the 25 % band rounds to 1 below a target of 8, so at 3,000/s with B = 2 ms the target changed 272 times in 9,000 admissions, close to the dwell bound of 281 ([analysis](V85_A4_WAKEUP_AND_CONTEXT_SWITCH_ANALYSIS.md)). Bounded, with no lost wakeup or starvation, but oscillating |
+| No oscillation | The up and down thresholds are separated at every target from 1 upwards, so an integer rounding boundary cannot flip the target; the EWMA (1/64) smooths single gaps | Model evaluation against criteria declared first (below); shared admission trace that both engines must reproduce exactly; planted defects for dwell, hysteresis, restore and idle collapse in both engines; `target_changes` in the wake runs ([analysis](V85_A4_WAKEUP_AND_CONTEXT_SWITCH_ANALYSIS.md)) |
 | Low-rate partial batch flushes | Partial batches are taken at the budget and then follow the unchanged flush rule (flush interval) | A4 matrix low-rate case; `test_a_partial_batch_is_written_within_the_budget` |
 | Safe fallback | `immediate` (default) and fixed `batch` stay selectable at any time; `set_wake` applies at the writer's next wait | `concurrent_use_with_wake_policies` (policy changed while producers run) |
+
+## A4-F1: cause, correction and evidence
+
+**Cause.** The first controller had two paths to oscillation. Its 25 % band, `max(1, target / 4)`, rounds to one record
+below a target of 8, and its collapse to 1 ignored the dwell. At 3,000 records/s with B = 2 ms the target changed 272
+times in 9,000 admissions, close to the dwell bound of 281.
+
+**Criteria** were declared before any candidate was evaluated (`c/c4/CRITERIA.md`): at most 4 changes per 10,000
+admissions at stationary rates, tracking within a factor of 2, steps settled within 512 admissions, growth from idle
+within 256, collapse on any gap of at least B, at most 2 changes per burst cycle, and a bounded step. **One criterion was
+amended after the first evaluation**: "2 changes per burst cycle" and "at most doubling" cannot both hold for N = 64, so the
+restore after an isolated idle gap is exempt from the bounded step. The amendment and its reason are recorded there.
+
+| Offline model, 110 cases (Poisson and exponential arrivals, steps, bursts, idle) | Cases failed | Most changes after warm-up |
+|---|---|---|
+| First controller | 44 | 628 |
+| Corrected controller | **0** | within the criteria |
+
+Evidence: `c/c4/sim-1.json` (a rejected candidate, 29 failures), `c/c4/sim-2-candidate.json`, `c/c4/defects*.json`.
 
 ## Explicit limits
 

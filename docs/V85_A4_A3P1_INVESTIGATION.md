@@ -45,3 +45,8 @@ No-capture baseline, A3 ÷ A2 per block: process CPU per event 1.00 (1.00 to 1.0
 
 Exploratory: WSL2, one machine, one closed workload with the pty software device. A difference smaller than about
 1.5 points could still exist and stay undetected at n = 20. It would remain within every limit.
+
+## Closure
+
+**Closed as not reproduced, by owner decision (2026-12-22).** The original A3 measurements and the investigation above are kept
+unchanged. A difference below about 1.5 points still cannot be excluded.

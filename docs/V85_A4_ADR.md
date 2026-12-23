@@ -60,3 +60,16 @@ engine. No ABI struct or symbol, Protocol 3 or capture-format change. Default po
   admission to write can grow. Measured: 6.2 ms and a high water of 62 at 10,000 records/s with a fully busy producer CPU,
   against 0.56 ms for `immediate` ([wake analysis](V85_A4_WAKEUP_AND_CONTEXT_SWITCH_ANALYSIS.md); A4-R1).
 - The evidence is exploratory (WSL2). On bare metal the cross-CPU wake is usually cheaper, so the gain may be smaller.
+
+## Addendum: owner decisions and the corrective campaign
+
+- **Approved by the owner (2026-12-22):** `PB_WAKE_IMMEDIATE_COLOCATED = 3`; `immediate` stays the default; `colocated` is an
+  explicit opt-in, also through Python `CaptureConfig`. A2-F1 stays open until a defensible resolution is demonstrated.
+- **Python exposure (`c45de99`).** Native engine only. The Python engine cannot place its writer, so it refuses the value with
+  `ValueError` and never substitutes another policy. This replaces the statement above that Python does not expose it.
+- **Adaptive controller replaced (`94732a0`)**: [specification](V85_A4_ADAPTIVE_POLICY_SPECIFICATION.md). Wake, take and linger
+  rules are unchanged.
+- **ABI.** Between `b0cd7e4` and `94732a0` only comments changed in `native/pb_capture.h`; the set of declared `pb_*` functions is
+  identical, and the interface tests pass. No format, protocol or default changed.
+- **Rejected on measurement:** other wake primitives, cache-line separation, two starvation guards, a merged writer lock, a
+  shorter interpreter switch interval, and releasing the interpreter lock per record.

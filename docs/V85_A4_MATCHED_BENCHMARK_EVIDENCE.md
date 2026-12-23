@@ -72,3 +72,35 @@ Limits: loss ≤ 15 % mandatory, ≤ 10 % preferred, ≤ 5 % stretch; added CPU 
 and binaries), `pilot-evaluation.json`, `evaluation.json`, `a3p1.json`, `pilot.out`, `main.out`, `load-start.txt`,
 `load-end.txt`. Scripts: `scripts/a4_campaign.py`, `a4_campaign_eval.py`, `a4_p1.py`. Seeds: bootstrap 85004; the
 workload is deterministic.
+
+## Corrective campaign: baseline against corrected candidate
+
+Status: **exploratory (WSL2).** Rules fixed first (`c/c7/PREDECLARED_RULES.md`). The A4 baseline `562561a` and the corrected
+candidate `94732a0` ran in the same 20 blocks (pilot of 10, the rule gave 20), 13 variants per block, in a seeded random order.
+260 runs, **0 failed**, every capture complete. The highest load at a block start was 1.36 and no block had to wait. Same
+workload, pairing and bootstrap as above. Raw data: `c/c7/campaign/`.
+
+| Policy | Baseline: added CPU | Corrected: added CPU (limit 30 %) | Baseline: loss | Corrected: loss |
+|---|---|---|---|---|
+| `immediate` (default) | 49.6 % (48.8–50.0) | **49.8 %** (49.2–51.0): **fails** | 11.8 % (11.0–12.4) | 11.7 % (11.3–12.3) |
+| `colocated` | 25.0 % (24.6–25.9) | **24.7 %** (24.4–25.2): meets | 8.4 % (7.8–9.0) | 8.3 % (7.7–8.5) |
+| fixed 4 | — | 18.9 % (18.4–20.0): meets | — | 4.5 % (3.9–4.7) |
+| fixed 16 | 12.8 % (12.1–13.6) | 12.6 % (12.1–13.0): meets | 1.1 % (0.5–2.3) | 0.9 % (0.6–2.1) |
+| fixed 64 | — | 12.0 % (11.7–13.3): meets | — | 1.1 % (0.7–1.9) |
+| timeout | — | 12.8 % (11.8–13.8): meets | — | 1.2 % (0.7–2.0) |
+| adaptive (64, 2 ms) | 23.3 % (22.8–24.6) | **31.0 %** (30.1–31.9): **fails** | 4.7 % (3.8–5.3) | 6.8 % (6.3–7.0) |
+
+| Corrected − baseline, paired per block (points) | Added CPU | Loss |
+|---|---|---|
+| `immediate` | 1.05 (−1.04 to 2.04) | −0.02 (−0.61 to 0.76) |
+| `colocated` | −0.84 (−1.28 to 0.45) | −0.25 (−1.19 to 0.50) |
+| fixed 16 | −0.27 (−1.29 to −0.09) | −0.24 (−0.53 to 0.25) |
+| **adaptive** | **+7.09** (6.25 to 8.13) | **+2.45** (1.09 to 2.89) |
+
+- `immediate`, `colocated` and fixed 16 are unchanged. A2-F1 is **not** resolved for `immediate`.
+- **New regression, A4-F4.** The stable adaptive controller costs 7 points more CPU than the oscillating one in this workload,
+  and now exceeds the 30 % limit. At about 3,000/s the wanted batch is about 3. The step from 2 upwards needs 3.5, so the
+  new controller stays at 2, while the old one kept moving between 2 and 4 and so woke less often (0.51 against 0.42 notifies
+  per record in the wake runs). `adaptive` is opt-in and not a default. It was **not** retuned after this result was seen.
+- Not covered: the Python engine was measured under its default policy (D18) and two diagnostics, not in every policy. Resident
+  memory was not sampled again: the changes add a few integers per engine and no allocation.

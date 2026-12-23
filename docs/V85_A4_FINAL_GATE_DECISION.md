@@ -1,5 +1,81 @@
 # V8.5 stage A4: final gate decision
 
+**Disposition after the corrective campaign: BLOCKED. A4 is not ready to close.** Correctness, compatibility and API criteria pass.
+Two mandatory points do not: the default `immediate` policy still exceeds the 30 % CPU limit (A2-F1), and the Python p50 regression
+(V85-D22) is explained but not corrected. **A5 is not started and is not ready to enter.** This is not a release decision.
+
+| Item | Value |
+|---|---|
+| Code commit | `94732a07cd3d27fb146220e54b12bf9bb09e0e84` (with `c45de99`, on `b0cd7e4`) |
+| Branch | `development/v8.5-low-latency-architecture` (pushed without force) |
+| Reviewer status | Self-verified by the implementing agent. **Not independently reviewed**; owner review pending |
+
+## Separate decisions
+
+| Area | Decision |
+|---|---|
+| Native architecture readiness | **Ready with limits.** `colocated` and the batching policies meet the limits; `immediate` and `adaptive` do not meet the CPU limit |
+| Functional correctness | **Pass** locally: 1,479 tests, 0 failures, 0 skips; 145 planted defects detected; sanitizers clean |
+| Performance acceptance | **Not met**: A2-F1, V85-D22 and A4-F4 |
+| Python compatibility | **Pass.** Defaults, API and the pure-Python fallback are unchanged; no compiler is needed; one opt-in value added |
+| Native API and ABI compatibility | **Pass.** Same declared functions and structures; enum value 3 approved by the owner |
+| Hosted software qualification | **Pass** on `94732a0`: 4 of 4 runs, 66 jobs passed, 0 failed, 4 not requested or skipped ([hosted CI](#hosted-ci-corrective-candidate)) |
+| Physical qualification | **Not performed.** WSL2 and a software device only: no bare metal, serial hardware or power loss |
+| A4 closure readiness | **Not ready**, pending the owner decisions below |
+| A5 entry readiness | **Not ready.** Needs A4 closure and explicit approval |
+
+## Dispositions
+
+| Id | Disposition |
+|---|---|
+| A2-F1 | **Open.** `immediate` adds 49.8 % (49.2–51.0). No wake primitive tried makes it cheaper; `colocated` (24.7 %) is the opt-in alternative |
+| A3-N1 | Closed: accepted by the owner, properties verified |
+| A3-P1 | Closed as not reproduced, by owner decision |
+| V85-D22 | **Open.** p50 +11 % (1.113). Cause confirmed on a quiet machine; three corrections rejected on measurement |
+| A4-F1 | **Corrected** in `94732a0`: 1 target change in 9,000 admissions (was 272) |
+| A4-F2 | **Open.** Rate-0 p99.9 1.26 × V8.4. Cause supported: competition with the consumer thread for the interpreter lock |
+| A4-F3 | **Open.** Cause supported: 64-record writer batches. `batch:8` removes it in a diagnostic; needs an owner decision |
+| A4-F4 | **Open, new.** The corrected adaptive policy adds 31.0 % CPU (30.1–31.9), over the limit; opt-in only |
+| A4-R1 | **Open, not mitigated.** Two guards tried and reverted; waits of 5.5–6.3 ms at 10,000/s with a saturated producer CPU |
+| A4-T1 | Closed. The corrected test passed 20 of 20 runs, 10 of them beside 12 busy processes, and fails when the byte limit is removed (`c/t1/`) |
+
+## Criteria changed by the corrective campaign
+
+| Id | Criterion | Result on `94732a0` |
+|---|---|---|
+| A4-04a | Added CPU ≤ 30 % with `immediate` semantics, opt-in `colocated` | **PASS** (exploratory): 24.7 % (24.4–25.2) |
+| A4-04b | Added CPU ≤ 30 % under the default `immediate` | **FAIL**: 49.8 % (49.2–51.0); A2-F1 stays open by owner decision |
+| A4-09 | Adaptive: no oscillation | **PASS**: at most 1 change in 9,000 admissions at 3,000/s, rule ≤ 10 |
+| A4-13 | Python p99 against V8.4 | **PASS** for p99 (0.830, upper 0.857); p50, p99.9 and late starts remain registered regressions |
+| A4-16 | Suites, sanitizers and planted defects | **PASS** locally |
+
+Other criteria are unchanged from the first gate below.
+
+## Owner decisions requested
+
+1. **A2-F1:** keep the 30 % limit for `immediate` and leave A4 blocked, or accept `colocated` or `batch` as the way to meet it while
+   `immediate` stays the default as a documented non-conformance.
+2. **A4-F3 and the Python default:** authorise `batch:8:10000` as the Python default, subject to a full D18 run, or keep `batch:64`.
+3. **V85-D22:** accept the p50 trade-off with its cause, or choose `immediate` for Python and give up the CPU saving.
+4. **A4-F4:** authorise retuning `adaptive`, or accept it as an opt-in policy that is over the limit at about 3,000/s.
+5. **A4-F2 and A4-R1:** accept as documented limitations, or not.
+
+## Hosted CI, corrective candidate
+
+Job lists: `a4/hosted/<run>/`. Skipped jobs are not counted as passes.
+
+| Run | Workflow (event) | Commit | Result | Jobs |
+|---|---|---|---|---|
+| 51273256959 | V8.5 development checks (push) | `94732a0` | **success** | 17 success |
+| 51273256958 | Community verification (push) | `94732a0` | **success** | 10 success, 2 skipped |
+| 51273257679 | Community verification (dispatch) | `94732a0` | **success** | 16 success |
+| 51273262815 | Software qualification (dispatch) | `94732a0` | **success** | 23 success, 2 skipped |
+
+The documentation commit that adds this record gets its own hosted runs; they are not part of this record.
+
+## First A4 gate (`562561a`), kept as history
+
+
 **Disposition: BLOCKED on owner decisions.** A4's implementation and correctness criteria pass. The mandatory CPU limit
 is met by the new opt-in `colocated` policy, which keeps `immediate` semantics, but not by the default `immediate`
 policy. Accepting `colocated` as A2-F1's remedy is the owner's decision, so this record does not claim a PASS for A4.
@@ -14,7 +90,7 @@ policy. Accepting `colocated` as A2-F1's remedy is the owner's decision, so this
 | Base | `7d1964f` (A3 documents on A3 source `5de54c5`) |
 | Reviewer status | Self-verified by the implementing agent. **Not independently reviewed**; owner review pending |
 
-## Criteria
+### Criteria
 
 PASS, FAIL, BLOCKED or DEFERRED. Test identifiers are in the [traceability matrix](V85_A4_TRACEABILITY_MATRIX.csv).
 
@@ -40,7 +116,7 @@ PASS, FAIL, BLOCKED or DEFERRED. Test identifiers are in the [traceability matri
 | A4-17 | Workspace protected; no concurrent heavy work during measurements | — | Load records | **PASS** | — |
 | A4-18 | Hosted CI on the exact SHA | — | [Hosted runs](#hosted-ci) | **PASS** on `562561a` (4 of 4); the failure on `04e7eba` is kept (A4-T1) | Hosted results exploratory |
 
-## Hosted CI
+### Hosted CI
 
 Job lists and logs: `a4/hosted/<run>/`. Skipped jobs are listed separately and not counted as passes.
 
@@ -57,7 +133,7 @@ Job lists and logs: `a4/hosted/<run>/`. Skipped jobs are listed separately and n
 
 The documentation commit that adds this record gets its own hosted runs; they are not part of this record.
 
-## By level
+### By level
 
 | Level | Status |
 |---|---|
@@ -67,7 +143,7 @@ The documentation commit that adds this record gets its own hosted runs; they ar
 | Formal qualification | **Not performed.** WSL2 only |
 | Release readiness | **Not claimed.** No tag, release or merge |
 
-## Owner decisions
+### Owner decisions
 
 1. **A2-F1**: (a) accept `colocated` as the remedy with `immediate` still the default; (b) make `colocated` the native
    default; or (c) keep A2-F1 open. Until then A4-04b stays BLOCKED.
@@ -77,7 +153,7 @@ The documentation commit that adds this record gets its own hosted runs; they ar
 4. **A4-F1**: authorise the adaptive hysteresis remedy, or accept the finding (adaptive stays opt-in).
 5. **A3-P1**: confirm closure.
 
-## Open items
+### Open items
 
 [Register](V85_A4_DEFECT_AND_RISK_REGISTER.csv): A2-F1, V85-D22, A4-F1, A4-F2, A4-F3, A4-R1 to A4-R4; A3-P1 proposed
 closed; A4-T1 fixed in `562561a`. Carried from A3: V85-D13 (A8).

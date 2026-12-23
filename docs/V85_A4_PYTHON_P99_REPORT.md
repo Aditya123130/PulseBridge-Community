@@ -85,3 +85,102 @@ unchanged. So D22 is **open** and is carried to the gate as an owner decision: a
 One WSL2 laptop, a loopback device, two rates. The late-start counts depend on the host's scheduling noise; they are
 reported, not tested against a rule. Load before each rate: `a4/d18-3000.load-before`, `a4/d18-0.load-before`. Nothing
 else ran during the runs.
+
+## Corrective campaign: hot-path inventory and migration decisions
+
+| Operation (Python engine) | Where | Class | Decision |
+|---|---|---|---|
+| Sample snapshot | `_snapshot_from_row` | Per event, producer | Keep: one immutable copy shared by the queue and the capture |
+| Admission: lock, bounds, record size, queue, notify | `CaptureHandle._offer` | Per event, producer | Keep: about 7 µs warm, about 20 µs in the paced loop, where it runs cold after a sleep |
+| Hash chain (SHA-256) | `chain_line` | Per record, writer | Already native code in `hashlib` |
+| Canonical JSON, write, accounting | `_consume`, `_line` | Per record, writer | Keep: about 13 µs warm for the whole writer. The C++20 engine already does all of this for users who select it |
+| Wake decision and adaptive target | `_wait_locked`, `_AdaptiveTarget` | Per record | Keep: it must match the C++ controller exactly |
+| Serial read, decode, admission | the opt-in C++ runtime | Per event | Already migrated in A1 to A3; not the Python default |
+
+**No further operation was migrated.** The capture path already has a complete C++20 implementation, `engine='native'`.
+Moving single steps of the Python engine into C++ would make a compiler necessary for the Python default, or create a
+second, hybrid path to verify, and the measurements below show no step whose cost explains the regressions.
+
+Attempted reductions, all rejected on measurement and none committed (`c/c5/`):
+
+| Attempt | Result |
+|---|---|
+| One lock acquisition per written record instead of two | Writer CPU ratio 0.992 (0.920–1.061) with timing on and 1.014 (0.898–1.141) off, 16 alternating pairs: no benefit |
+| Release the interpreter lock after each written record | p99 456 against 327 µs, more late starts, CPU 352 against 313 µs per event: worse |
+| Interpreter switch interval of 0.5 ms | p99 595 and 1,263 against 288 and 298 µs: worse |
+
+## Corrective campaign: D18 repeated on `94732a0`
+
+Same procedure and rule, V8.4 `4898118` against `94732a0`, 12 blocks per arm, load about 1 (`c/c7/d18-3000/`, `c/c7/d18-0/`).
+Ratios V8.5 ÷ V8.4 with Python capture (95 % bounds):
+
+| | 3,000/s, timing on | 3,000/s, timing off | Rate 0, timing on | Rate 0, timing off |
+|---|---|---|---|---|
+| **p99** (the rule) | **0.830** (0.806–0.857) | 0.852 (0.834–0.874) | 0.638 (0.602–0.654) | 0.603 (0.591–0.653) |
+| p50 (V85-D22) | **1.113** (1.106–1.117) | 1.115 (1.114–1.121) | 0.699 (0.695–0.705) | 0.699 (0.696–0.705) |
+| p99.9 (A4-F2) | 0.852 (0.818–0.875) | 0.894 (0.878–0.964) | **1.262** (1.186–1.281) | 1.092 (1.060–1.132) |
+| CPU per event | 0.841 | 0.840 | 0.615 | 0.598 |
+| Late starts per block, V8.4 → V8.5 (A4-F3) | 4 → **518** | 4 → 246 | — | — |
+
+Capture off at rate 0: p99.9 1.194 (1.176–1.257) timing on, 1.226 (1.225–1.295) off. **Verdict: NO_REGRESSION** for p99. The
+p50, p99.9 and late-start regressions all reproduce. The corrective campaign did not remove them.
+
+## Corrective campaign: V85-D22 cause
+
+The p50 increase is mostly a change in **which events the median falls on**, not slower processing. Each event either
+follows a sleep, so its caches are cold, or starts at once because the loop is behind schedule. Medians of 5 rounds of 9,000
+events at 3,000/s on a quiet machine (`c/c5/quiet-1.jsonl`, load 0.6; the probe wraps methods, so compare columns, not
+absolute values):
+
+| | V8.4 | V8.5 |
+|---|---|---|
+| p50, all events (the D22 metric) | 129.9 µs | 145.7 µs |
+| p50 of events after a sleep | 225.2 µs | **151.9 µs** |
+| p50 of events in a backlog | 108.2 µs | **99.4 µs** |
+| Share of events after a sleep | 25 % | 69 % |
+| p50 from the scheduled start | 487.0 µs | **305.0 µs** |
+| p99 from the scheduled start | **913.7 µs** | 1,287.6 µs |
+
+V8.5 is faster in both groups, and is usually caught up, so more of its events belong to the slower, cold group. The rows from
+the scheduled start are diagnostics and do not replace the declared metric, whose result is still +11 %. They also show a cost:
+the p99 from the scheduled start is about 40 % worse in V8.5. That is A4-F3.
+
+**Disposition: V85-D22 stays open**, with a cause confirmed on a quiet machine and three rejected corrections.
+
+## Corrective campaign: A4-F3 cause and a candidate correction
+
+A late start is an event that begins more than 1 ms after its scheduled time. The default `batch:64:10000` lets the writer take
+up to 64 records at once; while it hashes and writes them it competes with the acquisition loop for the interpreter lock.
+Shrinking the batch removes the effect (`c/c5/quiet-2.jsonl`; 4 rounds of 9,000 events at 3,000/s, load about 1; medians):
+
+| Python wake policy | Late starts | p50 | p99 | p99 from the scheduled start | CPU per event |
+|---|---|---|---|---|---|
+| V8.5 `batch:64:10000` (default) | **148.5** | 145.5 µs | 278.8 µs | 1,280 µs | 291.8 µs |
+| V8.5 `batch:8:10000` | **2** | 145.3 µs | 261.0 µs | 684 µs | 301.1 µs |
+| V8.5 `immediate` | 2 | 132.7 µs | 303.1 µs | 720 µs | 350.1 µs |
+| V8.4 | 6.5 | 129.4 µs | 308.0 µs | 919 µs | 343.9 µs |
+
+- `batch:8:10000` removes the late starts for about 3 % more CPU per event and does not change p50. It does **not** fix V85-D22.
+- `immediate` also brings p50 close to V8.4, but gives up the CPU saving.
+- Any user can select either today. **The default was not changed**: that needs the owner's approval, and a full D18 run with
+  the new default. This is a 4-round diagnostic, not that qualification.
+
+**Disposition: A4-F3 stays open**, with its cause supported and a candidate correction awaiting an owner decision.
+
+## Corrective campaign: A4-F2 cause
+
+Rate 0, 5 rounds of 15,000 events per variant, quiet machine (`c/c5/tail-2.jsonl`; `scripts/c5_tail.py`). p99.9, median:
+
+| Variant | V8.4 | V8.5 |
+|---|---|---|
+| Capture off, with the consumer thread | 929 µs | 1,149 µs |
+| Capture off, **without** the consumer thread | 212 µs | **180 µs** |
+| Python capture, with the consumer thread | 3,690 µs | 4,387 µs (4,029 µs with garbage collection off) |
+
+Without the thread that consumes samples, the tail is small and V8.5 is the faster version. The tail therefore comes from the
+two threads competing for the interpreter lock. V8.5 runs about 1.7 times as many events per second in this diagnostic, so it
+meets that competition more often per second. Garbage collection is not the cause: no collection ran in the median run, and
+disabling it did not remove the tail. An earlier run (`tail-1`) is invalid because of unrelated load and is not used. At matched
+load the p99.9 is better than V8.4 (0.852).
+
+**Disposition: A4-F2 stays open** as a rate-0 regression with a supported cause. No correction was found that keeps the design.

@@ -32,3 +32,9 @@ change. A4 changes only when the writer wakes and where it runs.
 - Durability against power loss or on real storage devices: deferred, as in A3.
 - Behaviour on a filesystem other than the test host's ext4 inside WSL2.
 - Physical serial hardware.
+
+## Corrective campaign
+
+The contracts above hold on `94732a0`. No encoder, reader, footer, protocol or sync rule changed. All 260 campaign runs and 84 wake
+runs completed with written = admitted. The suite passes with 1,479 tests, no failures and no skips, and 145 planted defects are
+detected ([manifest](V85_A4_TEST_AND_SANITIZER_EVIDENCE_MANIFEST.md)).

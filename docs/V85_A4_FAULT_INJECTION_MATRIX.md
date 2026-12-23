@@ -47,3 +47,9 @@ All three are detected (`a4/checks/defects-a4.json`, and the full engine set in 
 ## Not covered
 
 Power loss, real storage devices, NFS and other filesystems, physical serial hardware: deferred, as in A3.
+
+## Corrective campaign
+
+The full matrix, 9 faults under 7 configurations, passed again on `94732a0` in the plain, ASan/UBSan and TSan builds
+(`c/verify-1/`). The adaptive column now exercises the new controller. All three defects listed above are still detected, and 8 new
+planted defects cover the controller in both engines.

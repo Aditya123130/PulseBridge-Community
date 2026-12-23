@@ -82,3 +82,27 @@ Exploratory: WSL2 on a laptop, a software pty device, 6 rounds per pilot. The cr
 virtualised host; on bare metal it may be smaller, and so may A2-F1 itself. The formal measurement is the matched
 campaign ([evidence](V85_A4_MATCHED_BENCHMARK_EVIDENCE.md)). It confirms the pilots: `immediate` 51.0 % (CI 49.3–52.6),
 `colocated` 24.7 % (CI 23.4–26.2), 20 blocks.
+
+## Corrective campaign: can a cheaper wake fix `immediate`?
+
+No. Every wake primitive tried costs the signalling thread about the same when the writer sleeps on another virtual CPU.
+Evidence: `c/c2/wake-1.jsonl` (`scripts/c2_wake.cpp`; 5 rounds of 8,000 records; load about 2, exploratory).
+
+| Mechanism | Process CPU per record | Signalling cost |
+|---|---|---|
+| none | 32.3 µs | 0.2 µs |
+| condition variable; after unlock; raw futex | 62.3; 62.9; 63.5 µs | about 20 µs |
+| eventfd; pipe with a synchronous wake | 67.3; 69.9 µs | 21.8; 22.6 µs |
+| 50 µs bounded spin, then futex | 87.5 µs | 19 µs |
+| condition variable, both threads on one CPU | **49.2 µs** | 17 µs |
+
+The cross-CPU modes delivered about 0.6 wakes per record, because records arriving while the writer woke were taken
+together. The per-record figures therefore understate the cost of one wake.
+
+**False sharing** was tested by putting the shared fields on separate cache lines (`c/c2/false-sharing.json`, 6 rounds):
+`immediate` added 46.5 % CPU with the change and 42.4 % without. No benefit, so it was rejected.
+
+**Conclusion.** Under `immediate`, each record needs one wake of a sleeping thread, and on this host that wake costs more
+than the 30 % limit allows unless the writer is placed on the producer's CPU. That placement is `colocated`. A2-F1
+therefore stays **open** for `immediate`. The measured alternatives are `colocated` (same semantics, opt-in), `batch` and
+`adaptive`.

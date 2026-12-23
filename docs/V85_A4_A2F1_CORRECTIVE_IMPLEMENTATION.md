@@ -67,3 +67,27 @@ none larger than 2 (the lifecycle record may share the first), and no held wait 
   (bounded queue, explicit `queue_limit`), but the time from admission to write can grow.
 - The gain comes from avoiding a cross-CPU wake in a virtual machine. On bare metal it may be smaller. All evidence is
   exploratory (WSL2).
+
+## Corrective campaign
+
+**Owner decisions applied.** `PB_WAKE_IMMEDIATE_COLOCATED = 3` is approved. `immediate` stays the default. Python
+`CaptureConfig(wake_policy='colocated')` is now accepted, as an opt-in for the native engine only (`c45de99`). The Python
+engine cannot place its writer, so asking for `colocated` with it raises `ValueError`; no other policy is substituted.
+
+**A4-R1 mitigation, tried and reverted.** Two starvation guards released the writer from the producer's CPU when a record
+had waited more than 1 ms. The first let it return to its whole CPU set; the second excluded the producer's CPU. Results
+with a producer saturating its CPU at 10,000 records/s:
+
+| Variant | Maximum queue wait | Conditions |
+|---|---|---|
+| `colocated`, no guard | 5.1–6.6 ms | load 2.4 at the start |
+| First guard | 4.8–5.1 ms | quiet; about 17 releases per 20,000 records |
+| Second guard | 4.3–7.3 ms (`immediate` in the same run: 4.1–5.2 ms) | loaded machine, exploratory |
+
+The guards fired as designed but did not reduce the wait meaningfully, so neither was kept. The attempt also had a defect of
+its own: after a release, switching back to `immediate` did not restore the writer's CPU set. A fix was written but never
+applied, and the planted-defect results of that attempt are not valid, because its unchanged control failed
+(`c/c3/NOTES.txt`). None of this code is in the repository.
+
+**A4-R1 stays open as a documented limitation.** If the producer can saturate its CPU, use `immediate` or a batching policy.
+Admission never waits for the writer, the queue is bounded, and a full queue is refused explicitly.

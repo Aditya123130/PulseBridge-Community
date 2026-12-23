@@ -1,5 +1,29 @@
 # V8.5 stage A4: executive summary
 
+**The corrective campaign fixed the adaptive oscillation and added the approved `colocated` option to Python, and all correctness
+checks pass. It did not bring the default `immediate` policy under the 30 % CPU limit, and it did not remove the Python p50
+regression. The A4 gate stays BLOCKED** ([decision](V85_A4_FINAL_GATE_DECISION.md)). All performance evidence is exploratory (WSL2).
+Code: `94732a0`.
+
+| Finding | Before | After |
+|---|---|---|
+| A2-F1: `immediate` added CPU (limit 30 %) | 49.6 % | 49.8 %: **open** |
+| `colocated` added CPU | 25.0 % | 24.7 %: meets the limit |
+| A4-F1: adaptive target changes in 9,000 admissions at 3,000/s | 272 | **1: corrected** |
+| A4-F4 (new): adaptive added CPU | 23.3 % | 31.0 %: **over the limit** |
+| V85-D22: Python p50 against V8.4 | 1.119 | 1.113: **open**, cause confirmed |
+| A4-F2: Python p99.9 at rate 0 | 1.295 | 1.262: **open**, cause supported |
+| A4-F3: Python late starts per block (V8.4: 4) | 605 | 518: **open**; smaller batches remove it in a diagnostic |
+| A4-R1: longest `colocated` wait, saturated producer CPU | 6.2 ms | 5.5–6.3 ms: **open** |
+
+- **Verification:** 1,479 tests, 0 failures, 0 skips; 145 planted defects detected; sanitizers clean.
+- **Native migration:** nothing further was moved to C++. The native engine already covers the capture path, and no single Python
+  step explained the regressions ([inventory](V85_A4_PYTHON_P99_REPORT.md)).
+- **Not claimed:** production readiness, formal performance qualification, or any physical-hardware result.
+
+## First A4 gate (`562561a`), kept as history
+
+
 **A4 is implemented and verified, and the A3 gate is closed. A2-F1 has a measured remedy that keeps `immediate`
 semantics, but the default policy still fails the 30 % CPU limit. Whether the remedy is accepted is an owner decision,
 so the A4 gate is BLOCKED on that decision, not passed.** All performance evidence is exploratory (WSL2). Nothing is
@@ -9,7 +33,7 @@ Code: `562561a` on `development/v8.5-low-latency-architecture`, three commits on
 measurements ran on `04e7eba`, whose source differs from `562561a` only in one test.
 Decision record: [gate decision](V85_A4_FINAL_GATE_DECISION.md).
 
-## What was done
+### What was done
 
 1. **A3 closed.** The A3 diff was reviewed again with no defect found. A3-N1, the owner-accepted refusal at start, was
    verified property by property ([A3 acceptance](V85_A4_A3_FINAL_ACCEPTANCE.md)).
@@ -25,7 +49,7 @@ Decision record: [gate decision](V85_A4_FINAL_GATE_DECISION.md).
 5. **Faults**: 9 fault types under 7 policy configurations, 63 cells in each of three builds (plain, ASan/UBSan, TSan),
    all pass. Three new planted defects are detected ([matrix](V85_A4_FAULT_INJECTION_MATRIX.md)).
 
-## Key results (20 matched blocks; median, 95 % CI)
+### Key results (20 matched blocks; median, 95 % CI)
 
 | Policy | Added CPU (limit 30 %) | Loss (15 / 10 / 5 %) |
 |---|---|---|
@@ -53,7 +77,7 @@ Decision record: [gate decision](V85_A4_FINAL_GATE_DECISION.md).
   inherited test: a race in the test, not an engine fault (A4-T1). The test was corrected in `562561a`, and the failed
   run is kept on record.
 
-## Owner decisions requested
+### Owner decisions requested
 
 1. **A2-F1**: accept `colocated` as A2-F1's remedy while `immediate` stays the default, make `colocated` the native
    default, or keep A2-F1 open.
@@ -63,12 +87,12 @@ Decision record: [gate decision](V85_A4_FINAL_GATE_DECISION.md).
 4. **A4-F1**: authorise the adaptive hysteresis remedy, or accept the finding for the opt-in policy.
 5. **A3-P1**: confirm closure.
 
-## Not claimed
+### Not claimed
 
 No production readiness, no formal performance qualification, and no bare-metal or physical-hardware result. A5 is
 not started.
 
-## Storage
+### Storage
 
 C: free 102.7 GiB at the end (normal band). The A4 evidence store is 117 MiB. The one disposable item, for separately
 approved cleanup, is the campaign builds and exported sources in `a4/campaign/build/` (18 MiB). The temporary `/tmp/pb-a4-*`

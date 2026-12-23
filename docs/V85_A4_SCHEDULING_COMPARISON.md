@@ -62,3 +62,14 @@ matrix checks at 500 ms.
 One host (WSL2, 16 CPUs), one closed workload, the pty software device, one budget (2 ms). Batching policies with longer
 budgets were not compared here: the A2 and A3 `batch` defaults are already characterised in those stages. Bare-metal
 cross-CPU wakes are usually cheaper, so on bare metal `immediate` may cost less and `colocated` may gain less.
+
+## Corrective campaign: revised dispositions
+
+Results: [matched evidence](V85_A4_MATCHED_BENCHMARK_EVIDENCE.md). These replace the rows above where they differ.
+
+| Policy | Disposition |
+|---|---|
+| `immediate` | Default, by owner decision. Fails the CPU limit (49.8 %): A2-F1 open |
+| `colocated` | Approved as an explicit opt-in, in C, C++ and Python (native engine only). Meets the CPU limit (24.7 %). Long waits if the producer saturates its CPU (A4-R1) |
+| fixed 16, fixed 64 | The cheapest options (12.0–12.6 %) where a bounded delay is acceptable |
+| adaptive (64, 2 ms) | Opt-in. No longer oscillates (A4-F1 corrected), but adds 31.0 % CPU, over the limit (A4-F4). **Not recommended at about 3,000/s**: fixed 16 costs less than half |

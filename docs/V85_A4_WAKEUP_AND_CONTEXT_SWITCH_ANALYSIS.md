@@ -70,3 +70,23 @@ Status: **exploratory (WSL2).** Two measurements, both on `04e7eba`:
 
 There is no perf, strace or valgrind on this host. Wakeups are the engine's own counters, which `pb_wake_stats`
 documents. Context switches come from `getrusage` of the runtime process. Both are counts, not timings. WSL2 only.
+
+## Corrective campaign: wake counters on `94732a0`
+
+Three repetitions of the same 28 runs, load about 1 (`c/c7/wakes-1.json` to `wakes-3.json`). All 84 captures are complete and
+verified, with written = admitted.
+
+| Adaptive (64, 2 ms) | 200/s | 1,000/s | 3,000/s | 10,000/s |
+|---|---|---|---|---|
+| Target changes, three repetitions | 0 / 0 / 0 | 0 / 0 / 0 | **1 / 1 / 1** (was 272) | 4 / 8 / 4 |
+| Notifies per record | 1.00 | 1.00 | 0.51 (was 0.42) | 0.12–0.13 |
+| Longest queue wait | 0.65–0.71 ms | 0.32–0.38 ms | 0.55–1.03 ms | 1.0–2.1 ms |
+
+The rule fixed beforehand was at most 10 changes in 9,000 admissions at 3,000/s, in every repetition. **A4-F1 is corrected.** The
+price is the higher wake rate at 3,000/s, registered as A4-F4 ([evidence](V85_A4_MATCHED_BENCHMARK_EVIDENCE.md)).
+
+`colocated` with a saturated producer CPU still shows long waits: 3.8–4.7 ms at 3,000/s and 5.5–6.3 ms at 10,000/s, with batches of
+up to 63 records, against 0.3–0.6 ms for `immediate`. **A4-R1 is not mitigated.**
+
+In the closed loop, voluntary and involuntary switches per event are unchanged for every policy except adaptive (2.52 voluntary,
+was 2.36).
