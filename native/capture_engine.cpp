@@ -25,6 +25,7 @@
 #include <pthread.h>
 #include <sched.h>
 #include <signal.h>
+#include <sys/mman.h>
 #include <unistd.h>
 
 #include "json.h"
@@ -115,11 +116,46 @@ private:
     std::string buffer_;
 };
 
+// Memory for the queue buffers, mapped and unmapped directly (V8.5 A4-F6).
+//
+// The engine lives in a host process and uses that process's malloc. glibc raises its mmap
+// threshold for the whole process when a large mapped block is freed, up to 32 MiB. One freed
+// engine then made every later large block come from the host's main heap, where a small block
+// above it keeps its touched pages resident. A mapping of its own returns every page at destroy
+// and leaves the host's allocator as it was. AddressSanitizer builds keep the checked allocator,
+// which has no such threshold and sees reads past the end.
+template <typename T>
+struct Mapped {
+    using value_type = T;
+    Mapped() noexcept = default;
+    template <typename U>
+    Mapped(const Mapped<U>&) noexcept {}
+    [[nodiscard]] T* allocate(std::size_t n) {
+#if defined(__SANITIZE_ADDRESS__)
+        return std::allocator<T>().allocate(n);
+#else
+        if (n > std::numeric_limits<std::size_t>::max() / sizeof(T)) throw std::bad_alloc();
+        void* const memory = ::mmap(nullptr, n * sizeof(T), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (memory == MAP_FAILED) throw std::bad_alloc();
+        return static_cast<T*>(memory);
+#endif
+    }
+    void deallocate(T* memory, std::size_t n) noexcept {
+#if defined(__SANITIZE_ADDRESS__)
+        std::allocator<T>().deallocate(memory, n);
+#else
+        (void)::munmap(memory, n * sizeof(T));
+#endif
+    }
+    friend bool operator==(const Mapped&, const Mapped&) noexcept { return true; }
+};
+using QueueBytes = std::basic_string<char, std::char_traits<char>, Mapped<char>>;
+
 // Encoded bodies back to back, with their lengths in admission order.
 struct Batch {
-    std::string bytes;
-    std::vector<std::uint32_t> sizes;
-    std::vector<std::uint64_t> admitted;  // Logical admission time of each record.
+    QueueBytes bytes;
+    std::vector<std::uint32_t, Mapped<std::uint32_t>> sizes;
+    std::vector<std::uint64_t, Mapped<std::uint64_t>> admitted;  // Logical admission time of each record.
     void clear() noexcept {
         bytes.clear();
         sizes.clear();
@@ -133,7 +169,7 @@ struct Batch {
 // max_record_bytes and admission rejects it (RECORD_LIMIT) by its counted length.
 class Bounded {
 public:
-    explicit Bounded(std::string& bytes) noexcept : bytes_(bytes), base_(bytes.size()) {}
+    explicit Bounded(QueueBytes& bytes) noexcept : bytes_(bytes), base_(bytes.size()) {}
     void push_back(char c) noexcept { append(&c, 1); }
     void append(const char* text, std::size_t n) noexcept {
         if (!over_ && n <= bytes_.capacity() - bytes_.size()) bytes_.append(text, n);
@@ -150,7 +186,7 @@ public:
     void discard() noexcept { bytes_.resize(base_); }  // Shrinks only: never allocates.
 
 private:
-    std::string& bytes_;
+    QueueBytes& bytes_;
     std::size_t base_, length_ = 0;
     bool over_ = false;
 };

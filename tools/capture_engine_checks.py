@@ -43,6 +43,12 @@ DEFECTS = (
     # record' has no site. These plant the ways the bounded queue buffers can be wrong.
     ('queue buffers not reserved', ENGINE, '            incoming_.bytes.reserve(room);\n            outgoing_.bytes.reserve(room);\n',
      '', PROGRAM),
+    # A4-F6: freeing the buffers with free() changes glibc's mmap threshold for the whole host process.
+    ('queue buffers from the host heap', ENGINE, 'using QueueBytes = std::basic_string<char, std::char_traits<char>, Mapped<char>>;',
+     'using QueueBytes = std::string;', PROGRAM),
+    ('queue mapping leaked', ENGINE, '        (void)::munmap(memory, n * sizeof(T));\n', '        (void)memory, (void)n;\n', PROGRAM),
+    ('run logger registered for good', 'pi/transport.py', 'logging.Logger("pulsebridge.run."', 'logging.getLogger("pulsebridge.run."',
+     'test_resource_ownership.RunLoggerLifetime.test_runs_leave_no_logger_registered'),
     ('bounded encoder grows the buffer', ENGINE, 'if (!over_ && n <= bytes_.capacity() - bytes_.size())',
      'if (!over_)', PROGRAM),
     ('writer named only when it runs', ENGINE, '            pthread_setname_np(writer_.native_handle(), "pb-capture");\n',

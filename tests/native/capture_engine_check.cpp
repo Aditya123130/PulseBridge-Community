@@ -1,6 +1,6 @@
 // Fault injection and concurrency checks for the native capture engine.
 //
-// Allocation is replaced through operator new; write, fsync, close and
+// Allocation is replaced through operator new and mmap; write, fsync, close and
 // pthread_create, pthread_join and pthread_mutex_lock through the linker's --wrap option. The engine itself has no
 // test hooks. The engine source is included so one rare counter can be preset.
 #include <algorithm>
@@ -28,6 +28,8 @@
 #include <thread>
 #include <utility>
 #include <vector>
+
+#include <malloc.h>
 
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wsubobject-linkage"  // From including a .cpp file.
@@ -81,6 +83,30 @@ void operator delete(void* memory) noexcept { release(memory); }
 void operator delete(void* memory, std::size_t) noexcept { release(memory); }
 
 extern "C" {
+void* __real_mmap(void*, size_t, int, int, int, off_t);
+int __real_munmap(void*, size_t);
+
+// The queue buffers are mapped (A4-F6): counted and failed like any other allocation.
+void* __wrap_mmap(void* address, size_t size, int protection, int flags, int fd, off_t offset) {
+    if (std::this_thread::get_id() == main_thread) {
+        ++main_allocations;
+        if (fail_allocation >= 0 && fail_allocation-- == 0) {
+            errno = ENOMEM;
+            return MAP_FAILED;
+        }
+    } else {
+        ++writer_allocations;
+    }
+    void* memory = __real_mmap(address, size, protection, flags, fd, offset);
+    if (memory != MAP_FAILED) ++live;
+    return memory;
+}
+
+int __wrap_munmap(void* memory, size_t size) {
+    --live;
+    return __real_munmap(memory, size);
+}
+
 ssize_t __real_write(int, const void*, size_t);
 int __real_fsync(int);
 int __real_close(int);
@@ -467,6 +493,27 @@ void largest_configuration_stays_virtual() {
     }
     const auto s = finish(engine);
     CHECK(s.complete && s.admitted == 2001);
+}
+
+// A4-F6: starting and destroying engines leaves the host's allocator as it was. Freeing one
+// large malloc block raises glibc's mmap threshold for the whole process, after which the
+// host's own 4 MiB block comes from the main heap instead of a mapping of its own.
+// The sanitizers replace malloc, so they have no such state to check.
+void host_allocator_is_unchanged() {
+#if defined(__GLIBC__) && !defined(__SANITIZE_ADDRESS__) && !defined(__SANITIZE_THREAD__)
+    const auto before = mallinfo2();
+    for (int i = 0; i < 20; ++i) {
+        auto* engine = start(config(open_file("complete-host-" + std::to_string(i))));
+        offer_paced(engine, 50);
+        CHECK(finish(engine).complete);
+    }
+    void* volatile probe = std::malloc(4u << 20);  // The host's own large block.
+    CHECK(probe != nullptr);
+    const auto after = mallinfo2();
+    std::free(probe);
+    CHECK(after.hblks == before.hblks + 1);          // Still a mapping of its own.
+    CHECK(after.arena <= before.arena + (1u << 20));  // The main heap did not take the buffers.
+#endif
 }
 
 bool thread_named(std::string_view wanted) {
@@ -1211,6 +1258,7 @@ int main(int argc, char** argv) {
     CHECK(!header.empty());
     const std::pair<const char*, void (*)()> checks[] = {
         {"sha256_paths", sha256_paths},
+        {"host_allocator_is_unchanged", host_allocator_is_unchanged},  // First: nothing large was freed yet.
         {"invalid_configuration", invalid_configuration},
         {"start_failures", start_failures},
         {"offers_never_allocate", offers_never_allocate},
