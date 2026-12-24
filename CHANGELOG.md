@@ -10,8 +10,9 @@ unpublished candidates or corrective work folded into a later release. See
   refused, written, flushed and durable, the queue's high water, the age of the oldest record and
   the time under pressure. A `Client` diagnosis has stage latencies, connection epochs and the
   count of samples refused after close. In C: `pb_engine_progress` and `pb_rt_observe`; the
-  runtime's summary has the key `observation`. The first Ctrl-C during a recording command now asks for
-  a stop instead of interrupting the SDK, which could leave a lock taken and hang. Otherwise all additions; no default, overload policy, file
+  runtime's summary has the key `observation`. Every Ctrl-C during a recording command now asks for
+  a stop instead of interrupting the SDK, which could leave a lock taken and hang; SIGTERM still ends
+  the process at once and leaves a recoverable file. Otherwise all additions; no default, overload policy, file
   format, protocol, structure or ABI version changes. See the
   [runtime contract](docs/V85_A5_RUNTIME_CONTRACT.md).
 - **Default changed:** both capture engines, the C interface and `pulsebridge-runtime` now wake the
