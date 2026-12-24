@@ -60,9 +60,20 @@ the bound itself are unchanged, and a policy that takes one record at a time beh
 **Measured after the correction:** 6 paired blocks against `0fa4bd3` (300 runs, none failed): no CPU or latency figure of 25 workloads is measurably
 worse. In the one-hour run five series pass and the Python host with the Python engine fails its memory limit ([memory](V85_A4_MEMORY_AND_RESOURCE_IMPACT.md)).
 
-**A4-F9, found on Windows, not changed:** `recover_capture` compares `stat()` of the path with `fstat()` of the open file, including the change time. On
-Windows the two can briefly differ for a file written a moment ago (3 of 40 fresh files), and recovery then refuses a good file with "source changed during
-validation". No data is altered, and a later attempt can succeed. The code is inherited and Windows is not a qualified platform.
+**A4-F9, corrected in `2095c1d` and `0a26226`:** recovery and replay compare the file at the path with the file they have open, to notice a source that changes meanwhile. On
+Windows, Python's `stat()` of a path reports the *creation* time as `st_ctime`, and `fstat()` of an open file the *change* time. They differ for almost every
+real capture, so a good file was refused, and refused again on every retry. An earlier version of this page called the difference brief and said a later attempt
+could succeed; **that was wrong**. No data was altered. On Windows both identities now come from `fstat()`; other systems behave as before.
+
+| Real Windows files, Python 3.14.7 and 3.12.1 | Before | After |
+|---|---|---|
+| Capture open for 0.1 s | 50 of 50 refused, on both | 0 of 50 |
+| Capture written at once | 16 and 21 of 100 refused | 0 of 100 |
+| Second attempt on the same 150 files | 66 and 71 refused | 0 of 150 |
+| Appended to, or replaced by an equal copy, while being read | Refused | Still refused |
+
+The regression tests fail without the correction and pass with it, on Windows and, with Windows' times simulated, on Linux.
+Windows is still not a qualified platform: only these tests ran there.
 
 ## When a record is safe (all policies)
 

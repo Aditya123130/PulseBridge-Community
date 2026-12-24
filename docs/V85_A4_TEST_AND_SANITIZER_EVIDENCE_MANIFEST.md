@@ -1,5 +1,7 @@
 # V8.5 stage A4: test and sanitizer evidence manifest
 
+**Final candidate `0a26226`:** results in the [closure report](V85_A4_CLOSURE_REPORT.md#6-verification), raw files in the evidence store under `x/`. Everything below is history.
+
 ## Candidate
 
 | Item | Value |

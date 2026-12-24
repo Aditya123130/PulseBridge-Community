@@ -1,6 +1,6 @@
 # V8.5 stage A4: A2-F1 root cause (added CPU of the `immediate` wake policy)
 
-Status: **root cause identified (exploratory, WSL2).** A2-F1 is the mandatory 30 % CPU limit exceeded by the native
+Status: **root cause identified (exploratory, WSL2).** The owner later amended the requirement and changed the default ([closure report](V85_A4_CLOSURE_REPORT.md)); the result below stands. A2-F1 is the mandatory 30 % CPU limit exceeded by the native
 capture under the default `immediate` wake policy: about 51–55 % added process CPU in the A2 and A3 runs. The dominant
 cost is the cross-CPU wakeup of the writer for every record, which the producer thread pays. It is not the writer's work
 (SHA-256, encoding, write system calls).

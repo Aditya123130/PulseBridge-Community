@@ -10,6 +10,9 @@ One product file, `native/sha256.h`: SHA-256 through the x86 SHA instructions wh
 (mapped buffers) and `pi/transport.py` (unregistered logger), with tests. There is no change to
 the API, ABI, defaults, wake policies, capture format, Protocol 3 or the Python engine.
 
+Later commits do change more: `c8c116c` (flush deadline), `74a1425` (memory), `2095c1d` and `0a26226` (default `batch:16`, Windows recovery).
+The [closure report](V85_A4_CLOSURE_REPORT.md) describes them. **No independent reviewer has looked at any of them.**
+
 ## Reproduce
 
 ```bash
@@ -36,6 +39,7 @@ owner for a copy. The rules fixed before the runs are in `u/PREDECLARED_RULES.md
 9. Does the A4-F8 correction flush every record of a late batch in both engines, without a new write per record? See `drain()` and `_consume`.
 10. Is `batch:16` really the better choice than commit points, or do the fixed weights decide it? See [selection, sections 5 and 10](V85_A4_ARCHITECTURE_SELECTION.md).
 11. Is the reference cycle (A4-F10) the whole cause of the memory failure, and does `74a1425` remove it safely? The evidence is in the [memory report](V85_A4_MEMORY_AND_RESOURCE_IMPACT.md).
+12. Does any program rely on one wake per record without asking for it? The new default changes its timing; see the [compatibility matrix](V85_COMPATIBILITY_MATRIX.md#defaults).
 
 ## Adversarial self-review
 

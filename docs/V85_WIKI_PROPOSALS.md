@@ -23,13 +23,12 @@ drift apart.
 - **Source:** [CAPTURE.md, writer wake policy and stage timing](CAPTURE.md#writer-wake-policy-and-stage-timing-v85);
   [scheduler specification](V85_ADAPTIVE_SCHEDULER_SPECIFICATION.md).
 - **Content:**
-  - The native engine defaults to `immediate`, as in V8.4. The Python engine defaults to `batch`.
-  - `batch` and `adaptive` are opt-in, and `adaptive` is experimental.
+  - Both engines default to batches of 16 records. `immediate`, `batch` with 64 records and, on the
+    native engine, `colocated` are supported choices; `adaptive` is experimental.
   - Record order and accounting are unchanged under every policy. The cost is up to one
     budget of extra latency before a record reaches the file.
 - **Must state:** the research study does not recommend `adaptive` as the default
-  ([research report](V85_RESEARCH_REPORT.md)). Changing the default needs the owner's
-  approval.
+  ([research report](V85_RESEARCH_REPORT.md)). The owner chose batches of 16 on 2026-12-24.
 
 ## Proposal 2: new page "Capture stage timing"
 

@@ -1,6 +1,6 @@
 # V8.5 stage A4: memory and resource impact
 
-**Current result: E1 is met on `74a1425`. It was not met on `c8c116c`; the cause was a reference cycle, now corrected (A4-F10). See the last section.**
+**Current result: E1 is met on `74a1425`. It was not met on `c8c116c`; the cause was a reference cycle, now corrected (A4-F10). See the last section. With the new defaults, `0a26226` meets it again for one hour ([closure report](V85_A4_CLOSURE_REPORT.md#6-verification)).**
 
 Status: **exploratory (WSL2).** A4 adds no allocation, buffer, thread or descriptor. Measured on `04e7eba`.
 

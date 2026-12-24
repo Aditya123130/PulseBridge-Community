@@ -93,14 +93,21 @@ writer waits, flushes and the first system error number.
 
 ### Writer wake policy and stage timing (V8.5)
 
-The wake fields default to the engine's own policy. The native engine wakes the writer
-for every record (`immediate`), as in V8.4. Since V8.5 the Python engine defaults to
-`batch` with 64 records and a 10 ms budget (capped at `flush_interval_s`). In Python a
-writer wake per record costs more than the write itself, because the writer shares one
-interpreter lock with acquisition (owner decision O2; see the
-[O2 findings](V85_A0_O2_D18_FINDINGS.md)). Set `wake_policy='immediate'` to keep the
-V8.4 behaviour on either engine; explicit values are never changed. The `batch` and
-`adaptive` policies let records wait up to `wake_budget_s` so that one wake takes several.
+Both engines default to `batch` with 16 records (owner decision of 2026-12-24; see the
+[A4 closure report](V85_A4_CLOSURE_REPORT.md)). The budget is 2 ms on the native engine and 10 ms on
+the Python engine, capped at `flush_interval_s`. V8.4 woke the writer for every record; set
+`wake_policy='immediate'` to keep that. Explicit values are never changed, and a capture keeps
+its policy from start to stop.
+
+| Policy | Use it for | `CaptureConfig` | `pulsebridge-runtime --wake` |
+|---|---|---|---|
+| `batch:16` | The default; sustained data from about 1,000 records/s | unset | unset |
+| `batch:64` | Lowest CPU use; records become readable later | `wake_policy='batch', wake_batch_records=64, wake_budget_s=.01` | `batch:64:10000` |
+| `immediate` | The writer takes each record at once; most CPU, over the 30 % limit | `wake_policy='immediate'` | `immediate` |
+| `colocated` | One wake per record at less CPU; native engine only | `wake_policy='colocated'` | `colocated` |
+
+Give `batch:64` its budget too: on the native engine 64 records alone still wait at most 2 ms.
+The `batch` and `adaptive` policies let records wait up to `wake_budget_s` so that one wake takes several.
 Records are written in the same order to the same file, and the accounting is unchanged.
 The cost is latency: the time from admission to a flush grows from at most the flush
 interval to at most the budget plus the flush interval.
@@ -111,7 +118,7 @@ experimental.
 
 `wake_policy='colocated'` (V8.5 A4, opt-in, native engine only) keeps `immediate`'s one
 wake per record but lets the writer wait on the CPU of the last admission, which lowers the
-cost of each wake. It is never a default. The Python engine refuses it with `ValueError`,
+cost of each wake. It is not the default. The Python engine refuses it with `ValueError`,
 so with `engine='auto'` and no native engine the capture fails at creation rather than
 running under another policy. See the [A4 ADR](V85_A4_ADR.md).
 
@@ -212,8 +219,8 @@ See [qualification](CAPTURE_QUALIFICATION.md) for the tests and how to repeat th
 | flush_records | 64 | integer 1..65536 |
 | flush_interval_s | 0.05 | finite positive, at most 60 |
 | fsync | false | boolean |
-| wake_policy | engine default: Python `batch`, native `immediate` | `immediate`, `batch`, `adaptive`, or `colocated` (native only) |
-| wake_batch_records | engine default: Python 64, native 16 | integer 1..65536; the batch size, or the adaptive maximum |
+| wake_policy | `batch` | `immediate`, `batch`, `adaptive`, or `colocated` (native only) |
+| wake_batch_records | 16 (Python engine with `adaptive`: 64) | integer 1..65536; the batch size, or the adaptive maximum |
 | wake_budget_s | engine default: Python 0.010, native 0.002, each capped at `flush_interval_s` | finite positive, at most 60; unless the resolved policy is `immediate` or `colocated`, at most `flush_interval_s` |
 | stage_timing | true | boolean |
 

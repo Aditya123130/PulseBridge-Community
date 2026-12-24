@@ -13,7 +13,7 @@ row was checked. "Hosted" means a GitHub Actions run on the V8.5 branch; see the
 | Replay | — | — | None: `pi/replay*.py` are byte-identical | Replay suites |
 | Capture engine ABI (`libpulsebridge_capture.so`) | `PB_ABI_VERSION` 2 | 2 | Additive. Four new functions (`pb_engine_set_wake`, `pb_engine_wake_stats`, `pb_engine_set_timing`, `pb_engine_stage_stats`), each with a size-checked struct. No existing function or struct changed | The loader checks the ABI version, struct sizes and every symbol before use. A library without the new functions is reported `incompatible`: `auto` then selects the Python engine, and an explicit `native` request fails before anything is captured |
 | Data plane ABI (`libpulsebridge_dataplane.so`) | — (new in V8.5) | `PB_DP_ABI_VERSION` 1 | New, optional library | `unsupported_platform`, `not_installed`, `load_failed` and `incompatible` are reported, with the Python data plane used instead |
-| Python API (`pulsebridge` package) | 8.4.0 | 8.4.0 (version not yet changed) | Additive only. New `CaptureConfig` fields have defaults that keep V8.4 behaviour: `wake_policy='immediate'`, `stage_timing=True` (timing only, no change to what is written) | Full suite, including every V8.4 test unchanged |
+| Python API (`pulsebridge` package) | 8.4.0 | 8.4.0 (version not yet changed) | Additive only. New `CaptureConfig` fields: `wake_policy` (default batches of 16, see [Defaults](#defaults)), `stage_timing=True` (timing only, no change to what is written) | Full suite, including every V8.4 test unchanged |
 | CLI (`pulsebridge`) | — | — | No command, argument or exit code removed or changed. `capture record --engine` exists in both. One documentation clarification (V85-D17) | CLI suites; cross-version check below |
 | Studio HTTP API | — | — | Additive: `software` in the status response, and the Performance view | `test_studio_broker`, browser suite |
 
@@ -53,13 +53,17 @@ not used, are in the capture status, `capture engines` and Studio.
 
 ## Defaults
 
-V8.5 changes one default, by owner decision (stage A0, option B):
-- the Python engine's writer wakes in batches (64 records, 10 ms) instead of per record. The
-  native engine keeps `immediate`. Record order, file format, accounting, limits, sync and
-  footer rules are unchanged. A record may reach the operating system up to 10 ms later than in
-  V8.4, so a crash of the process can lose up to 10 ms more of unflushed records.
-  `wake_policy='immediate'` restores the V8.4 timing. The evidence is in the
-  [O2 findings](V85_A0_O2_D18_FINDINGS.md);
+V8.5 changes one default, by owner decision (2026-12-24, stage A4):
+- the writer of both engines wakes for batches of 16 records instead of for each record. A record
+  waits at most 2 ms (native engine) or 10 ms (Python engine) for its batch, so it may reach the
+  operating system that much later than in V8.4, and a crash of the process can lose that much more
+  unflushed data. Record order, file format, accounting, limits, sync and footer rules are
+  unchanged. `wake_policy='immediate'` restores the V8.4 timing. Files of either kind are read by
+  the same readers. Evidence: [architecture selection](V85_A4_ARCHITECTURE_SELECTION.md);
+- a C program that never calls `pb_engine_set_wake` gets the same default. Structures, symbols
+  and `PB_ABI_VERSION` are unchanged. To keep one wake per record, set `PB_WAKE_IMMEDIATE`;
+- `wake_policy='batch'` without a size on the Python engine now means 16 records (64 in earlier,
+  unpublished V8.5 commits). `adaptive` keeps its maximum of 64 there;
 - queue limits (1,024 records, 8 MiB) and the flush interval are unchanged.
 
 Stage timing is on by default. It adds counters, not records. Its cost is measured in the

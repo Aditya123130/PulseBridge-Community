@@ -34,7 +34,7 @@ for the generic workloads in the research plan, not measured guarantees:
 
 | Workload | Concern | Handoff `sample_capacity` | Capture |
 |---|---|---|---|
-| Sensor, low rate | Every sample matters; rates are low | Default 256 | Defaults; `wake_policy` immediate (lowest latency) |
+| Sensor, low rate | Every sample matters; rates are low | Default 256 | `wake_policy='immediate'` or `'colocated'`: records are taken at once, and at low rates batches of 16 save no CPU |
 | Robotics control loop | Bounded latency per sample | Small (16–64), so a slow consumer is visible as drops rather than as delay | Defaults |
 | Burst | Short peaks above the writer's rate | Peak burst length | `max_pending_records` ≥ peak burst; batch or adaptive to cut writer wakeups |
 | Mixed | Steady load with bursts | Peak burst length | Adaptive, 64-record cap |

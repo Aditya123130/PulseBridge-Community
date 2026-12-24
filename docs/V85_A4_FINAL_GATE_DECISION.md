@@ -1,5 +1,11 @@
 # V8.5 stage A4: final gate decision
 
+**Disposition after the owner's decision of 2026-12-24: CONDITIONAL GO for closing A4** on `0a26226`. The conditions are hosted CI on the published commit
+and the owner's acceptance of the limitations that remain. **A5 stays on HOLD.** This is not a release decision, and there has been no independent review.
+Criteria, results and limitations: [closure report](V85_A4_CLOSURE_REPORT.md).
+
+## Fifth A4 gate (`74a1425`), kept as history
+
 **Disposition after the final architecture campaign: BLOCKED. Recommendation for A4 closure: NO-GO.** One mandatory limit is not met: `immediate` adds
 47.7 % CPU against 30 % (A2-F1). The memory limit, not met on `c8c116c`, is met on `74a1425` (A4-F10). The architecture recommendation is to
 keep the existing engine ([selection](V85_A4_ARCHITECTURE_SELECTION.md)). **A5 stays on HOLD.** This is not a release decision.

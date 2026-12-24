@@ -1,5 +1,11 @@
 # V8.5 stage A4: executive summary
 
+**The owner kept the existing engine, made `batch:16` the default and limited the 30 % CPU rule to `batch:16`, `batch:64` and `colocated`.** `immediate` failed
+the original rule (47.7 %) and stays as a documented exception. Candidate: `0a26226`, local. Recommendation: conditional GO
+([closure report](V85_A4_CLOSURE_REPORT.md)). All performance evidence is exploratory (WSL2).
+
+## Architecture selection (`74a1425`), kept as history
+
 **Keep the existing engine. A4 stays NO-GO and A5 stays on HOLD** ([selection](V85_A4_ARCHITECTURE_SELECTION.md), [gate](V85_A4_FINAL_GATE_DECISION.md)).
 Code: `74a1425`, local. All performance evidence is exploratory (WSL2).
 

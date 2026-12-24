@@ -18,7 +18,7 @@ item below supports a requirement that is already in it. A5 stays on hold until 
 
 ## After the architecture selection
 
-The recommendation is to keep the existing engine, so no stage needs a changed plan. If the owner later adopts commit points, A5 has to define "queue wait" again and refuse
+The owner kept the existing engine on 2026-12-24, with batches of 16 as the default, so no stage needs a changed plan. If commit points were adopted later, A5 has to define "queue wait" again and refuse
 records before they are chained, and A8 has two write paths to qualify ([selection, section 8](V85_A4_ARCHITECTURE_SELECTION.md)). For A6, document which
 policy suits which rate: `batch:16` or `batch:64` for sustained data, `batch:64` or `colocated` below about 1,000 records/s.
 

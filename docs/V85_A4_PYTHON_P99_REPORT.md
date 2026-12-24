@@ -2,7 +2,8 @@
 
 Status: **exploratory (WSL2).** Python p99 at matched load: **no regression** under the declared rule. Python
 regressions that remain: **p50 with capture (V85-D22, open)**, **late starts with capture** and **p99.9 at rate 0**.
-None of them is hidden behind native results. Every figure here is from the **Python engine**: the native engine
+The default measured here is `batch:64:10000`; since 2026-12-24 it is `batch:16:10000`, which corrects the late
+starts and leaves the other two ([closure report](V85_A4_CLOSURE_REPORT.md)). None of them is hidden behind native results. Every figure here is from the **Python engine**: the native engine
 takes no part in these runs.
 
 ## Procedure (unchanged from A0)

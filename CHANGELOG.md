@@ -6,6 +6,13 @@ unpublished candidates or corrective work folded into a later release. See
 
 ## 8.5.0.dev1 — Unpublished V8.5 development campaign
 
+- **Default changed:** both capture engines, the C interface and `pulsebridge-runtime` now wake the
+  writer for batches of 16 records (budget 2 ms native, 10 ms Python). V8.4 did so for every
+  record; `wake_policy='immediate'`, `--wake immediate` or `PB_WAKE_IMMEDIATE` keeps that. Explicit
+  policies, file format, structures and symbols are unchanged. This replaces the per-engine defaults
+  described further down. See [CAPTURE.md](docs/CAPTURE.md#writer-wake-policy-and-stage-timing-v85).
+- Fix recovery and replay on Windows, which refused almost every unchanged capture that had been
+  open for a tenth of a second or more with "source changed during validation". No data was altered.
 - Fix flushing under the `batch` and `adaptive` capture policies in both engines: a flush
   deadline that passed while a batch was waiting flushed only its first record. It now
   flushes the whole batch. No API, default or format change.

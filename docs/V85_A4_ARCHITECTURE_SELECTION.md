@@ -1,12 +1,12 @@
 # V8.5 stage A4: architecture redesign and final selection
 
-Status: **recommendation for owner review. Nothing here is adopted; no default, interface, file format or requirement has changed.**
+Status: **accepted by the owner on 2026-12-24.** The existing engine stays, `batch:16` becomes the default and the CPU requirement is amended (section 9). Sections 1 to 8 and 10 are the record as submitted, when `immediate` was still the default.
 Evidence is exploratory: one laptop, WSL2, a software device, captures on a memory file system unless ext4 is named. No bare-metal, ARM64,
 physical-device or power-loss result exists. Performance was measured on `c8c116c`; the later `74a1425` changes only when a closed client's memory is freed. Prototype: `1a7e489` on a separate local branch, not merged.
 
 ## 1. Decision
 
-**GO FOR EXISTING ARCHITECTURE RETENTION. The A4 gate stays NO-GO and A5 stays on HOLD.**
+**GO FOR EXISTING ARCHITECTURE RETENTION,** accepted by the owner. Current gate: [closure report](V85_A4_CLOSURE_REPORT.md). A5 stays on HOLD.
 
 | Question | Answer |
 |---|---|
@@ -196,21 +196,29 @@ each until the garbage collector ran (A4-F10, [details](V85_A4_MEMORY_AND_RESOUR
 
 Neither option blocks A5 to A9. The existing engine is the simpler base for them ([recommendations by stage](V85_A5_A9_RECOMMENDATIONS.md)).
 
-## 9. Proposed clarification of the master plan (draft, not applied)
+## 9. Requirement amendment, approved by the owner on 2026-12-24
 
 | Item | Text |
 |---|---|
-| Today | Native capture adds at most 30 % CPU. Reviews have applied this to the default policy, `immediate` |
-| Proposed | The limit applies to every policy documented as suitable for sustained capture: `batch:16:2000`, `batch:64:10000` and `colocated`. `immediate` stays available and default, with its measured cost printed next to it as a **known non-conformance** |
-| Visible difference | None in behaviour. Users who want low CPU must choose a policy |
+| Original | Native capture adds at most 30 % CPU. Reviews applied this to the default policy, then `immediate` |
+| Amended | The limit applies to `batch:16`, `batch:64` and `colocated`. `immediate` stays available as a documented exception |
+| Default | `batch:16` on both engines, in place of `immediate` (native) and `batch:64` (Python). Explicit choices are unchanged; nothing switches policy by itself |
+| Not a retrospective pass | `immediate` **failed** the original requirement with 47.7 % and that result stands |
+| Everything else | Unchanged: loss, latency, memory, durability, recovery and compatibility requirements |
 | Why | One cross-CPU wake per record costs about 51 µs here and the limit allows about 37 µs |
-| Measured | `batch:16` 10.0 %, `batch:64` 7.6 %, `colocated` 22.1 %, all within the loss and stall limits |
-| Correctness and compatibility | Nothing changes |
-| Migration and rollback | None needed |
-| Risks | It accepts that the default misses the target. `batch:16` adds up to 2 ms before a record is taken and costs 14 % more CPU than `immediate` at 200/s and 17 % more in paced bursts; below about 1,000/s `batch:64` or `colocated` is the better choice |
+| Known cost | `batch:16` adds up to 2 ms before a record is taken and costs 14 % more CPU than `immediate` at 200/s and 17 % more in paced bursts; below about 1,000/s `batch:64` or `colocated` is the better choice |
 
-The owner may instead keep the limit on `immediate` and leave A4 blocked until a bare-metal measurement exists. A pass there is **not** to be expected: with both CPUs
-kept awake `immediate` still added 36.9 %.
+**Why `batch:16` is the balanced default and `batch:64` is worth keeping** (native engine, matched comparison; crash figures from the closure campaign):
+
+| Measured | `batch:16` | `batch:64` |
+|---|---|---|
+| Added CPU; loss | 10.0 %; **0.8 %** | **7.6 %**; 2.4 % |
+| Readable in the file at 3,000/s, p50 and p99 | **3.5 and 6.8 ms** | 7.5 and 14.3 ms |
+| Time the producer spends per record, p99 and p99.9 | **5.4** and 21.0 µs | 10.2 and **17.5** µs |
+| CPU per record at 200/s | 240 µs | **134 µs** |
+| Memory | 7.0 MiB | 7.0 MiB |
+| Forced kill, mean extra records lost against `immediate` | +3.0 (2.6–3.4); most lost in one kill: 34 | +12.3 (11.0–13.6); most lost in one kill: 82 |
+| Durability after a normal stop | Same: one sync at stop | Same |
 
 **If the owner wants commit points as well,** it must be a separate opt-in policy with its own name, never `immediate`. A lone record would wait in the queue
 until the flush deadline, and status counters would lag. Still needed first: hosted CI, Clang and ARM64 builds, independent review, a public name and
@@ -230,14 +238,21 @@ documentation. Rollback is to select another policy; files are identical.
 | The memory failure was only just over the limit | It was still over, and following it up found a real defect. The failed runs stay on record |
 | Optimised commit points gained no score over the original | True. It gained only in unpaced bursts, which the weights hardly count |
 
-## 11. Before A5 can begin
+## 11. What had to be settled before A5
 
-1. The owner decides A2-F1: section 9, or keep the limit on `immediate`.
-2. The owner accepts the correction of the memory failure (A4-F6, A4-F10).
-3. The owner decides the open Python items: default batch size (A4-F3), median latency (V85-D22), p99.9 without pacing (A4-F2).
-4. The owner accepts or rejects A4-F4 (`adaptive` just over the limit), A4-R1 (`colocated` with a busy producer) and A4-F9 (Windows recovery).
-5. Local commits are published with the owner's approval and hosted CI passes on the exact commit, including Clang and ARM64.
-6. The owner approves the start of A5.
+| Item | Outcome on 2026-12-24 |
+|---|---|
+| A2-F1 | Decided by the owner: section 9 |
+| A4-F6, A4-F10 (memory) | Corrected, and met again on the final candidate with the new defaults |
+| A4-F3 (Python late starts) | Corrected by the new default |
+| A4-F9 (Windows recovery) | Corrected in `2095c1d` and `0a26226` |
+| V85-D22, A4-F2 (Python p50, and p99.9 without pacing) | **Not corrected.** Every correction tried was rejected on measurement. Known limitations; the plan lists V8.4 latency comparisons as ambitions, not limits |
+| A4-F4 (`adaptive`) | **Not corrected.** Stays experimental and opt-in, outside the policies that meet the 30 % limit |
+| A4-R1 (`colocated`, busy producer) | **Not corrected.** Documented limit of an opt-in policy |
+| Publication and hosted CI | Open: needs the owner's approval |
+| Start of A5 | Open: needs the owner's approval |
+
+Details: [closure report](V85_A4_CLOSURE_REPORT.md).
 
 ## 12. Where each deliverable is
 

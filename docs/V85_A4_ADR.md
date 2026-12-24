@@ -1,7 +1,7 @@
 # V8.5 stage A4 ADR: capture writer scheduling
 
-Status: **proposed for the owner gate.** Scope: stage A4 (master plan M08–M09), writer scheduling of the native capture
-engine. No ABI struct or symbol, Protocol 3 or capture-format change. Default policies unchanged.
+Status: **decided by the owner on 2026-12-24** (last addendum). Scope: stage A4 (master plan M08–M09), writer scheduling of the native capture
+engine. No ABI struct or symbol, Protocol 3 or capture-format change. The default changed later, in the last addendum.
 
 ## Context
 
@@ -81,3 +81,12 @@ engine. No ABI struct or symbol, Protocol 3 or capture-format change. Default po
   80.4 against 87.1, adds about 200 lines and a second write path, and changes when a record reaches the writer. It stays on a local prototype branch.
 - **Consequence:** no migration, no new policy value, no format or ABI change. A2-F1 stays open until the owner decides which policy has to meet the 30 % limit.
 - Evidence and challenges: [architecture selection](V85_A4_ARCHITECTURE_SELECTION.md).
+
+## Addendum: owner decision (2026-12-24)
+
+- **Accepted:** the existing engine stays. Commit points, BCNA, HONCA and BASSH are not adopted.
+- **Default:** `batch:16` on both engines and in the C interface and runtime. `batch:64` is the supported CPU-saving choice, `immediate` an optional
+  latency-sensitive one, `colocated` a supported alternative. This replaces every earlier statement here that `immediate` or `batch:64` is a default.
+- **Requirement amendment:** the 30 % CPU limit applies to `batch:16`, `batch:64` and `colocated`. `immediate` is a documented exception and keeps its failed 47.7 %.
+- **Implemented in `2095c1d`, final candidate `0a26226`.** No format, structure or symbol change, and no switching between policies. Rollback is to set the policy explicitly.
+- Record: [A4 closure report](V85_A4_CLOSURE_REPORT.md).
