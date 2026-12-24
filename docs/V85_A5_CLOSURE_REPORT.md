@@ -156,8 +156,9 @@ neither engine gives, and nine minor ones; all are corrected. It did **not** see
 only their author checked at that time.
 
 A second AI reviewer, again with separate context, read the whole difference `bdac2a5..0d73f77`. It found no fault in the native code, accounting,
-timing or compatibility. It found four serious faults in the Ctrl-C correction and its checks (A5-R1, A5-R2) and several minor ones; all are
-corrected, and each has a planted defect that its test finds. Neither review is an independent human review.
+timing or compatibility. It found four serious faults in the Ctrl-C correction and its checks (A5-R1, A5-R2) and several minor ones. All are
+corrected except the rare case kept as A5-L4, and every Ctrl-C fault of the recording commands has a planted defect that its test finds. The
+same reviewer then checked the corrections and found no new serious fault. Neither review is an independent human review.
 
 For an independent reviewer: read the [contract](V85_A5_RUNTIME_CONTRACT.md), then `git diff bdac2a5..HEAD -- native pi`. Questions:
 
