@@ -78,6 +78,15 @@ DEFECTS = (
     ('adaptive changes without dwell', ENGINE, 'if (since < kDwell) return target;', '', PROGRAM),
     ('adaptive without hysteresis', ENGINE, 'if (q4 >= 6 * target + 2 && target < max_batch)',
      'if (q4 >= 4 * target + 4 && target < max_batch)', PROGRAM),
+    # Owner decision of 2026-12-24: batches of 16 until pb_engine_set_wake.
+    ('default policy wakes per record', ENGINE, "policy_{PB_WAKE_BATCH, 16, 2'000'000}",
+     "policy_{PB_WAKE_IMMEDIATE, 16, 2'000'000}", PROGRAM),
+    ('default policy takes other batches', ENGINE, "policy_{PB_WAKE_BATCH, 16, 2'000'000}",
+     "policy_{PB_WAKE_BATCH, 64, 2'000'000}", PROGRAM),
+    ('default policy holds past a short flush interval', ENGINE,
+     '        policy_.budget_ns = std::min(policy_.budget_ns, config_.flush_interval_ns);\n', '', PROGRAM),
+    ('default policy holds the lifecycle record', ENGINE, 'bool take_queued_ = true;', 'bool take_queued_ = false;',
+     PROGRAM),
     ('adaptive never restores after idle', ENGINE, 'if (target == 1 && 3 * q4 + 6 > 8 * remembered)',
      'if (false)', PROGRAM),
     ('flush times not kept', ENGINE, 'if (unflushed_.size() < PB_STAGE_FLUSH_CAPACITY) unflushed_.push_back(admitted);',
@@ -296,7 +305,8 @@ def sanitizers(results):
             preload = subprocess.run(['g++', f'-print-file-name={runtime}'], capture_output=True, text=True,
                                      check=True).stdout.strip()
             # CPython itself keeps allocations until exit, so leaks are checked by the program above.
-            contract = tests(ROOT, ['NativeEngineTests', 'NativeBatchEngineTests', 'NativeAdaptiveEngineTests',
+            contract = tests(ROOT, ['NativeEngineTests', 'NativeImmediateEngineTests', 'NativeBatch64EngineTests',
+                                    'NativeAdaptiveEngineTests',
                                     'DifferentialTests', 'test_capture_wake_policy.NativeWakeTests',
                                     'test_capture_stage_timing.NativeStageTests'], {
                 **env, 'ASAN_OPTIONS': 'detect_leaks=0:halt_on_error=1', 'LD_PRELOAD': preload,

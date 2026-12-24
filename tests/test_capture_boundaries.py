@@ -1,6 +1,9 @@
+import os
 from pathlib import Path
 import tempfile
 import threading
+import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 import uuid
@@ -9,6 +12,8 @@ from pi.capture import CaptureHandle
 import pi.capture as capture
 from pi.capture_models import CaptureConfig, CaptureFormatError, ReaderLimits
 from pi.capture_format import CaptureReader, encode_line, make_header, recover_capture, ZERO_HASH
+from pi.replay import ReplaySession
+from pi.replay_source import ReplaySource
 from test_capture_lifecycle import BoundaryFile
 
 
@@ -130,6 +135,36 @@ class CaptureBoundaryTests(unittest.TestCase):
         self.assertEqual(self.path.read_bytes(),original)
         self.assertEqual(result.records,1)
         with self.assertRaises(FileExistsError):recover_capture(self.path,output)
+
+    def test_an_unchanged_capture_is_recovered_and_replayed_whatever_its_times(self):
+        """A4-F9: Windows gives a path's creation time and an open file's change time as st_ctime."""
+        h=self.make();time.sleep(.05);h.stop(timeout=2)
+        path_stat=Path.stat
+        def creation_time(path,**options):
+            info=path_stat(path,**options)
+            return SimpleNamespace(**{k:getattr(info,k) for k in dir(info) if k.startswith('st_')}|{'st_ctime_ns':1})
+        def both():
+            self.assertEqual(recover_capture(self.path).reason,'verified_complete')
+            with ReplaySession(ReplaySource(self.path)):pass  # Entering prepares the source.
+        both()  # On Windows itself, with its real times.
+        with patch('pi.capture_format._WINDOWS',True,create=True),patch.object(Path,'stat',creation_time):both()
+
+    def test_recovery_refuses_a_source_that_changes_while_it_is_read(self):
+        scan=CaptureReader._scan
+        def appended(path):
+            with path.open('ab') as f:f.write(b'x')
+        def replaced(path):
+            other=path.with_name('other');other.write_bytes(path.read_bytes());os.replace(other,path)
+        for windows in {os.name=='nt',True}:
+            for change in (appended,replaced):
+                with self.subTest(change=change.__name__,windows=windows),patch('pi.capture_format._WINDOWS',windows,create=True):
+                    self.path=self.path.with_name(f'{change.__name__}-{windows}')
+                    h=self.make();h.stop(timeout=2)
+                    def changed(reader,**options):
+                        yield from scan(reader,**options)
+                        change(self.path)
+                    with patch.object(CaptureReader,'_scan',changed),self.assertRaisesRegex(CaptureFormatError,'source changed'):
+                        recover_capture(self.path)
 
     def test_counter_exhaustion_closes_admission_before_overflow(self):
         with patch.object(capture,'_COUNTER_MAX',3,create=True):

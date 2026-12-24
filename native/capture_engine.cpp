@@ -303,6 +303,7 @@ public:
           output_(config.fd) {
         // The strings above are owned copies; drop the borrowed pointers.
         config_.capture_id = config_.session_id = config_.header_body = nullptr;
+        policy_.budget_ns = std::min(policy_.budget_ns, config_.flush_interval_ns);
         previous_.fill('0');
     }
 
@@ -882,13 +883,13 @@ private:
     std::uint64_t last_logical_ = 0, first_queued_ = 0, reserved_ = 0;
     std::uint64_t waits_ = 0, flushes_ = 0, os_writes_ = 0, os_bytes_ = 0, max_flush_delay_ = 0;
     std::uint32_t primary_ = PB_OK, shutdown_ = PB_OK, cleanup_ = PB_OK, os_error_ = 0;
-    bool take_queued_ = false;
+    bool take_queued_ = true;  // Whatever start queues (the lifecycle record) is never held.
     bool closed_ = false, cancelled_ = false, waiting_ = false, exited_ = false, decided_ = false;
     bool armed_ = false;  // The waiting writer has a deadline covering every queued record.
     bool notify_after_unlock_ = false;  // Set by admit, consumed by offer (IMMEDIATE_COLOCATED).
     int producer_cpu_ = -1;  // CPU of the last admission under IMMEDIATE_COLOCATED.
-    pb_wake_config policy_{PB_WAKE_IMMEDIATE, 1, 1};
-    std::uint64_t target_ = 1;
+    pb_wake_config policy_{PB_WAKE_BATCH, 16, 2'000'000};  // The default, until set_wake.
+    std::uint64_t target_ = policy_.max_batch;
     AdaptiveTarget adaptive_;
     pb_wake_stats wake_stats_{};
     bool timing_ = true;

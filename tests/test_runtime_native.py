@@ -206,6 +206,8 @@ class ABITests(RuntimeCase):
                 session = Session(default_config(**fields))
                 self.assertEqual(session.created, expected)
                 self.assertFalse(session.handle)
+        capture = default_config().capture
+        self.assertEqual((capture.wake_policy, capture.wake_max_batch, capture.wake_budget_ns), (1, 16, 2_000_000))
         config = default_config()
         config.capture.path = path  # Without a length.
         self.assertEqual(Session(config).created, errno.EINVAL)

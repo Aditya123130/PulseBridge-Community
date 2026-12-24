@@ -128,9 +128,10 @@ int pb_engine_destroy(pb_engine *engine) PB_NOEXCEPT;
 /* Writer wake policy (V8.5). Additive to ABI 2: a host detects these symbols
  * and passes the size of the struct it was compiled with.
  *
- * IMMEDIATE wakes a waiting writer for every admitted record. It is the V8.4
- * behaviour and the default until pb_engine_set_wake is called. BATCH wakes
- * the writer once max_batch records are queued. ADAPTIVE sizes the batch from
+ * IMMEDIATE wakes a waiting writer for every admitted record, as V8.4 did.
+ * BATCH wakes the writer once max_batch records are queued. Until
+ * pb_engine_set_wake is called the policy is BATCH with 16 records and a budget
+ * of 2 ms, or the flush interval if that is shorter. ADAPTIVE sizes the batch from
  * an EWMA of admission gaps (weight 1/64): about the records expected in half
  * the budget, at least 1 and at most max_batch. The size changes only after 32
  * admissions, with hysteresis (up at 1.5 times, down at two thirds, each with

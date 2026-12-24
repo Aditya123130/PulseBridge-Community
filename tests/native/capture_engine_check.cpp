@@ -809,6 +809,32 @@ void wake_policies() {
     CHECK(s.complete && s.written == 4);
 }
 
+// Owner decision of 2026-12-24: a host that never calls pb_engine_set_wake gets batches of
+// 16 and a budget of 2 ms, or of the flush interval if that is shorter.
+void wake_default() {
+    const auto shortest_hold = [](const std::string& name, std::uint64_t flush_ns) {
+        auto c = config(open_file(name));
+        c.flush_interval_ns = flush_ns;
+        auto* engine = start(c);
+        CHECK(wake_stats(engine).target_batch == 16);
+        auto shortest = std::chrono::nanoseconds::max();
+        for (std::uint64_t i = 0; i < 40; ++i) {
+            while (status(engine).pending != 0) std::this_thread::sleep_for(std::chrono::microseconds(20));
+            std::this_thread::sleep_for(std::chrono::milliseconds(3));  // No deadline is left over.
+            const auto s = sample(i);
+            const auto offered = std::chrono::steady_clock::now();
+            CHECK(pb_engine_offer(engine, 3, &s) == 1);
+            while (status(engine).pending != 0) std::this_thread::sleep_for(std::chrono::microseconds(20));
+            shortest = std::min<std::chrono::nanoseconds>(shortest, std::chrono::steady_clock::now() - offered);
+        }
+        const auto s = finish(engine);
+        CHECK(s.complete && s.written == 41);
+        return shortest;
+    };
+    CHECK(shortest_hold("complete-wake-default", 50'000'000) >= std::chrono::milliseconds(2));
+    CHECK(shortest_hold("complete-wake-default-short", 200'000) < std::chrono::milliseconds(2));
+}
+
 void concurrent_use_with_wake_policies() {
     for (int round = 0; round < 30; ++round) {
         const bool cancel = round % 3 == 0;
@@ -1358,6 +1384,7 @@ int main(int argc, char** argv) {
         {"many_lifecycles", many_lifecycles},
         {"concurrent_use", concurrent_use},
         {"wake_policies", wake_policies},
+        {"wake_default", wake_default},
         {"concurrent_use_with_wake_policies", concurrent_use_with_wake_policies},
         {"colocated_immediate", colocated_immediate},
         {"adaptive_controller", adaptive_controller},

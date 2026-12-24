@@ -193,8 +193,8 @@ class NativeCaptureHandle(CaptureHandle):
             error = self._library.start(ctypes.byref(native), ctypes.byref(self._engine))
             if error:
                 raise OSError(error, 'native capture engine could not start')
-            # Same policy and limits as the Python engine; the budget of the
-            # immediate policy is unused, so it is clamped to the flush interval.
+            # Same policy and limits as the Python engine; a per-record
+            # policy does not use its budget, so it is clamped to the flush interval.
             policy, records, budget = c.resolved_wake()
             wake = _WakeConfig(WAKE_POLICIES.index(policy), records,
                                min(max(1, int(budget * 1e9)), native.flush_interval_ns))

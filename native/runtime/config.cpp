@@ -85,7 +85,7 @@ void set_defaults(pb_rt_config& config) noexcept {
     config.capture.flush_records = 64;
     config.capture.flush_interval_ns = 50'000'000;
     config.capture.wake_budget_ns = 2'000'000;
-    config.capture.wake_policy = PB_WAKE_IMMEDIATE;
+    config.capture.wake_policy = PB_WAKE_BATCH;
     config.capture.wake_max_batch = 16;
     config.capture.stage_timing = 1;
 }

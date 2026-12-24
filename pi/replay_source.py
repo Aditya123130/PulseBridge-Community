@@ -5,7 +5,7 @@ from pathlib import Path
 import tempfile
 from dataclasses import dataclass
 from typing import cast
-from .capture_format import CaptureReader, _open_input, _identity, _canonical_body
+from .capture_format import CaptureReader, _open_input, _identity, _path_identity, _canonical_body
 from .capture_models import CaptureCancelledError
 from .replay_models import ReplayConfig, ReplayError, ReplayProvenance
 
@@ -38,7 +38,7 @@ class ReplaySource:
             copied = 0
             with _open_input(self.path) as source, snapshot.open('xb') as output:
                 initial = _identity(os.fstat(source.fileno()))
-                if initial != _identity(self.path.stat()):
+                if initial != _path_identity(self.path):
                     raise ReplayError('source_changed')
                 if initial[2] > config.reader_limits.max_file_bytes:
                     raise ReplayError('file_limit')
@@ -56,7 +56,7 @@ class ReplaySource:
                         raise ReplayError('snapshot_short_write')
                     progress(copied, 0)
                 if (_identity(os.fstat(source.fileno())) != initial or
-                        _identity(self.path.stat()) != initial):
+                        _path_identity(self.path) != initial):
                     raise ReplayError('source_changed')
             reader = CaptureReader(snapshot, limits=config.reader_limits)
             count = 0

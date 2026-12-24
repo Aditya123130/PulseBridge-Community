@@ -25,7 +25,7 @@ from pi.capture_format import ZERO_HASH, encode_line  # noqa: E402
 from pi.capture_models import ENGINE_WAKE_DEFAULTS, WAKE_POLICIES  # noqa: E402
 
 SID = '12345678-1234-5678-1234-567812345678'
-POLICIES = dict(immediate={}, batch=dict(wake_policy='batch'), adaptive=dict(wake_policy='adaptive'))
+POLICIES = dict(immediate=dict(wake_policy='immediate'), batch=dict(wake_policy='batch'), adaptive=dict(wake_policy='adaptive'))
 
 
 def row(index):
@@ -35,15 +35,27 @@ def row(index):
 
 
 class ConfigTests(unittest.TestCase):
-    def test_defaults_are_per_engine(self):
-        # Owner decision O2 (option B): the Python engine batches by default; the native
-        # engine keeps the V8.4 behaviour. Unset fields resolve when a handle is created.
+    def test_both_engines_take_batches_of_16_by_default(self):
+        # Owner decision of 2026-12-24. Unset fields resolve when a handle is created.
         config = CaptureConfig()
         self.assertEqual((config.wake_policy, config.wake_batch_records, config.wake_budget_s), (None, None, None))
         fields = lambda c: (c.wake_policy, c.wake_batch_records, c.wake_budget_s)  # noqa: E731
-        self.assertEqual(fields(config.for_engine('native')), ('immediate', 16, .002))
-        self.assertEqual(fields(config.for_engine('python')), ('batch', 64, .010))
+        self.assertEqual(fields(config.for_engine('native')), ('batch', 16, .002))
+        self.assertEqual(fields(config.for_engine('python')), ('batch', 16, .010))
         self.assertEqual(WAKE_POLICIES, ('immediate', 'batch', 'adaptive', 'colocated'))
+
+    def test_the_default_change_leaves_explicit_policies_alone(self):
+        """What a configuration names is kept; only the size of an unsized Python batch follows the default."""
+        for options, python, native_ in (
+                (dict(wake_policy='immediate'), ('immediate', 16, .010), ('immediate', 16, .002)),
+                (dict(wake_policy='batch'), ('batch', 16, .010), ('batch', 16, .002)),
+                (dict(wake_policy='adaptive'), ('adaptive', 64, .010), ('adaptive', 16, .002)),
+                (dict(wake_policy='batch', wake_batch_records=64, wake_budget_s=.01),
+                 ('batch', 64, .01), ('batch', 64, .01))):
+            with self.subTest(**options):
+                config = CaptureConfig(**options)
+                self.assertEqual(config.for_engine('python').resolved_wake(), python)
+                self.assertEqual(config.for_engine('native').resolved_wake(), native_)
 
     def test_colocated_is_an_explicit_native_only_policy(self):
         """V8.5 A4 (owner-approved): opt-in, value 3, never a default, refused by the Python engine."""
@@ -82,11 +94,11 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(CaptureConfig().for_engine('python').resolved_wake(), ENGINE_WAKE_DEFAULTS['python'])
         self.assertEqual(CaptureConfig().for_engine('native').resolved_wake(), ENGINE_WAKE_DEFAULTS['native'])
 
-    def test_a_budget_the_python_default_would_use_is_refused_on_resolution(self):
+    def test_a_budget_the_default_would_use_is_refused_on_resolution(self):
         config = CaptureConfig(wake_budget_s=.1, flush_interval_s=.05)
-        self.assertEqual(config.for_engine('native').wake_policy, 'immediate')
-        with self.assertRaises(ValueError):
-            config.for_engine('python')
+        for engine in ('python', 'native'):
+            with self.subTest(engine=engine), self.assertRaises(ValueError):
+                config.for_engine(engine)
 
     def test_invalid_values_are_refused(self):
         for bad in (dict(wake_policy='fast'), dict(wake_policy=1), dict(wake_batch_records=0),
@@ -264,6 +276,28 @@ class WakeContract:
     # with an unpaced producer, so tests that offer without pacing use the
     # largest queue; overload itself is tested in test_capture_resource_faults.
     LARGE = dict(max_pending_records=65536, max_pending_bytes=1 << 28)
+
+    def test_a_capture_runs_the_policy_it_was_given_and_no_other(self):
+        """The approved default without a policy; every explicit one from start to stop."""
+        cases = {'default': ({}, 'batch', 16), 'immediate': (dict(wake_policy='immediate'), 'immediate', 1),
+                 'batch:16': (dict(wake_policy='batch', wake_batch_records=16), 'batch', 16),
+                 'batch:64': (dict(wake_policy='batch', wake_batch_records=64, wake_budget_s=.01), 'batch', 64)}
+        if self.NATIVE:
+            cases['colocated'] = (dict(wake_policy='colocated'), 'colocated', 1)
+        for name, (options, policy, target) in cases.items():
+            with self.subTest(name):
+                handle = self.make(**options)
+                in_force = []
+                for index in range(200):
+                    self.assertTrue(self.offer(handle, index))
+                    if index % 50 == 0:
+                        time.sleep(.002)
+                        in_force.append(handle.wake_counters())
+                self.assertTrue(handle.stop(timeout=10).complete)
+                in_force.append(handle.wake_counters())
+                self.assertEqual({(c['policy'], c['target_batch'], c['target_changes']) for c in in_force},
+                                 {(policy, target, 0)})
+                self.assertEqual(self.sample_indexes(self.path), list(range(200)))
 
     def test_every_policy_writes_the_same_file(self):
         """Byte-identical after the per-capture identity and admission times are normalised."""
@@ -457,11 +491,15 @@ class WakeContract:
 
 
 class PythonWakeTests(WakeContract, unittest.TestCase):
+    NATIVE = False
+
     def create(self, path, config):
         return CaptureHandle(path, session_id=SID, generation=3, config=config)
 
 
 class NativeWakeTests(WakeContract, unittest.TestCase):
+    NATIVE = True
+
     @classmethod
     def setUpClass(cls):
         cls.library = fixture.library()

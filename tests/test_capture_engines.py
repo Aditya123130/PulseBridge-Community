@@ -63,7 +63,7 @@ def expected(value, kind):
 class EngineContract:
     """Mixed into one TestCase per engine and writer wake policy."""
     # Wake policy for every handle that make() builds: empty keeps the engine's default
-    # (Python: batch:64:10ms, native: immediate; owner decision O2).
+    # (batch of 16; Python 10 ms, native 2 ms; owner decision of 2026-12-24).
     WAKE: dict = {}
 
     def create(self, path, **options):
@@ -1025,13 +1025,14 @@ class NativeEngineTests(EngineContract, unittest.TestCase):
 
 
 BATCH = dict(wake_policy='batch', wake_batch_records=16, wake_budget_s=.002)
+BATCH_64 = dict(wake_policy='batch', wake_batch_records=64, wake_budget_s=.01)
 IMMEDIATE = dict(wake_policy='immediate', wake_batch_records=16, wake_budget_s=.002)
 ADAPTIVE = dict(wake_policy='adaptive', wake_batch_records=64, wake_budget_s=.002)
 COLOCATED = dict(wake_policy='colocated', wake_batch_records=16, wake_budget_s=.002)
 
 
 class PythonImmediateEngineTests(PythonEngineTests):
-    """The Python engine's V8.4 behaviour, now opt-in (its default batches; O2)."""
+    """The Python engine's V8.4 behaviour, now opt-in."""
     WAKE = IMMEDIATE
 
 
@@ -1040,12 +1041,26 @@ class PythonBatchEngineTests(PythonEngineTests):
     WAKE = BATCH
 
 
+class PythonBatch64EngineTests(PythonEngineTests):
+    """The Python default before the owner decision of 2026-12-24, still supported."""
+    WAKE = BATCH_64
+
+
 class PythonAdaptiveEngineTests(PythonEngineTests):
     WAKE = ADAPTIVE
 
 
+class NativeImmediateEngineTests(NativeEngineTests):
+    """The native default before the owner decision of 2026-12-24, still supported."""
+    WAKE = IMMEDIATE
+
+
 class NativeBatchEngineTests(NativeEngineTests):
     WAKE = BATCH
+
+
+class NativeBatch64EngineTests(NativeEngineTests):
+    WAKE = BATCH_64
 
 
 class NativeAdaptiveEngineTests(NativeEngineTests):

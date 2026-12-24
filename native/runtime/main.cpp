@@ -47,7 +47,7 @@ constexpr char kHelp[] =
     "  --capture FILE        write a capture to a new file\n"
     "  --capture-id UUID     random if absent\n"
     "  --capture-queue N     capture queue records (1024)\n"
-    "  --wake POLICY[:N[:US]] immediate (default), colocated, batch or adaptive;\n"
+    "  --wake POLICY[:N[:US]] batch (default), immediate, colocated or adaptive;\n"
     "                        N records per batch (16), US budget in microseconds (2000)\n"
     "  --fsync               sync the file before the capture is complete\n"
     "Serial device\n"
