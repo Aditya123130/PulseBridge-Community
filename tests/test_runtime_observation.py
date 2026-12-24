@@ -170,6 +170,7 @@ class WorkerEpochTests(unittest.TestCase):
             args.run_dir = Path(directory)
             state, stop, opened = State(), threading.Event(), []
             worker = SerialWorker(state, args, stop)
+            self.addCleanup(worker.close_outputs)
 
             def connect(*_):
                 if len(opened) == 2:
@@ -195,6 +196,7 @@ class WorkerEpochTests(unittest.TestCase):
             args.run_dir = Path(directory)
             stop = threading.Event()
             worker = SerialWorker(State(), args, stop)
+            self.addCleanup(worker.close_outputs)
 
             def exchange(_):
                 if stop_first:
