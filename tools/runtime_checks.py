@@ -34,7 +34,7 @@ sys.path.insert(0, str(ROOT))
 
 from tests import runtime_native_fixture as fixture  # noqa: E402
 
-TESTS = [f'tests.test_runtime_native.{name}Tests' for name in ('ABI', 'Lifecycle', 'Conformance', 'Program')]
+TESTS = [f'tests.test_runtime_native.{name}Tests' for name in ('ABI', 'Lifecycle', 'Conformance', 'Observation', 'Program')]
 # Run side by side: they mostly wait, 2.2 s for every handshake.
 SERIAL_TESTS = [f'tests.test_serial_native.{name}Tests' for name in ('Transport', 'Differential', 'SerialProgram', 'DeviceProgram')]
 WORKERS = min(6, max(2, (os.cpu_count() or 1) // 2))  # Bounded memory, and timing tests are not starved.
@@ -82,6 +82,19 @@ DEFECTS = {
     'capture_overwrites': ('capture_sink.cpp', 'O_CREAT | O_EXCL | O_NOFOLLOW', 'O_CREAT | O_NOFOLLOW'),
     'capture_latency_wrong': ('capture_sink.cpp', 's.classified_ns - s.request_started_ns', 's.received_ns - s.request_started_ns'),
     'descriptor_leak': ('support.h', '~Descriptor() { reset(); }', '~Descriptor() {}'),
+    # A5: timing, epochs and queue pressure.
+    'a5_t1_is_the_read': ('session.cpp', 'out.validated_ns = r.analysis_start_ns;', 'out.validated_ns = s.received_ns;'),
+    'a5_negative_stage_recorded': ('observability.h', '    if (to < from) {\n', '    if (false) {\n'),
+    'a5_negative_exchange_recorded': ('observability.h', 'if (to < from) ++anomalies;', 'if (false) ++anomalies;'),
+    'a5_refused_sample_has_t3': ('runtime.cpp', '        if (capture_.offer(sample, transport_->source())) {',
+                                 '        if (capture_.offer(sample, transport_->source()) || true) {'),
+    'a5_wrong_stage': ('runtime.cpp', 'record_stage(o.process, e.validated_ns,', 'record_stage(o.process, e.sample.received_ns,'),
+    'a5_epoch_zero': ('session.cpp', '    epoch_ = 1;\n', ''),
+    'a5_frames_not_counted': ('session.cpp', '        out.frames += r.frames;\n', ''),
+    'a5_high_water_lost': ('sample_queue.h', '        high_water_ = std::max(high_water_, size_);\n', ''),
+    'a5_observe_size_unchecked': ('c_api.cpp', 'pb_rt_observation* out, size_t size) noexcept {\n    if (runtime == nullptr || '
+                                  'out == nullptr || size != sizeof *out)',
+                                  'pb_rt_observation* out, size_t) noexcept {\n    if (runtime == nullptr || out == nullptr)'),
     'output_error_hidden': ('main.cpp', 'std::fflush(stdout) != 0 || !output_ok', 'false'),
     'second_signal_ignored': ('main.cpp', 'pb_rt_request_stop(runtime, stops++ != 0);',
                               'if (stops++ == 0) pb_rt_request_stop(runtime, 0);'),
@@ -89,6 +102,9 @@ DEFECTS = {
 
 # Planted faults that prove a sanitizer build reports.
 SERIAL_DEFECTS = {
+    # A5: epochs.
+    'a5_renewal_keeps_its_epoch': ('session.cpp', '    ++epoch_;\n', ''),
+    'a5_epoch_inherits_counts': ('runtime.cpp', '        o.epoch_requests = o.epoch_samples = 0;\n', ''),
     # Bytes and frames.
     'partial_reads_forgotten': ('session.cpp', '        if (r.accepted != 0) break;\n',
                                 '        if (r.accepted != 0) break;\n        pb_dp_reset_frames(plane_.get());\n'),
@@ -241,8 +257,14 @@ def defect(name, scratch, unchanged, serial):
     return dict(outcome='detected' if failing else 'survived', detected=bool(failing), failing_tests=failing)
 
 
+SELECTED = ''
+
+
 def defects(out, _rounds, serial=False):
     module = fixture.builder()
+    names = [name for name in (SERIAL_DEFECTS if serial else DEFECTS) if SELECTED in name]
+    if not names:
+        raise SystemExit(f'No planted defect name contains {SELECTED!r}')
     with tempfile.TemporaryDirectory(prefix='pulsebridge-runtime-defects-') as scratch:
         unchanged = module.compile_objects(scratch, [*module.RUNTIME_SOURCES, 'runtime/main.cpp'], module.runtime_flags())
         if serial:
@@ -253,9 +275,9 @@ def defects(out, _rounds, serial=False):
             print(name, result['outcome'], len(result.get('failing_tests', ())), flush=True)
             return name, result
         with ThreadPoolExecutor(WORKERS) as pool:
-            results = dict(pool.map(one, ['unchanged', *(SERIAL_DEFECTS if serial else DEFECTS)]))
+            results = dict(pool.map(one, ['unchanged', *names]))
     baseline = results.pop('unchanged')
-    return dict(unchanged_passes=baseline['outcome'] == 'survived', unchanged=baseline, defects=results,
+    return dict(selected=SELECTED or 'all', unchanged_passes=baseline['outcome'] == 'survived', unchanged=baseline, defects=results,
                 passed=baseline['outcome'] == 'survived' and all(r['detected'] for r in results.values()))
 
 
@@ -343,7 +365,10 @@ def main():
     parser.add_argument('--only', choices=('sanitizers', 'defects', 'serial-defects'), required=True)
     parser.add_argument('--out', type=Path, required=True)
     parser.add_argument('--rounds', type=int, default=60, help='rounds of the repeated and concurrent sections')
+    parser.add_argument('--select', default='', help='only the planted defects whose name contains this text')
     args = parser.parse_args()
+    global SELECTED
+    SELECTED = args.select
     if not sys.platform.startswith('linux'):
         raise SystemExit('the runtime checks need Linux')
     args.out.mkdir(parents=True, exist_ok=True)

@@ -6,10 +6,12 @@ control plants one defect in a temporary copy and requires a named test to
 notice it, so a passing suite is known to be able to fail.
 """
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
 import platform
+import shlex
 import shutil
 import subprocess
 import sys
@@ -26,6 +28,10 @@ EXACT, LAYOUT = NATIVE + 'test_session_boundaries_are_exact', 'InterfaceTests.te
 NATIVE_WAKE, PY_WAKE = 'test_capture_wake_policy.NativeWakeTests.', 'test_capture_wake_policy.PythonWakeTests.'
 NATIVE_STAGE, PY_STAGE = 'test_capture_stage_timing.NativeStageTests.', 'test_capture_stage_timing.PythonStageTests.'
 MODELS = 'pi/capture_models.py'
+NATIVE_PROGRESS, PY_PROGRESS = 'test_capture_progress.NativeProgressTests.', 'test_capture_progress.PythonProgressTests.'
+OBSERVATION, OBSERVED = 'pi/runtime_observation.py', 'test_runtime_observation.'
+TRANSPORT, SESSION = 'pi/transport.py', 'pi/session.py'
+JOBS = 1  # --jobs: planted defects tested side by side
 
 # name, file, original text, defect, test that must fail
 DEFECTS = (
@@ -93,7 +99,7 @@ DEFECTS = (
      'if (false) unflushed_.push_back(admitted);', NATIVE_STAGE + 'test_every_written_record_is_timed_once_per_stage'),
     ('flush times past capacity not counted', ENGINE, 'else ++stages_.dropped;', 'else {}',
      NATIVE_STAGE + 'test_records_beyond_the_flush_capacity_are_counted_as_dropped'),
-    ('timing off keeps measurements', ENGINE, 'if (!enabled) stages_ = {};', 'if (!enabled) {}',
+    ('timing off keeps measurements', ENGINE, '            stages_ = {};\n', '',
      NATIVE_STAGE + 'test_turning_timing_off_discards_what_was_measured'),
     ('flush interval runs from the record', ENGINE, 'return last_flush_ + nanoseconds', 'return oldest_ + nanoseconds',
      NATIVE + 'test_flush_interval_runs_from_the_previous_flush'),
@@ -104,7 +110,7 @@ DEFECTS = (
      'if (flush_due() && !flush()) {', NATIVE + 'test_a_batch_taken_after_the_flush_deadline_is_flushed_whole'),
     ('Python: flush deadline served inside a batch', PYTHON, 'self.config.flush_records or not left and',
      'self.config.flush_records or', PY + 'test_a_flush_deadline_at_any_position_of_a_batch_flushes_the_batch'),
-    ('stale generation admitted', ENGINE, 'generation != config_.generation || closed_', 'generation == 0 || closed_',
+    ('stale generation admitted', ENGINE, 'if (generation != config_.generation) {', 'if (generation == 0) {',
      NATIVE + 'test_direct_stale_generation_is_refused'),
     ('late cancel rewrites a finished result', ENGINE, '        if (exited_) return;\n', '', PROGRAM),
     ('finished writer called timed out', 'pi/capture.py', 'if not ended and self._shutdown is None:',
@@ -147,14 +153,16 @@ DEFECTS = (
      NATIVE + 'test_complete_capture_is_canonical_and_verifies'),
     ('running engine destroyed', ENGINE, 'if (pb_engine_join(engine, 0, 0) == 0) return EBUSY;',
      'if (pb_engine_join(engine, 0, 0) == 0) return 0;', NATIVE + 'test_destroy_refuses_a_running_writer'),
-    ('sample captured twice', 'pi/session.py', '                capture._offer_sample(row, source_kind, self._generation)\n',
-     '                capture._offer_sample(row, source_kind, self._generation)\n' * 2, EXACT),
+    ('sample captured twice', SESSION, '                if capture._offer_sample(row, source_kind, self._generation):\n',
+     '                capture._offer_sample(row, source_kind, self._generation)\n'
+     '                if capture._offer_sample(row, source_kind, self._generation):\n', EXACT),
     ('first sample after attaching skipped', 'pi/session.py',
      '            if capture is not None:\n                # Fixed',
      '            if capture is not None and getattr(self, "seen", None) is not capture:\n'
      '                self.seen = capture\n            elif capture is not None:\n                # Fixed', EXACT),
     ('interface version not compared', ADAPTER, '!= ABI_VERSION', '== 0', 'SelectionTests.test_incompatible_libraries_are_refused'),
-    ('two status fields swapped', 'native/pb_capture.h', 'offered, admitted, rejected,', 'offered, rejected, admitted,', LAYOUT),
+    ('two status fields swapped', 'native/pb_capture.h', 'offered, admitted, rejected, written, failed, discarded;',
+     'offered, rejected, admitted, written, failed, discarded;', LAYOUT),
     ('error codes shifted', ADAPTER, "'queue_limit',\n", "'byte_limit',\n", 'InterfaceTests.test_error_codes_match_the_header'),
     ('failed join escapes the C ABI', ENGINE,
      '} catch (...) {  // A failed thread join leaves the writer owned, as a timeout does.\n        return 0;',
@@ -221,6 +229,66 @@ DEFECTS = (
      'placeable_ = true;', PROGRAM),
     ('A4: partial batch not woken at its budget', ENGINE, '                auto until = std::min(due, limit);',
      '                auto until = limit;', PROGRAM),
+    # V8.5 A5: progress, loss, durability, pressure, stage times and epochs.
+    ('A5: refusal after close not counted', ENGINE, '            ++progress_.refused_closed;\n', '', PROGRAM),
+    ('A5: refusal of a stale generation not counted', ENGINE, '            ++progress_.refused_generation;\n', '', PROGRAM),
+    ('A5: negative stage recorded', ENGINE, 'if (to < from) {', 'if (false) {', PROGRAM),
+    ('A5: durable without a sync', ENGINE, 'if (synced_) out.flags |= PB_PROGRESS_DURABLE;',
+     'out.flags |= PB_PROGRESS_DURABLE;', PROGRAM),
+    ('A5: buffered records called flushed', ENGINE, 'progress_.flushed = written_;  // Every line',
+     'progress_.flushed = admitted_;  // Every line', PROGRAM),
+    ('A5: acceptance counted twice', ENGINE, '        ++admitted_;\n', '        admitted_ += 2;\n', PROGRAM),
+    ('A5: discarded record not counted', ENGINE, '            ++discarded_;\n', '', PROGRAM),
+    ('A5: pressure without hysteresis', ENGINE, 'pending_ * 4 > config_.max_pending_records',
+     'pending_ * 2 > config_.max_pending_records', PROGRAM),
+    ('A5: pressure never ends', ENGINE, '        pressured_ = false;\n        const std::uint64_t now',
+     '        const std::uint64_t now', PROGRAM),
+    ('A5: oldest record is the newest batch', ENGINE, 'held_ != 0 ? held_oldest_ : first_queued_', 'first_queued_', PROGRAM),
+    ('A5: minimum is the maximum', ENGINE, 'if (h.count == 0 || ns < least) least = ns;',
+     'if (h.count == 0 || ns > least) least = ns;', PROGRAM),
+    ('A5: queue wait ends at the write', ENGINE, 'progress_.queue_wait_min_ns, admitted, taken_',
+     'progress_.queue_wait_min_ns, admitted, done', NATIVE_PROGRESS + 'test_the_stage_minimum_is_measured_or_absent'),
+    # Progress read without the lock is a data race: a control of the thread sanitizer run.
+    ('Python A5: refusal after close not counted', PYTHON, '                self._refused_closed += 1\n', '',
+     PY_PROGRESS + 'test_overload_is_counted_once_and_ends_visibly'),
+    ('Python A5: negative stage recorded as zero', PYTHON,
+     '            self._clock_anomalies += 1\n            return\n', '            ns = 0\n',
+     PY_PROGRESS + 'test_a_negative_stage_is_counted_and_never_recorded'),
+    ('Python A5: durable before the sync', PYTHON, "durable=None if self._durable_ns is None else self._flushed_records",
+     'durable=self._flushed_records', PY_PROGRESS + 'test_without_fsync_nothing_is_called_durable'),
+    ('Python A5: buffered records called flushed', PYTHON,
+     '            self._flushed_records = self._written\n            for admitted', '            self._flushed_records = '
+     'self._admitted\n            for admitted', PY_PROGRESS + 'test_snapshots_stay_coherent_while_records_flow'),
+    ('Python A5: discarded record not counted', PYTHON, '            self._discarded += 1\n', '            pass\n',
+     PY_PROGRESS + 'test_a_cancel_counts_what_it_discards'),
+    ('Python A5: pressure never ends', PYTHON, '            self._pressured = False\n            self._pressure_total',
+     '            self._pressure_total', PY_PROGRESS + 'test_overload_is_counted_once_and_ends_visibly'),
+    ('A5: stage starts at the wrong clock reading', OBSERVATION, '                start = end\n', '',
+     OBSERVED + 'StageTimesTests.test_each_boundary_belongs_to_its_stage'),
+    ('A5: missing time counted as zero', OBSERVATION, '                    stage[4] += 1\n',
+     '                    stage[0] += 1\n', OBSERVED + 'StageTimesTests.test_missing_is_not_zero'),
+    ('A5: negative time made positive', OBSERVATION, '                    self._anomalies += 1\n',
+     '                    stage[0] += 1\n', OBSERVED + 'StageTimesTests.test_a_clock_that_goes_back_gives_no_duration'),
+    ('A5: sampling reported but not applied', OBSERVATION, '            if not self.every or (self._offered - 1) % self.every:',
+     '            if not self.every:', OBSERVED + 'StageTimesTests.test_sampling_is_fixed_and_reported'),
+    ('A5: percentile from too few samples', OBSERVATION, '        if count >= needed:', '        if count:',
+     OBSERVED + 'StageTimesTests.test_too_few_samples_have_no_percentile'),
+    ('A5: epoch history without a bound', OBSERVATION, 'deque(maxlen=EPOCH_HISTORY)', 'deque()',
+     OBSERVED + 'EpochTests.test_the_history_is_bounded_and_the_sum_still_exact'),
+    ('A5: epoch inherits earlier counts', OBSERVATION, 'totals[name] - base.get(name, 0) for name', 'totals[name] for name',
+     OBSERVED + 'EpochTests.test_epochs_and_the_time_between_them_divide_the_totals'),
+    ('A5: ended epoch stays open', OBSERVATION, '            self._open = None\n            self._ended',
+     '            self._ended', OBSERVED + 'EpochTests.test_repeated_ends_and_begins_count_once'),
+    ('A5: renewal keeps its epoch', TRANSPORT, "            self._end_epoch('idle_renewal')\n", '',
+     OBSERVED + 'RenewalTests.test_an_idle_renewal_is_a_new_epoch_with_a_new_nonce'),
+    ('A5: epoch begins after a stop', TRANSPORT, 'if self.epochs is not None and not self.stop.is_set():',
+     'if self.epochs is not None:', OBSERVED + 'RenewalTests.test_a_stop_during_the_renewal_begins_no_epoch'),
+    ('A5: refused sample has an admission time', SESSION,
+     '                if capture._offer_sample(row, source_kind, self._generation):\n                    accepted_ns',
+     '                capture._offer_sample(row, source_kind, self._generation)\n                if True:\n'
+     '                    accepted_ns', OBSERVED + 'BufferAccounting.test_a_refused_offer_has_no_admission_time'),
+    ('A5: refusal of a closed buffer not counted', SESSION, '                self.refused += 1\n', '',
+     OBSERVED + 'BufferAccounting.test_a_sample_after_close_is_counted_as_refused'),
     ('SHA-256: portable schedule wrong', SHA, 'std::rotr(y, 19) ^ (y >> 10)', 'std::rotr(y, 19) ^ (y >> 11)', PROGRAM),
     ('SHA-256: padding limit wrong', SHA, 'if (used_ > 56) {', 'if (used_ > 64) {', PROGRAM),
 )
@@ -232,6 +300,11 @@ ACCELERATED_DEFECTS = (
     ('SHA-256: portable path cannot be forced', SHA, 'accelerated_(accelerate && sha256_accelerated())',
      'accelerated_(accelerate || sha256_accelerated())', PROGRAM),
 )
+
+
+def compiler():
+    """The compiler that native/build.py and the test fixtures use: $CXX, or g++."""
+    return shlex.split(os.environ.get('CXX', 'g++'))
 
 
 def tests(root, names, env=None, timeout=900):
@@ -262,8 +335,13 @@ def defects(results):
     results['unchanged_source_passes'] = clean.returncode == 0
     if clean.returncode:
         print(clean.stderr)
-    results['defects'] = []
-    for name, file, original, defect, test in chosen:
+    # Every copy builds the engine it tests; a library from outside would hide the defect.
+    outside = [name for name in ('PB_TEST_CAPTURE_LIBRARY', 'PB_TEST_DATAPLANE_LIBRARY') if os.environ.get(name)]
+    if outside:
+        raise SystemExit(f'{outside} would replace the engine under test')
+
+    def one(chosen_defect):
+        name, file, original, defect, test = chosen_defect
         with tempfile.TemporaryDirectory() as tmp:
             copy(Path(tmp))
             path = Path(tmp, file)
@@ -276,25 +354,29 @@ def defects(results):
         detected = result.returncode != 0 and 'CalledProcessError' not in result.stderr
         evidence = [line for word in ('check failed', 'Error: ', 'Fatal Python error')
                     for line in result.stderr.splitlines() if word in line]
-        results['defects'].append(dict(defect=name, test=test, detected=detected, exit=result.returncode,
-                                       evidence=evidence[:1]))
         print('detected' if detected else 'MISSED', '-', name, evidence[:1], flush=True)
+        return dict(defect=name, test=test, detected=detected, exit=result.returncode, evidence=evidence[:1])
+    with ThreadPoolExecutor(JOBS) as pool:
+        results['defects'] = list(pool.map(one, chosen))
     return results['unchanged_source_passes'] and all(item['detected'] for item in results['defects'])
 
 
 def sanitizers(results):
     sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
     import capture_native_fixture as fixture
-    good, results['sanitizers'] = True, []
+    if 'clang' in compiler()[0]:  # The Python contract preloads GCC's runtimes.
+        raise SystemExit('The sanitizer runs of the capture engine need g++; unset CXX')
     # Each planted defect runs in its own copy; every one must be reported. The second
     # thread control removes the lock from the wake statistics reader (M14, V8.5).
     controls = {'address,undefined': [('    delete engine;\n', '    delete engine;\n    if (engine->complete_) return 1;\n')],
                 'thread': [('    void status(pb_status& out) noexcept {\n        const std::lock_guard lock(mutex_);\n',
                             '    void status(pb_status& out) noexcept {\n'),
                            ('    void wake_stats(pb_wake_stats& out) noexcept {\n        const std::lock_guard lock(mutex_);\n',
-                            '    void wake_stats(pb_wake_stats& out) noexcept {\n')]}
-    for sanitize, runtime, marker in (('address,undefined', 'libasan.so', 'heap-use-after-free'),
-                                      ('thread', 'libtsan.so', 'data race')):
+                            '    void wake_stats(pb_wake_stats& out) noexcept {\n'),
+                           ('    void progress(pb_progress& out) noexcept {\n        const std::lock_guard lock(mutex_);\n',
+                            '    void progress(pb_progress& out) noexcept {\n')]}
+
+    def one(sanitize, runtime, marker):
         env = dict(ASAN_OPTIONS='detect_leaks=1:halt_on_error=1', TSAN_OPTIONS='halt_on_error=1',
                    UBSAN_OPTIONS='halt_on_error=1:print_stacktrace=1')
         with tempfile.TemporaryDirectory() as name:
@@ -302,13 +384,14 @@ def sanitizers(results):
             program = fixture.run_check(fixture.build_check(tmp / 'check', sanitize=sanitize), tmp / 'files',
                                         {**os.environ, **env})
             library = fixture.builder().build(tmp, sanitize=sanitize)
-            preload = subprocess.run(['g++', f'-print-file-name={runtime}'], capture_output=True, text=True,
+            preload = subprocess.run([*compiler(), f'-print-file-name={runtime}'], capture_output=True, text=True,
                                      check=True).stdout.strip()
             # CPython itself keeps allocations until exit, so leaks are checked by the program above.
             contract = tests(ROOT, ['NativeEngineTests', 'NativeImmediateEngineTests', 'NativeBatch64EngineTests',
                                     'NativeAdaptiveEngineTests',
                                     'DifferentialTests', 'test_capture_wake_policy.NativeWakeTests',
-                                    'test_capture_stage_timing.NativeStageTests'], {
+                                    'test_capture_stage_timing.NativeStageTests',
+                                    'test_capture_progress.NativeProgressTests'], {
                 **env, 'ASAN_OPTIONS': 'detect_leaks=0:halt_on_error=1', 'LD_PRELOAD': preload,
                 'PB_TEST_CAPTURE_LIBRARY': str(library)})
             reported = []
@@ -330,16 +413,20 @@ def sanitizers(results):
         for result in (program, contract):
             if result.returncode:
                 print(result.stdout[-2000:], result.stderr[-6000:])
-        results['sanitizers'].append(item)
         print(json.dumps(item), flush=True)
-        good = good and item['program_passes'] and item['contract_passes'] and item['planted_defect_reported']
-    return good
+        return item
+    with ThreadPoolExecutor(2) as pool:  # Side by side: each spends most of its time waiting in its contract.
+        results['sanitizers'] = list(pool.map(one, ('address,undefined', 'thread'), ('libasan.so', 'libtsan.so'),
+                                              ('heap-use-after-free', 'data race')))
+    return all(item['program_passes'] and item['contract_passes'] and item['planted_defect_reported']
+               for item in results['sanitizers'])
 
 
 def coverage(results):
     """Lines and branches of the engine reached by the C++ check and the Python tests."""
     sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
     import capture_native_fixture as fixture
+    results['coverage_compiler'] = 'g++'  # gcov reads GCC's format only, whatever $CXX is.
     with tempfile.TemporaryDirectory() as name:
         tmp = Path(name)
         flags = ['-std=c++20', '-O0', '--coverage', '-pthread', '-fPIC', '-I' + str(ROOT / 'native')]
@@ -384,12 +471,13 @@ def main():
     parser.add_argument('--out', type=Path, required=True)
     parser.add_argument('--only', choices=('sanitizers', 'defects', 'coverage'))
     parser.add_argument('--select', default='', help='with --only defects: only defects whose name contains this')
+    parser.add_argument('--jobs', type=int, default=1, help='planted defects tested side by side')
     args = parser.parse_args()
-    global SELECTED
-    SELECTED = args.select
+    global SELECTED, JOBS
+    SELECTED, JOBS = args.select, max(1, args.jobs)
     started = time.monotonic()
     results = dict(python=platform.python_version(), platform=platform.platform(),
-                   compiler=subprocess.run(['g++', '--version'], capture_output=True, text=True,
+                   compiler=subprocess.run([*compiler(), '--version'], capture_output=True, text=True,
                                            check=True).stdout.splitlines()[0])
     passed = [run(results) for run in (sanitizers, defects, coverage) if args.only in (None, run.__name__)]
     results.update(passed=all(passed), seconds=round(time.monotonic() - started))
