@@ -59,6 +59,7 @@ The amendment is not a retrospective pass of the original requirement. The origi
 | **A4-F4**, `adaptive` at 29.4 %, upper bound 30.4 % | **Not fixed; accepted only as an experimental, unqualified policy.** It does not satisfy the mandatory CPU limit |
 | **A4-R1**, `colocated` can delay a record by up to 17.8 ms when the producer's CPU is busy | **Not fixed; accepted** as a trade-off of an optional policy |
 | A4-F13, the hosted ARM64 job outgrew its 30-minute limit | Corrected by splitting the job; same checks, same limit (section 9) |
+| A4-F14, a test could miss a planted defect | Corrected: the test is stricter (section 9) |
 
 The owner accepted the four items on 2026-12-24. **Acceptance is not a fix.** They break no mandatory limit for the default or for `batch:64`.
 Smaller open limits (A4-F1, A4-F5, A4-R2, A4-R4) and the full list: [register](V85_A4_DEFECT_AND_RISK_REGISTER.csv).
@@ -74,7 +75,7 @@ Smaller open limits (A4-F1, A4-F5, A4-R2, A4-R4) and the full list: [register](V
 | `f42f154` | Published before it |
 | `1a7e4892987c917f070d88b6d9c33807908693e5` | Commit points, on the separate local branch `experiment/v8.5-commit-points`; frozen, not merged |
 
-Later commits change documentation and one CI workflow only, no product or test code.
+Later commits change documentation, one CI workflow and one test. They change no product code.
 
 ## 6. Verification
 
@@ -135,6 +136,11 @@ Results for `2a823086b45c064c9a70a2e81a34ab7c9ca33bb7`:
 **A4-F13, the cancelled job.** Both ARM64 suites (1,641 tests each), the engine sanitizers and the endurance check passed, but ended after 29.9 minutes. The
 last step, which takes about ten seconds, no longer fitted. A4 added 162 tests since the last green run, which took 26 minutes. It is not a hang and not a product
 failure. The job is now two jobs, `arm64` and `arm64-native`. Every command is kept, and each job keeps the 30-minute limit. The cancelled run stays on record.
+
+**A4-F14, a planted defect that escaped.** On the next head, `87efb38`, run 51557314212 failed: `native-sanitizers` caught 97 of 98 planted defects. The one missed is
+"Python: stop waits for a partial batch". The product passed its tests. The test offered its records while the writer could still be finishing the previous batch; they were
+then written at once, no partial batch existed at the stop, and the test proved nothing. Pausing the writer at that point reproduces the miss. The test now waits until the
+writer holds a record, and catches the defect with and without the pause. No time limit or acceptance limit changed. The failed run stays on record.
 
 The published head must pass all four runs again. Those results belong to that commit and are found under its checks on GitHub; a commit cannot contain its own results.
 No Windows job exists.

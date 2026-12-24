@@ -374,13 +374,26 @@ class WakeContract:
         """The budget (5 s) is twice the allowed stop time, so a stop that waits for it fails."""
         handle = self.make(wake_policy='batch', wake_batch_records=1000, wake_budget_s=5, flush_interval_s=5)
         self.assertEqual(self.wait_written(handle, 1, HELD_LIFECYCLE_WAIT_S), 1)
-        for index in range(3):
-            self.offer(handle, index)
+        # The writer may still be finishing the first batch and take a new record along (V8.5 A4-F14).
+        # The test proves something only if the writer holds a record when the stop arrives.
+        offered, held, deadline = 0, False, time.monotonic() + 5
+        while not held and time.monotonic() < deadline:
+            before = handle.wake_counters()['held_waits']
+            self.assertTrue(self.offer(handle, offered))
+            offered += 1
+            while not held and handle.status().written <= offered and time.monotonic() < deadline:
+                held = handle.wake_counters()['held_waits'] > before
+                time.sleep(.0005)
+        self.assertTrue(held)
+        for _ in range(2):
+            self.assertTrue(self.offer(handle, offered))
+            offered += 1
+        self.assertGreaterEqual(handle.status().pending, 3)
         started = time.monotonic()
         s = handle.stop(timeout=10)
         self.assertLess(time.monotonic() - started, 2.5)
-        self.assertEqual((s.complete, s.written), (True, 4))
-        self.assertEqual(self.sample_indexes(self.path), [0, 1, 2])
+        self.assertEqual((s.complete, s.written), (True, offered + 1))
+        self.assertEqual(self.sample_indexes(self.path), list(range(offered)))
 
     def test_cancel_during_a_partial_batch_accounts_for_every_record(self):
         for policy in ('batch', 'adaptive'):
