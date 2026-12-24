@@ -1486,13 +1486,14 @@ class InterpreterExitTests(unittest.TestCase):
         """
         # The held policy keeps every record queued for 30 s: exit must write them without waiting.
         held = dict(wake_policy='batch', wake_batch_records=1000, wake_budget_s=30, flush_interval_s=30)
+        library = str(fixture.library_path())  # May compile it, which is not part of the time measured below.
         endings = (('', 0), ('raise SystemExit(7)', 7), ('1 / 0', 1), ('handle.cycle = handle', 0))
         for number, ((ending, status), config) in enumerate([(e, {}) for e in endings] + [(e, held) for e in endings]):
             with self.subTest(ending=ending, config=config), tempfile.TemporaryDirectory() as tmp:
                 path = Path(tmp) / str(number)
                 started = time.monotonic()
                 result = subprocess.run([sys.executable, '-c', code % ending, str(ROOT), str(ROOT / 'tests'),
-                                         str(fixture.library_path()), str(path), repr(config)],
+                                         library, str(path), repr(config)],
                                         capture_output=True, text=True, timeout=60)
                 self.assertEqual(result.returncode, status, result.stderr)
                 self.assertLess(time.monotonic() - started, 15)
