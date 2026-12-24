@@ -63,14 +63,31 @@ def check(condition, *detail):
         raise RuntimeError(f'check failed: {detail}')
 
 
-def capture_once(client, path, args, choose):
+def observe(client, totals):
+    """Read the diagnostic snapshot during a capture and check what must hold in every one of them."""
+    capture = client._runtime_snapshot()['capture']
+    if capture is None or capture['progress'] is None:
+        return
+    p = capture['progress']
+    check(p['offered'] == p['admitted'] + p['rejected'], p)
+    check(p['admitted'] == p['written'] + p['failed'] + p['discarded'] + p['pending'], p)
+    check(p['flushed'] <= p['written'] and p['durable'] is None, p)  # Nothing is synced before the end.
+    totals['snapshots'] += 1
+    totals['most_pending'] = max(totals['most_pending'], p['pending'])
+
+
+def capture_once(client, path, args, choose, totals):
     """One capture, ended by stop or cancel at a random moment."""
     from pi import CaptureReader, recover_capture
     handle = client.start_capture(path, engine=args.engine)
     check(handle.engine == args.engine, handle.engine)
     end = time.monotonic() + choose.uniform(*args.length)
+    observed = time.monotonic()
     while time.monotonic() < end:
         client.read_sample(10)
+        if args.snapshots and time.monotonic() - observed >= args.snapshots:
+            observe(client, totals)
+            observed = time.monotonic()
     cancel = choose.random() < .2
     status = handle.stop(timeout=30, cancel=cancel)
     check(not status.writer_alive and status.primary_error is None and status.pending == 0, status)
@@ -137,6 +154,8 @@ def read_log(path):
 
 def run(args):
     settings = {key: getattr(args, key) for key in ('engine', 'port', 'profile', 'rate', 'length', 'seed')}
+    if args.snapshots:
+        settings['snapshots'] = args.snapshots
     settings = json.loads(json.dumps(settings))
     earlier = read_log(args.out)
     if any(item.get('settings', settings) != settings for item in earlier):
@@ -151,6 +170,8 @@ def run(args):
     for number in (signal.SIGINT, signal.SIGTERM):
         signal.signal(number, lambda *_: stop.set())
     totals = dict(captures=0, kills=0, reopened=0, records=0)
+    if args.snapshots:
+        totals.update(snapshots=0, most_pending=0)
     with args.out.open('a') as out, tempfile.TemporaryDirectory(dir=args.work) as directory:
         def log(**item):
             out.write(json.dumps(item) + '\n')
@@ -183,7 +204,7 @@ def run(args):
                     if client is None:
                         client = open_client(args)
                         totals['reopened'] += 1
-                    totals['records'] += capture_once(client, path, args, choose)
+                    totals['records'] += capture_once(client, path, args, choose, totals)
                     totals['captures'] += 1
                     if choose.random() < .1:
                         client.close()
@@ -243,6 +264,8 @@ def main():
         command.add_argument('--interval', type=float, default=60)
         command.add_argument('--kill-every', type=int, default=10, help='0 disables forced kills')
         command.add_argument('--seed', type=int, default=1)
+        command.add_argument('--snapshots', type=float, default=0, metavar='SECONDS',
+                             help='read and check the diagnostic snapshot this often during a capture')
     commands.add_parser('report').add_argument('file', type=Path)
     args = parser.parse_args()
     if args.command == 'report':
