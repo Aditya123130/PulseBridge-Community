@@ -239,6 +239,7 @@ class RenewalTests(unittest.TestCase):
         args = arguments(['--quiet', '--log', 'off'])
         args.run_dir = Path(directory)
         worker = SerialWorker(State(), args, threading.Event())
+        self.addCleanup(worker.close_outputs)
         worker._last_read_duration_ns = 0  # Set by the read that is replaced here.
         return worker
 
