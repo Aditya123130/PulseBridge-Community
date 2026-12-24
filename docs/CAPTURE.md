@@ -173,7 +173,7 @@ child must not use an inherited handle of either engine.
 
 `handle.progress()` returns the counts of this moment, also while the capture runs: records offered, admitted, rejected,
 written, flushed, durable, failed, discarded and pending, the queue's high water, the age of the oldest waiting record and
-the time under pressure. Reading it never delays the capture. What each number means, and which sums always hold, is in the
+the time under pressure. Reading it never waits for the disk; it holds the capture's lock for one short copy. What each number means, and which sums always hold, is in the
 [runtime contract](V85_A5_RUNTIME_CONTRACT.md).
 
 ### Threads and states

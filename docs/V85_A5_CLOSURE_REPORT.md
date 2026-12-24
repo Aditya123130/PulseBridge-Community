@@ -1,7 +1,8 @@
 # V8.5 stage A5: closure report
 
-Status: **GO recommended for closing A5 locally** (section 10); the owner decides. Date: 2026-12-24. Published: **no**, local branch only.
-Independent human review: **none**. Hosted CI: **not run** for this stage.
+Status: **GO recommended for closing A5 locally** (section 10); the owner decides. Date: 2026-12-24. Corrected after a second review
+(section 8). This file is part of the commit it describes, so it cannot contain that commit's own final results: they are in the evidence
+record (section 11). Independent human review: **none**. Hosted CI: see the branch's own runs.
 All measurements come from one laptop under WSL2 with a software device. They are exploratory and say nothing about real
 hardware, native Linux, ARM64, power loss or hard real time.
 
@@ -12,7 +13,8 @@ bounded snapshots, for the native runtime, both capture engines and the Python c
 defines each number. Unchanged: Protocol 3, the capture format, both ABI versions, the default `batch:16`, the overload policies and
 the architecture chosen in A4. There is no new dependency. `adaptive` stays experimental.
 
-One correction changes behaviour: the first Ctrl-C of a recording command asks for a stop, and the second interrupts at once (A5-F1).
+One correction changes behaviour: every Ctrl-C during a recording command asks for a stop, and none interrupts the SDK (A5-F1, A5-L3).
+SIGTERM still ends the process at once and leaves a recoverable file.
 
 Baseline: A4 closure `bdac2a55a3bb219ae01f5a6bc6cfea43be6717ad`, tree `d5783b43`; the object check was clean, the A4 worktree is untouched and
 PR 19 is not an ancestor. Its full suite passed (1,641 tests, 3 skipped). That run used an unmodified export, but it started after
@@ -52,7 +54,10 @@ excluded run. Values are medians of paired ratios with 95 % bounds.
 | Without pacing (closed loop) | **1.043** (1.038–1.050) | 0.961 (0.856–1.122) | 1.000 (0.972–1.093) | 1.031 (1.022–1.034) |
 
 Without pacing, A5 handles 2.9 % fewer events per second than A4 (0.971, 0.968–0.979). Without a capture, p50 is 1 to 4 % higher
-at 3,000/s and above, and **p99.9 in bursts is 13 % higher** (1.133, 1.059–1.183). That tail is not explained.
+at 3,000/s and above, and **p99.9 in bursts is 13 % higher** (1.133, 1.059–1.183). A later test with 40
+blocks, planned before it ran, did not confirm that tail: **1.031 (0.967–1.100)**, so up to 10 % is not excluded. The slow events are forced thread
+switches of Python: a burst lasts about its 5 ms switch interval, so a small extra cost makes more bursts reach it. With a 100 ms interval the
+tail disappears in both versions. The same 40 blocks confirm a small cost at p50: 1.039 (1.003–1.058), about 1.5 µs (A5-L2).
 
 | A5 against V8.4 | p50 | p99 | p99.9 | CPU for each event |
 |---|---|---|---|---|
@@ -93,9 +98,11 @@ sample in 17 (A5-F5). That comparison was stopped after 8 blocks and is kept bes
 | Full suite, final | `12fd52b` | **1,708 ran, 3 skipped, 0 failed**; `33037b0` then closed one more log file in a test, and its 65 tests pass on Python 3.10 to 3.14 |
 | Address, undefined-behaviour and thread sanitizers, capture | `8c931cc`; the native code has since changed only in comments of one header | Clean, 233 contract tests each; the planted controls were found |
 | The same, runtime | as above | Clean; the 3 planted controls were found |
-| Planted defects, capture; runtime; serial | first runs, then each change | 132 of 132; 41 of 41; 32 of 32 found |
+| Planted defects, capture; runtime; serial | first runs, then each change | 131 of 132; 41 of 41; 32 of 32 found. The tool reported 132, but one test had only failed to load (A5-R1) |
 | Data plane, sanitizers and planted defects | `260dc82` | Clean; 11 of 11 found |
 | Early Ctrl-C, 102 attempts | `c107fdc` | No hang; A4 had 1 in 59 |
+| Repeated Ctrl-C at random times, 105 attempts | `7ae1afe`; `0c0c10a` | 2 hangs before the correction; none after it |
+| Everything above, repeated | the final commit | Evidence record, `final/` |
 
 The skipped tests need a Git checkout, which the exported tree does not have. The Clang run needs hosted CI: there is no Clang here.
 
@@ -140,18 +147,22 @@ projects used the computer for part of the hour (load up to 12), which can affec
 | `batch:16` at 200 records/s | Unchanged; not measured again on the native engine |
 | Clang planted defects | Label corrected; the run is still missing |
 
-New in A5: nine defects, all corrected, and the limits A5-L1 to A5-L3 ([register](V85_A5_DEFECT_AND_RISK_REGISTER.csv)).
+New in A5: twelve defects, all corrected, and the limits A5-L1, A5-L2 and A5-L4 ([register](V85_A5_DEFECT_AND_RISK_REGISTER.csv)).
 
 ## 8. Review
 
 An AI reviewer with separate context read `bdac2a5..8c931cc`. It found one important error, a loss guarantee in the draft contract that
 neither engine gives, and nine minor ones; all are corrected. It did **not** see `c107fdc`, `c314574` or the final test corrections, which
-only their author checked. This is not an independent human review.
+only their author checked at that time.
+
+A second AI reviewer, again with separate context, read the whole difference `bdac2a5..0d73f77`. It found no fault in the native code, accounting,
+timing or compatibility. It found four serious faults in the Ctrl-C correction and its checks (A5-R1, A5-R2) and several minor ones; all are
+corrected, and each has a planted defect that its test finds. Neither review is an independent human review.
 
 For an independent reviewer: read the [contract](V85_A5_RUNTIME_CONTRACT.md), then `git diff bdac2a5..HEAD -- native pi`. Questions:
 
 1. Do the sums in contract section 3 hold on every path of `native/capture_engine.cpp` and `pi/capture.py`?
-2. Can a snapshot reader delay the acquisition or writer thread for longer than one bounded copy?
+2. Can a snapshot reader delay the acquisition or writer thread for longer than one bounded piece of work?
 3. Is one Python sample in 17 enough, given that a rare slow sample can be missed?
 4. Is the Ctrl-C change in `pi/research_cli.py` right when a program installs its own handler?
 5. Is the instrumentation budget in section 3 acceptable?
@@ -168,7 +179,7 @@ For an independent reviewer: read the [contract](V85_A5_RUNTIME_CONTRACT.md), th
 | G5 reconnect and recovery | PASS | Pseudoterminal and injected faults, no physical link |
 | G6 slow consumer | PASS | Stalled readers do not stop acquisition or capture |
 | G7 performance and compatibility | PASS | Mandatory limits hold; the ambitions of V85-D22 and A4-F2 are missed, as the owner accepted |
-| G8 verification | PASS locally; hosted CI BLOCKED until the owner allows a push | Section 4 |
+| G8 verification | PASS locally; hosted CI is judged on the published commit | Section 4, evidence record |
 | G9 endurance and review | PASS | Section 5; AI review only |
 
 ## 10. Decisions
@@ -176,7 +187,7 @@ For an independent reviewer: read the [contract](V85_A5_RUNTIME_CONTRACT.md), th
 | Decision | Recommendation |
 |---|---|
 | Close A5 locally | **GO** |
-| Hosted CI | **Ready to run**; a push needs the owner's approval. Browser, Clang, ARM64 and firmware jobs have not run on this code |
+| Hosted CI | The owner allowed a normal push once the local gates pass. Browser, Clang, ARM64 and firmware jobs run only there |
 | Independent review | **Ready to start**; none has taken place |
 | Enter A6 | **NO-GO for now**: needs green hosted CI and the owner's approval |
 | Release | **NO-GO**: A6 to A9, independent review and physical qualification are missing |
@@ -184,11 +195,12 @@ For an independent reviewer: read the [contract](V85_A5_RUNTIME_CONTRACT.md), th
 ## 11. Evidence
 
 Raw data, logs, scripts, failed and superseded runs are kept outside Git in the A5 evidence directory of the development machine, with a
-SHA-256 manifest. Commits: `babdd26`, `8c931cc`, `1a7335f`, `f9c1a00`, `c107fdc`, `c314574` (last product change), `260dc82`, `12fd52b`,
-`33037b0` (last code change, tree `82fd7664`), and the commit of these documents. Product code: 20 files, 756 lines added and 52 removed.
+SHA-256 manifest. Commits: `babdd26`, `8c931cc`, `1a7335f`, `f9c1a00`, `c107fdc`, `c314574` (last change to a measured path), `260dc82`, `12fd52b`,
+`33037b0`, `7ae1afe` (documents), `0c0c10a` (repeated Ctrl-C), `0d73f77` (documents), and the commit of the second review's corrections. The closure
+campaign has its own evidence directory: `ctrlc/`, `performance/`, `review/`, `final/` and `hosted/`.
 
 ## 12. Recommendations
 
 - **A6:** decide the public form of the snapshot; ship `pb_capture.h` with `pb_runtime.h`; document that Python stage times are sampled.
 - **A7:** read snapshots about once a second and label percentiles as upper bounds.
-- **A8:** repeat the comparison on a dedicated native Linux machine, explain the p99.9 of bursts without a capture, and add real link loss to an endurance run.
+- **A8:** repeat the comparison on a dedicated native Linux machine, and add real link loss to an endurance run.

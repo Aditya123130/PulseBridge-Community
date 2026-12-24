@@ -310,7 +310,13 @@ class SnapshotTests(unittest.TestCase):
             self.assertTrue(live['connected'])
             self.assertEqual(live['capture']['state'], 'recording')
             capture.stop(timeout=10)
-            s = client._runtime_snapshot()
+            limit = time.monotonic() + 10
+            while True:  # The worker records the times of a sample just after it was admitted.
+                s = client._runtime_snapshot()
+                if (s['timing']['stages']['accept']['count'] == s['capture']['progress']['admitted'] - 1
+                        or time.monotonic() > limit):
+                    break
+                time.sleep(.005)
             self.assertGreater(s['snapshot_ns'], live['snapshot_ns'])
             self.assertEqual((s['epochs']['epochs'], s['epochs']['current']['epoch']), (1, 1))
             p, timing = s['capture']['progress'], s['timing']

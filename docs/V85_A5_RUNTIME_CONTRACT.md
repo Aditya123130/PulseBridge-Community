@@ -159,8 +159,9 @@ has `snapshot_ns` and no identity: the caller knows which capture it asked.
 
 The age of the oldest queued sample counts from T0 in the native runtime and from the entry into the queue in Python.
 The native runtime publishes an epoch when its first exchange finishes. `pb_runtime.h` includes `pb_capture.h` for the
-shared structures, so both headers belong together. A reader holds a lock only for a copy of fixed size and does the formatting afterwards; a reader that is
-slow or that never reads cannot delay acquisition or capture, and nothing is stored for it.
+shared structures, so both headers belong together. A reader holds a lock only for work of fixed size, a copy in the native engines and a small
+dictionary in Python, and never while it waits for a disk or a link. It can delay the acquisition or writer thread by that time, so reading very
+often raises tail latencies. A reader that is slow afterwards, or that never reads, delays nothing, and nothing is stored for it.
 
 ## 6. Rollback
 

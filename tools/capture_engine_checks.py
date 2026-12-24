@@ -30,6 +30,7 @@ NATIVE_STAGE, PY_STAGE = 'test_capture_stage_timing.NativeStageTests.', 'test_ca
 MODELS = 'pi/capture_models.py'
 NATIVE_PROGRESS, PY_PROGRESS = 'test_capture_progress.NativeProgressTests.', 'test_capture_progress.PythonProgressTests.'
 OBSERVATION, OBSERVED = 'pi/runtime_observation.py', 'test_runtime_observation.'
+RESEARCH_CLI, INTERRUPT = 'pi/research_cli.py', 'test_research_cli.ResearchCLITests.'
 TRANSPORT, SESSION = 'pi/transport.py', 'pi/session.py'
 JOBS = 1  # --jobs: planted defects tested side by side
 
@@ -289,8 +290,21 @@ DEFECTS = (
      OBSERVED + 'WorkerEpochTests.test_a_fatal_error_ends_the_epoch_as_a_failure'),
     ('A5: stop reported as a link failure', TRANSPORT, '"stopped" if self.stop.is_set() else', '"failure" if self.stop.is_set() else',
      OBSERVED + 'WorkerEpochTests.test_an_error_after_the_stop_ends_the_epoch_as_stopped'),
-    ('A5: first interrupt raised inside the SDK', 'pi/research_cli.py', '        if cancelled.is_set():\n            signal.default',
-     '        if True:\n            signal.default', 'test_research_cli.ResearchCLITests.test_the_first_interrupt_is_not_raised_inside_the_sdk'),
+    ('A5: interrupt raised inside the SDK', RESEARCH_CLI, '        stop.set()\n    signal.signal',
+     '        raise KeyboardInterrupt\n    signal.signal', INTERRUPT + 'test_the_first_interrupt_is_not_raised_inside_the_sdk'),
+    ('A5: second interrupt raised inside the SDK', RESEARCH_CLI, '        stop.set()\n    signal.signal',
+     '        if stop.is_set():\n            raise KeyboardInterrupt\n        stop.set()\n    signal.signal',
+     INTERRUPT + 'test_repeated_interrupts_are_not_raised_inside_the_sdk'),
+    ('A5: stop request waits for a lock', RESEARCH_CLI, '        stop = _StopRequest()\n', '        stop = threading.Event()\n',
+     INTERRUPT + 'test_an_interrupt_inside_the_handler_of_another_does_not_hang'),
+    ('A5: interrupt during the opening leaves a file', RESEARCH_CLI, '        if recording and not cancelled.is_set():',
+     '        if recording:', INTERRUPT + 'test_the_first_interrupt_is_not_raised_inside_the_sdk'),
+    ('A5: late interrupt not reported', RESEARCH_CLI, '        if stop.is_set():  #', '        if False:  #',
+     INTERRUPT + 'test_an_interrupt_after_the_acquisition_is_reported'),
+    ('A5: configuration read without a way out', RESEARCH_CLI,
+     "        config = _acquisition_config(args, command == 'capture')\n        with _interrupts_ask_for_a_stop(stop):\n",
+     "        with _interrupts_ask_for_a_stop(stop):\n            config = _acquisition_config(args, command == 'capture')\n",
+     INTERRUPT + 'test_an_interrupt_ends_a_configuration_that_never_arrives'),
     ('A5: refused sample has an admission time', SESSION,
      '                if capture._offer_sample(row, source_kind, self._generation):\n                    accepted_ns',
      '                capture._offer_sample(row, source_kind, self._generation)\n                if True:\n'
@@ -358,8 +372,9 @@ def defects(results):
                 raise SystemExit(f'The text for "{name}" no longer occurs exactly once')
             path.write_text(text.replace(original, defect))
             result = tests(tmp, [test])
-        # A build error would prove nothing about the test.
-        detected = result.returncode != 0 and 'CalledProcessError' not in result.stderr
+        # A build error, or a test that did not load, would prove nothing about the test.
+        detected = result.returncode != 0 and not any(
+            word in result.stderr for word in ('CalledProcessError', 'Failed to import test module', '_FailedTest'))
         evidence = [line for word in ('check failed', 'Error: ', 'Fatal Python error')
                     for line in result.stderr.splitlines() if word in line]
         print('detected' if detected else 'MISSED', '-', name, evidence[:1], flush=True)

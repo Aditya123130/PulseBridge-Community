@@ -199,9 +199,9 @@ def _interrupts_ask_for_a_stop(stop):
     """Let every Ctrl-C ask for a stop, and raise none of them as KeyboardInterrupt.
 
     Python can raise KeyboardInterrupt between taking a lock and entering its with block. The
-    lock then stays taken, and closing the client would wait for it without end. Every wait of
-    a recording is bounded or repeated until the writer has ended, so no Ctrl-C is needed to
-    break one. SIGTERM still ends the process at once and leaves a recoverable file.
+    lock then stays taken, and closing the client would wait for it without end. Every wait
+    inside is bounded or repeated until the writer has ended, so no Ctrl-C is needed to break
+    one; reading the configuration can wait without end and stays outside. SIGTERM still ends the process at once and leaves a recoverable file.
     """
     if (threading.current_thread() is not threading.main_thread()
             or signal.getsignal(signal.SIGINT) is not signal.default_int_handler):
@@ -217,8 +217,8 @@ def _interrupts_ask_for_a_stop(stop):
         signal.signal(signal.SIGINT, signal.default_int_handler)
 
 
-def _acquire(args, recording, cancelled, *, event_mode=False):
-    from . import Client, ClientConfig, CaptureConfig, SampleTimeout, ShutdownError
+def _acquisition_config(args, recording):
+    from . import ClientConfig
     overrides = {key: getattr(args, key) for key in
                  ('backend', 'port', 'profile', 'board_profile', 'rate', 'warmup_rate', 'threshold', 'boot_wait')
                  if hasattr(args, key)}
@@ -227,6 +227,11 @@ def _acquire(args, recording, cancelled, *, event_mode=False):
         from . import capture_engines
         if not capture_engines()['native']:
             raise CommandError('capture_engine_unavailable', 3)
+    return config
+
+
+def _acquire(args, config, recording, cancelled, *, event_mode=False):
+    from . import Client, CaptureConfig, SampleTimeout, ShutdownError
     client = Client(config)
     handle = None
     status = None
@@ -241,7 +246,7 @@ def _acquire(args, recording, cancelled, *, event_mode=False):
         client.open(timeout=min(args.timeout, 5))
         if event_mode:
             subscription = client.events(capacity=16)
-        if recording:
+        if recording and not cancelled.is_set():  # A stop during the opening leaves no file.
             seconds, limit = _capture_window(args.seconds)
             handle = client.start_capture(args.output, config=CaptureConfig(max_file_bytes=args.max_bytes,
                                                                           max_duration_s=limit), engine=args.engine)
@@ -339,10 +344,11 @@ def _run(command, args, cancelled):
         if args.session_id is not None and (command != 'events' or not 1 <= len(args.session_id) <= 128):
             raise CommandError('invalid_session_filter')
         stop = _StopRequest()
+        config = _acquisition_config(args, command == 'capture')
         with _interrupts_ask_for_a_stop(stop):
-            result = _acquire(args, command == 'capture', stop, event_mode=command == 'events')
-        if stop.is_set():
-            cancelled.set()  # Too late for the recording, but not for publishing its result.
+            result = _acquire(args, config, command == 'capture', stop, event_mode=command == 'events')
+        if stop.is_set():  # Too late to shorten the acquisition; the result is reported, not published.
+            raise CommandError('interrupted', 130, result)
         return result if command == 'capture' else _publish(args, result, cancel_event=cancelled)
     if command == 'capture' and action == 'engines':
         from . import capture_engines

@@ -14,9 +14,11 @@ import time
 import unittest
 from unittest.mock import patch
 
-from pi import capture_engines, recover_capture
-from pi.cli import main
-from replay_fixtures import capture
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
+from pi import capture_engines, recover_capture  # noqa: E402
+from pi.cli import main  # noqa: E402
+from replay_fixtures import capture  # noqa: E402
 
 
 class ResearchCLITests(unittest.TestCase):
@@ -178,18 +180,21 @@ class ResearchCLITests(unittest.TestCase):
     def interrupted_at(self, method, signals, seconds='30'):
         """Send Ctrl-C to this process inside one SDK call, as if it arrived while a lock is held."""
         from pi import Client
-        original, reached = getattr(Client, method), []
+        original, sent, reached = getattr(Client, method), [], []
 
         def interrupted(client, *args, **options):
-            for _ in range(signals):
-                signal.raise_signal(signal.SIGINT)
-            reached.append(method)  # Not reached if an interrupt is raised inside the call.
+            if not sent:  # Only the first call, so that a defect fails instead of repeating without end.
+                sent.append(method)
+                for _ in range(signals):
+                    signal.raise_signal(signal.SIGINT)
+                reached.append(method)  # Not reached if an interrupt is raised inside the call.
             return original(client, *args, **options)
         before = signal.signal(signal.SIGINT, signal.default_int_handler)
         try:
             with tempfile.TemporaryDirectory() as d, patch.object(Client, method, interrupted):
                 code, output, _ = self.invoke('capture', 'record', '--backend', 'simulator', '--samples', '1000000',
                                               '--seconds', seconds, '--output', str(Path(d) / 'capture'))
+                self.assertEqual((Path(d) / 'capture').exists(), method != 'open')
             self.assertIs(signal.getsignal(signal.SIGINT), signal.default_int_handler)
         finally:
             signal.signal(signal.SIGINT, before)
@@ -204,7 +209,7 @@ class ResearchCLITests(unittest.TestCase):
     def test_repeated_interrupts_are_not_raised_inside_the_sdk(self):
         for method, seconds in (('open', '30'), ('start_capture', '30'), ('read_sample', '30'), ('close', '.2')):
             with self.subTest(method):
-                self.assertEqual(self.interrupted_at(method, 3, seconds)[:1], [method])
+                self.assertEqual(self.interrupted_at(method, 3, seconds), [method])
 
     def forced(self, setup, *options):
         """Run one recording in a new process, with setup executed first; no hang and no leftover thread."""
@@ -231,18 +236,65 @@ class ResearchCLITests(unittest.TestCase):
                 self.assertEqual((status['writer_alive'], status['complete']), (False, False))
                 self.assertEqual(recovered.records, status['written'])
 
+    def test_an_interrupt_after_the_acquisition_is_reported(self):
+        from pi import experiment
+        original = experiment.result_from_observation
+
+        def late(observation):
+            signal.raise_signal(signal.SIGINT)
+            return original(observation)
+        before = signal.signal(signal.SIGINT, signal.default_int_handler)
+        try:
+            with tempfile.TemporaryDirectory() as d, patch.object(experiment, 'result_from_observation', late):
+                path = Path(d) / 'result'
+                code, output, _ = self.invoke('metrics', '--backend', 'simulator', '--samples', '2', '--seconds', '3',
+                                              '--output', str(path))
+                self.assertFalse(path.exists())
+        finally:
+            signal.signal(signal.SIGINT, before)
+        terminal = json.loads(output)
+        self.assertEqual((code, terminal['error']['code'], terminal['data']['kind']), (130, 'interrupted', 'acquisition'))
+
+    @unittest.skipUnless(hasattr(os, 'mkfifo'), 'needs a named pipe')
+    def test_an_interrupt_ends_a_configuration_that_never_arrives(self):
+        with tempfile.TemporaryDirectory() as d:
+            fifo, path = Path(d) / 'config', Path(d) / 'capture'
+            os.mkfifo(fifo)
+            process = subprocess.Popen([
+                sys.executable, '-B', '-c', 'import signal, sys; signal.signal(signal.SIGINT, signal.default_int_handler)\n'
+                'from pi.research_cli import main; raise SystemExit(main("capture", sys.argv[1:]))', 'record', '--backend',
+                'simulator', '--config', str(fifo), '--output', str(path)], cwd=ROOT, stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE, text=True)
+            writer = None
+            try:
+                limit = time.monotonic() + 15
+                while writer is None:
+                    try:
+                        writer = os.open(fifo, os.O_WRONLY | os.O_NONBLOCK)  # Succeeds once the command reads.
+                    except OSError:
+                        self.assertLess(time.monotonic(), limit)
+                        time.sleep(.01)
+                time.sleep(.2)
+                process.send_signal(signal.SIGINT)
+                output, error = process.communicate(timeout=10)
+                self.assertEqual((process.returncode, json.loads(output)['error']['code']), (130, 'interrupted'), error)
+                self.assertFalse(path.exists())
+            finally:
+                if writer is not None:
+                    os.close(writer)
+                process.kill()
+                process.communicate()
+
     def test_an_interrupt_inside_the_handler_of_another_does_not_hang(self):
-        # The second Ctrl-C arrives at each line of the code that the first handler runs.
-        def check(line):
-            self.forced(f'''
+        # Another Ctrl-C arrives at each line of the code that the first handler runs.
+        self.forced('''
 seen = 0
 codes = (threading.Event.set.__code__, research_cli._StopRequest.set.__code__)
 def lines(frame, event, argument):
     global seen
     if frame.f_code in codes and event == 'line':
         seen += 1
-        if seen == {line + 1}:
-            signal.raise_signal(signal.SIGINT)
+        signal.raise_signal(signal.SIGINT)
     return lines
 real = session.Client.read_sample
 def read(self, *a, **k):
@@ -250,10 +302,9 @@ def read(self, *a, **k):
         sys.settrace(lines)
         signal.raise_signal(signal.SIGINT)
         sys.settrace(None)
+        assert seen, 'no second interrupt was sent'
     return real(self, *a, **k)
 session.Client.read_sample = read''')
-        with ThreadPoolExecutor(4) as pool:
-            list(pool.map(check, range(4)))
 
     def test_repeated_interrupts_while_an_sdk_lock_is_taken_do_not_hang(self):
         # Both arrive after the client's lock is taken and before its with block is entered: while the client
