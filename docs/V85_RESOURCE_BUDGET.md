@@ -22,6 +22,9 @@ against it, and what is not bounded.
 | Native data plane (`libpulsebridge_dataplane.so`) | not present | At most 4,096 bytes are taken per call. The reassembly buffer is fixed: 4,096 bytes plus one response. The six analysis windows hold 128 values each. Nothing grows with input. |
 | Overload (M12) | queue pressure ends the capture | unchanged. Acquisition never blocks. A full queue rejects the record and ends the capture (`queue_limit`, `byte_limit`). |
 
+Stage A5 adds fixed memory only: three stage histograms of 64 counters, the counters of one open and eight ended epochs, and
+no thread. A snapshot is a bounded copy; none is queued. See the [A5 closure report](V85_A5_CLOSURE_REPORT.md).
+
 ## Measured against the budget
 
 Source: M08 client benchmark, `m08/client/r4-*.jsonl`. 1,500 samples per run, 12 rounds

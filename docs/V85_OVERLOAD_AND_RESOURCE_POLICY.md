@@ -109,7 +109,10 @@ Byte counts there are encoded sizes, not Python heap usage. Python object
 overhead is extra and is not bounded by `max_pending_bytes`.
 
 Measured high-water marks are reported per capture: `high_water_records` and
-`high_water_bytes`.
+`high_water_bytes`. Since A5, `progress()` also reports the age of the oldest waiting
+record and the time spent under pressure, which begins at half of a limit and
+ends at a quarter of it: see the [runtime contract](V85_A5_RUNTIME_CONTRACT.md). It changes no
+policy on this page.
 
 ## Failures
 

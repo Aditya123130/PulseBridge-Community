@@ -1,0 +1,17 @@
+id,requirement,source,implementation,verification,status
+T0,Host receive time; never called the device's send time,M11; A5 prompt 6,received_ns; contract section 1,"test_runtime_observation StageTimes; test_runtime_native Observation; defects a5_t1_is_the_read, wrong clock reading",PASS
+T1,Validation time only for a valid frame,M11,session.cpp validated_ns; transport.py validated_ns,test_runtime_native Observation; CRC and malformed-frame defects in the serial set,PASS
+T2,End of processing,M11,classified_ns,test_runtime_native Observation; defect a5_wrong_stage,PASS
+T3,Admission time; none for a refused sample,M11,runtime.cpp accept; session.py publish,test_a_refused_offer_has_no_admission_time; defects a5_refused_sample_has_t3 and Python pair,PASS
+T4,Write and flush per record in a batch,M11,stage histograms write and flush; flushed counter,test_capture_stage_timing; test_capture_progress; buffered-called-flushed defects,PASS
+T5,Durable only after a successful sync; no power-loss claim,M11,durable and durable_ns,durable accounting and sync failure tests; durable-without-a-sync defects,PASS
+A5-07,Calibrate the clock and the instrumentation,M11 gate,tools/timing_calibration.py,Calibration table in the closure report,PASS
+A5-08,Defined block; reject and drop policies,M12,No change of policy; contract section 2,test_capture_engines overload tests; replay tests; test_capture_progress overload,PASS
+A5-09,Bounded backlog in records and bytes,M12,Existing limits; high water and pressure reported,progress_under_pressure; exact_limits; queue-limit defects,PASS
+A5-10,Reconnect epochs and accounting,M12,EpochLedger; pb_rt_observation epoch fields,Epoch; Renewal; WorkerEpoch tests; test_a_renewed_session_is_a_new_epoch; epoch defects,PASS
+A5-11,Control and UI apart from the event path,M12,Bounded copies under short locks; nothing queued for a reader,Snapshot tests; stalled-writer reader test; browser regressions,PASS
+A5-12,Count every injected loss and refusal,Revised plan A5 acceptance,offered = admitted + rejected; refused counters; dropped; refused,Invariant helper in every engine test; counter defects,PASS
+A5-13,Memory stays bounded under overload,Revised plan A5 acceptance,Fixed structures; 8 epochs; 64 buckets,largest_configuration; allocation_check; epoch-history defect; E1,PASS
+A5-14,No negative duration from mixed clocks,Revised plan A5 acceptance,observe_stage; record_stage; record_between; StageTimes,clock_anomalies check; negative-stage defects,PASS
+A5-15,A slow consumer cannot silently corrupt data,Revised plan A5 acceptance,Drop newest with a count; capture independent of the reader,Differential and session tests; slow-reader tests,PASS
+A5-16,Repeat E1 for every changed engine,Revised plan A5 acceptance,Both engines changed,"One hour for each engine: upper bounds 0.020 (Python) and 0.063 (native) MiB/h, limit 1",PASS

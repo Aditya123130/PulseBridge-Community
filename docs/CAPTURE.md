@@ -169,6 +169,13 @@ The version and structure sizes are checked before use, and a mismatch counts as
 `incompatible`. Do not call it directly. A capture does not survive `fork`: the
 child must not use an inherited handle of either engine.
 
+### Progress (V8.5 A5)
+
+`handle.progress()` returns the counts of this moment, also while the capture runs: records offered, admitted, rejected,
+written, flushed, durable, failed, discarded and pending, the queue's high water, the age of the oldest waiting record and
+the time under pressure. Reading it never delays the capture. What each number means, and which sums always hold, is in the
+[runtime contract](V85_A5_RUNTIME_CONTRACT.md).
+
 ### Threads and states
 
 Two threads touch a native capture. The acquisition thread admits records; one writer

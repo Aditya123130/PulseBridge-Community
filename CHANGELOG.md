@@ -6,6 +6,14 @@ unpublished candidates or corrective work folded into a later release. See
 
 ## 8.5.0.dev1 — Unpublished V8.5 development campaign
 
+- Add timing, loss and progress reports (stage A5). A capture handle has `progress()`: records
+  refused, written, flushed and durable, the queue's high water, the age of the oldest record and
+  the time under pressure. A `Client` diagnosis has stage latencies, connection epochs and the
+  count of samples refused after close. In C: `pb_engine_progress` and `pb_rt_observe`; the
+  runtime's summary has the key `observation`. The first Ctrl-C during a recording command now asks for
+  a stop instead of interrupting the SDK, which could leave a lock taken and hang. Otherwise all additions; no default, overload policy, file
+  format, protocol, structure or ABI version changes. See the
+  [runtime contract](docs/V85_A5_RUNTIME_CONTRACT.md).
 - **Default changed:** both capture engines, the C interface and `pulsebridge-runtime` now wake the
   writer for batches of 16 records (budget 2 ms native, 10 ms Python). V8.4 did so for every
   record; `wake_policy='immediate'`, `--wake immediate` or `PB_WAKE_IMMEDIATE` keeps that. Explicit
