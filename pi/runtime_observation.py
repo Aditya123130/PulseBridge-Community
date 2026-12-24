@@ -62,8 +62,8 @@ class StageTimes:
     def snapshot(self):
         with self._lock:
             copies = [stage[:5] + [list(stage[5])] for stage in self._stages]
-            result = dict(every=self.every, samples=self._offered, sampled=self._sampled,
-                          clock_anomalies=self._anomalies)
+            result: dict[str, object] = dict(every=self.every, samples=self._offered, sampled=self._sampled,
+                                             clock_anomalies=self._anomalies)
         result['stages'] = {name: _summary(*copy) for name, copy in zip(STAGES, copies)}
         return result
 
@@ -113,13 +113,14 @@ class EpochLedger:
         with self._lock:
             if self._open is None:
                 return
-            epoch = self._describe(now, totals)
+            epoch = self._describe(self._open, now, totals)
             self._open = None
             self._ended.update(epoch['counters'])
             self._history.append(dict(epoch, ended=reason))
 
-    def _describe(self, now, totals):
-        number, nonce, started, base = self._open
+    @staticmethod
+    def _describe(opened, now, totals) -> dict:
+        number, nonce, started, base = opened
         return dict(epoch=number, nonce=nonce, started_ns=started, duration_ns=max(0, now - started),
                     ended=None, counters={name: totals[name] - base.get(name, 0) for name in totals})
 
@@ -127,9 +128,9 @@ class EpochLedger:
         now = self._clock()
         with self._lock:  # The totals are read inside, so no epoch can end between the two.
             totals = self._totals()
-            current = None if self._open is None else self._describe(now, totals)
+            current = None if self._open is None else self._describe(self._open, now, totals)
             inside = {name: self._ended[name] + (current['counters'][name] if current else 0) for name in totals}
-            return dict(epochs=self.number, current=current, recent=[dict(e) for e in self._history],
+            return dict(epochs=self.number, current=current, recent=[dict(e, counters=dict(e['counters'])) for e in self._history],
                         history_capacity=EPOCH_HISTORY, cumulative=totals,
                         outside={name: totals[name] - inside[name] for name in totals})
 

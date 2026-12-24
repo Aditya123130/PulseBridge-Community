@@ -297,13 +297,13 @@ typedef struct {
     uint32_t capture_state; /* PB_RT_CAPTURE_* */
     uint32_t epoch_nonce;   /* session nonce of the current epoch */
     uint64_t snapshot_ns;
-    /* An epoch begins with each handshake: 1 is the first, 0 means that no request was
-     * sent. The sequence is not compared across epochs. All other counters, here and in
+    /* An epoch begins with each handshake: 1 is the first, 0 means that no exchange has
+     * finished: the epoch, its nonce and epoch_requests change when an exchange finishes. The sequence is not compared across epochs. All other counters, here and in
      * pb_rt_metrics_data, are cumulative over the epochs of the session. */
     uint64_t epoch, epoch_started_ns, epoch_requests, epoch_samples;
     uint64_t samples;
     uint64_t frames;           /* CRC-valid frames, including replies that were not accepted */
-    uint64_t clock_anomalies;  /* negative differences: counted, not in a histogram */
+    uint64_t clock_anomalies;  /* durations refused as negative: one bad reading can refuse several */
     /* The queue to pb_rt_read. The age counts from T0 of its oldest sample, 0 if empty. */
     uint64_t queued, queue_capacity, queue_high_water, oldest_queued_ns;
     pb_rt_stage validate; /* T0 to T1 */

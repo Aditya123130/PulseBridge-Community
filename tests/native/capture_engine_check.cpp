@@ -265,6 +265,17 @@ pb_status status(pb_engine* engine) {
 bool future_clock = false;
 
 // Every use checks the invariants of pb_progress, in every fault and race below.
+// True once ready() holds; false after 20 s, so that a lost wake fails here and does not hang.
+template <class F>
+bool soon(F ready) {
+    const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+    while (!ready()) {
+        if (std::chrono::steady_clock::now() > limit) return false;
+        std::this_thread::yield();
+    }
+    return true;
+}
+
 pb_progress progress(pb_engine* engine) {
     pb_progress p{};
     CHECK(pb_engine_progress(engine, &p, sizeof p) == 0 && p.version == PB_PROGRESS_VERSION);
@@ -524,7 +535,7 @@ void progress_under_pressure() {
     const auto step = [&] {
         const auto before = progress(engine).flushed;
         ++gate;
-        while (progress(engine).flushed == before) std::this_thread::yield();
+        CHECK(soon([&] { return progress(engine).flushed != before; }));
     };
     for (int round = 0; round < 3; ++round) {
         while (progress(engine).pending > 28) step();
@@ -541,7 +552,7 @@ void progress_under_pressure() {
     CHECK(offer() == 1 && progress(engine).oldest_pending_ns >= 20'000'000);
     write_mode = kPass;
     gate = 1'000'000;
-    while (progress(engine).pending != 0) std::this_thread::yield();
+    CHECK(soon([&] { return progress(engine).pending == 0; }));
     p = progress(engine);
     CHECK((p.flags & PB_PROGRESS_PRESSURE) == 0 && p.pressure_episodes == 1 && p.pressure_ns > 0);
     const auto settled = p.pressure_ns;

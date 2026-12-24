@@ -763,7 +763,8 @@ class SerialWorker(threading.Thread):
                         break
                     if connection is not None and (self._adapter(connection) or getattr(connection, "is_open", False)):
                         self.state.error("io_errors", str(exc))
-                    self._end_epoch("timeout" if isinstance(exc, _ResponseTimeouts) else "failure")
+                    self._end_epoch("stopped" if self.stop.is_set() else
+                                    "timeout" if isinstance(exc, _ResponseTimeouts) else "failure")
                     self.state.status("HARDWARE DISCONNECTED", str(exc), port)
                     self.notice("[LINK] HARDWARE DISCONNECTED — " + str(exc))
                 finally:
@@ -792,6 +793,7 @@ class SerialWorker(threading.Thread):
             if self.observations is not None:
                 self.observations.event("worker_failure", component="transport", severity="error", reason="fatal")
             self.state.error("io_errors", "Receiver stopped: " + repr(exc))
+            self._end_epoch("failure")
             self.state.status("HARDWARE DISCONNECTED", "Receiver stopped: " + repr(exc))
             self.notice("[FATAL] Receiver stopped; restart after fixing: " + repr(exc))
         finally:

@@ -283,6 +283,10 @@ DEFECTS = (
      OBSERVED + 'RenewalTests.test_an_idle_renewal_is_a_new_epoch_with_a_new_nonce'),
     ('A5: epoch begins after a stop', TRANSPORT, 'if self.epochs is not None and not self.stop.is_set():',
      'if self.epochs is not None:', OBSERVED + 'RenewalTests.test_a_stop_during_the_renewal_begins_no_epoch'),
+    ('A5: fatal failure ends its epoch as a stop', TRANSPORT, '            self._end_epoch("failure")\n', '',
+     OBSERVED + 'WorkerEpochTests.test_a_fatal_error_ends_the_epoch_as_a_failure'),
+    ('A5: stop reported as a link failure', TRANSPORT, '"stopped" if self.stop.is_set() else', '"failure" if self.stop.is_set() else',
+     OBSERVED + 'WorkerEpochTests.test_an_error_after_the_stop_ends_the_epoch_as_stopped'),
     ('A5: refused sample has an admission time', SESSION,
      '                if capture._offer_sample(row, source_kind, self._generation):\n                    accepted_ns',
      '                capture._offer_sample(row, source_kind, self._generation)\n                if True:\n'

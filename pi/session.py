@@ -477,7 +477,7 @@ class Client:
             state, buffer, worker = self._state, self._buffer, self._worker
             capture, generation, phase = self._capture, self._generation, self._phase
             session_id, failure = self._observations._session_id, self._failure
-        result = dict(version=SNAPSHOT_VERSION, session_id=session_id, generation=generation, phase=phase,
+        result: dict = dict(version=SNAPSHOT_VERSION, session_id=session_id, generation=generation, phase=phase,
                       clock="monotonic", failure=None if failure is None else type(failure).__name__,
                       connected=bool(worker is not None and worker.is_alive() and worker.ready.is_set()),
                       last_sample_age_ns=None, last_error=None, data_plane=None, queue=None, epochs=None,
@@ -498,7 +498,8 @@ class Client:
                                        discarded=buffer.discarded, refused=buffer.refused,
                                        oldest_age_ns=None if oldest is None else max(0, time.monotonic_ns() - oldest))
         if worker is not None:
-            result["epochs"], result["timing"] = worker.epochs.snapshot(), worker.stage_times.snapshot()
+            if worker.epochs is not None and worker.stage_times is not None:
+                result["epochs"], result["timing"] = worker.epochs.snapshot(), worker.stage_times.snapshot()
             result["partial_bytes"] = worker.partial_bytes if worker.data_plane == "python" else None
         if capture is not None and capture.generation == generation:
             status = capture.status()

@@ -185,6 +185,48 @@ class WorkerEpochTests(unittest.TestCase):
         for name, total in s['cumulative'].items():
             self.assertEqual(total, s['outside'][name] + sum(e['counters'][name] for e in s['recent']), name)
 
+    def ended_by(self, error, stop_first):
+        with tempfile.TemporaryDirectory() as directory:
+            args = arguments(['--quiet', '--log', 'off', '--rate', '0', '--warmup-rate', '0'])
+            args.run_dir = Path(directory)
+            stop = threading.Event()
+            worker = SerialWorker(State(), args, stop)
+
+            def exchange(_):
+                if stop_first:
+                    stop.set()
+                raise error
+
+            def wait(timeout):
+                if worker.epochs.number:  # The wait before a reconnect: one connection is enough.
+                    stop.set()
+                return stop.is_set()
+            with patch('pi.transport.choose_port', return_value='/dev/mock'), \
+                    patch('pi.transport.open_connection', return_value=Mock(is_open=True)), \
+                    patch('pi.transport.ports', return_value=[]), patch.object(stop, 'wait', side_effect=wait), \
+                    patch.object(worker, 'negotiate'), patch.object(worker, 'exchange', side_effect=exchange):
+                worker.start()
+                worker.join(5)
+            self.assertFalse(worker.is_alive())
+            return [e['ended'] for e in worker.epochs.snapshot()['recent']], worker.failure
+
+    def test_a_link_error_ends_the_epoch_as_a_failure(self):
+        self.assertEqual(self.ended_by(OSError('unplugged'), False), (['failure'], None))
+
+    def test_a_fatal_error_ends_the_epoch_as_a_failure(self):
+        error = RuntimeError('defect')
+        self.assertEqual(self.ended_by(error, False), (['failure'], error))
+
+    def test_an_error_after_the_stop_ends_the_epoch_as_stopped(self):
+        self.assertEqual(self.ended_by(OSError('closed'), True), (['stopped'], None))
+
+    def test_a_reader_cannot_change_the_history(self):
+        ledger = EpochLedger(lambda: {'requests': 3})
+        ledger.begin(1)
+        ledger.end('failure')
+        ledger.snapshot()['recent'][0]['counters']['requests'] = 999
+        self.assertEqual(ledger.snapshot()['recent'][0]['counters']['requests'], 0)
+
 
 class RenewalTests(unittest.TestCase):
     def worker(self, directory):
