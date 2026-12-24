@@ -15,8 +15,8 @@ the report adds the loss by the arm's position, for reading only.
     report   distributions, paired differences and confidence intervals
 
 --wake POLICY[:RECORDS[:BUDGET_US]] sets the writer wake policy of both capture arms (V8.5).
-The default, "default", leaves each engine at its own default (Python: batch:64:10000;
-native: immediate, the V8.4 behaviour). It is recorded in the session line, and a report
+The default, "default", leaves each engine at its own default (Python: batch:16:10000;
+native: batch:16:2000). It is recorded in the session line, and a report
 refuses to pool sessions with different policies.
 """
 import argparse

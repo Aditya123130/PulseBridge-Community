@@ -32,17 +32,17 @@ def _identity(info):
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
-def _path_identity(path):
-    """The identity of the file at path, comparable with _identity(os.fstat(...)) of an open file.
+def _path_stat(path):
+    """stat() of the file at path, comparable by _identity with fstat() of an open file.
 
     On Windows, stat() of a path gives the creation time as st_ctime and fstat() the change
     time (Python 3.12 to 3.14), so an unchanged file seemed to differ (A4-F9). There the path
-    is opened and both identities come from fstat().
+    is opened and both results come from fstat().
     """
     if not _WINDOWS:
-        return _identity(Path(path).stat())
+        return Path(path).stat()
     with _open_input(path) as f:
-        return _identity(os.fstat(f.fileno()))
+        return os.fstat(f.fileno())
 
 
 def _canonical_body(body):
@@ -311,7 +311,7 @@ class CaptureReader:
 
 def recover_capture(source, destination=None, *, limits=None):
     reader = CaptureReader(source, limits=limits)
-    initial = _path_identity(source)
+    initial = _identity(_path_stat(source))
     count = offset = 0
     footer = None
     reason = 'missing_completion'
@@ -353,7 +353,7 @@ def recover_capture(source, destination=None, *, limits=None):
                     if output.write(chunk) != len(chunk):
                         raise OSError('short recovery write')
                     remaining -= len(chunk)
-        if _identity(os.fstat(f.fileno())) != initial or _path_identity(source) != initial:
+        if _identity(os.fstat(f.fileno())) != initial or _identity(_path_stat(source)) != initial:
             raise CaptureFormatError('source changed during recovery')
     return RecoveryReport(count, count, offset, reason, footer is None, digest.hexdigest(),
                           str(destination) if destination is not None else None)
