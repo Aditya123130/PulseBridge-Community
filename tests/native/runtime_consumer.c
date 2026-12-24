@@ -34,6 +34,8 @@ _Static_assert(sizeof(pb_rt_status_data) == 216, "status");
 _Static_assert(sizeof(pb_rt_histogram) == 544, "histogram");
 _Static_assert(sizeof(pb_rt_event) == 32, "event");
 _Static_assert(sizeof(pb_rt_metrics_data) == 1784, "metrics");
+_Static_assert(sizeof(pb_rt_stage) == 552, "stage");
+_Static_assert(offsetof(pb_rt_observation, capture) == 112 + 3 * sizeof(pb_rt_stage), "observation");
 
 static pb_rt_config defaults(void) {
     pb_rt_config config;
@@ -237,6 +239,10 @@ static void print_layout(void) {
     SIZE(pb_rt_capture); AT(pb_rt_capture, path_length); AT(pb_rt_capture, max_pending_records); AT(pb_rt_capture, wake_budget_ns); AT(pb_rt_capture, reserved);
     SIZE(pb_rt_config); AT(pb_rt_config, required_capabilities); AT(pb_rt_config, threshold); AT(pb_rt_config, generation);
     AT(pb_rt_config, session_id); AT(pb_rt_config, workload); AT(pb_rt_config, synthetic); AT(pb_rt_config, serial); AT(pb_rt_config, capture);
+    SIZE(pb_rt_stage); AT(pb_rt_stage, min_ns);
+    SIZE(pb_rt_observation); AT(pb_rt_observation, snapshot_ns); AT(pb_rt_observation, frames);
+    AT(pb_rt_observation, oldest_queued_ns); AT(pb_rt_observation, validate); AT(pb_rt_observation, accept);
+    AT(pb_rt_observation, capture); AT(pb_rt_observation, wake); AT(pb_rt_observation, stages);
     SIZE(pb_rt_sample); AT(pb_rt_sample, classified_ns); AT(pb_rt_sample, z); AT(pb_rt_sample, movement_ppm); AT(pb_rt_sample, flags);
     SIZE(pb_rt_status_data); AT(pb_rt_status_data, capture_os_error); AT(pb_rt_status_data, samples); AT(pb_rt_status_data, capture_pending);
     AT(pb_rt_status_data, session_id); AT(pb_rt_status_data, capture_id);

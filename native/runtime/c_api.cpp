@@ -85,6 +85,12 @@ int pb_rt_metrics(pb_runtime* runtime, pb_rt_metrics_data* out, size_t size) noe
     return 0;
 }
 
+int pb_rt_observe(pb_runtime* runtime, pb_rt_observation* out, size_t size) noexcept {
+    if (runtime == nullptr || out == nullptr || size != sizeof *out) return EINVAL;
+    runtime->runtime.observe(*out);
+    return 0;
+}
+
 int pb_rt_read(pb_runtime* runtime, pb_rt_sample* out, size_t size, uint32_t capacity, int64_t timeout_ns,
                uint32_t* count) noexcept {
     if (count == nullptr) return EINVAL;

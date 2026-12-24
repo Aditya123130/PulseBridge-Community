@@ -389,6 +389,20 @@ class EngineContract:
 
     # --- real operating-system faults ---
 
+    def test_a_directory_without_permission_starts_nothing(self):
+        if os.geteuid() == 0:
+            self.skipTest('root ignores the permissions of a directory')
+        closed = Path(self.directory.name) / 'closed'
+        closed.mkdir()
+        closed.chmod(0o500)
+        before = len(os.listdir('/proc/self/fd'))
+        try:
+            with self.assertRaises(PermissionError):
+                self.create(closed / 'capture', session_id=SID, generation=3, config=CaptureConfig())
+        finally:
+            closed.chmod(0o700)
+        self.assertEqual((list(closed.iterdir()), len(os.listdir('/proc/self/fd'))), ([], before))
+
     def test_full_device(self):
         handle = self.make(_fd=os.open('/dev/full', os.O_WRONLY))
         for i in range(200):
@@ -1102,6 +1116,10 @@ class InterfaceTests(unittest.TestCase):
             # V8.5 A4: CaptureConfig's 'colocated' is PB_WAKE_IMMEDIATE_COLOCATED.
             self.assertEqual(codes.pop('WAKE_' + ('IMMEDIATE_COLOCATED' if name == 'colocated' else name.upper())),
                              str(number))
+        # V8.5 A5: the flags of pb_progress, which the adapter names too.
+        self.assertEqual(codes.pop('PROGRESS_TIMING'), '1')  # The adapter has stage_timing()['enabled'].
+        for flag in ('OLDEST', 'DURABLE', 'PRESSURE', 'WRITER_ALIVE'):
+            self.assertEqual(codes.pop('PROGRESS_' + flag), str(getattr(native, '_' + flag)))
         self.assertEqual(len(codes), len(native._ERRORS) + len(native._SOURCES))
 
 

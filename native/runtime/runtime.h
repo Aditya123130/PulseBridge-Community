@@ -34,6 +34,7 @@ public:
                            std::uint32_t& count) noexcept;
     void status(pb_rt_status_data& out) noexcept;
     void metrics(pb_rt_metrics_data& out) noexcept;
+    void observe(pb_rt_observation& out) noexcept;
     [[nodiscard]] std::uint32_t events(std::uint64_t after, pb_rt_event* out, std::uint32_t capacity) noexcept;
     [[nodiscard]] bool idle() noexcept;  // Created or terminal, with no start in progress.
 
@@ -72,6 +73,7 @@ private:
     SampleQueue queue_;
     EventLog events_;
     pb_rt_metrics_data metrics_{};
+    pb_rt_observation observed_{};  // Only the counters that nothing above has.
 };
 
 }  // namespace pbrt

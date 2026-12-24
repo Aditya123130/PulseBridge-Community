@@ -32,6 +32,8 @@
 #define PB_RUNTIME_H
 #include <stddef.h>
 #include <stdint.h>
+
+#include "pb_capture.h"
 #ifdef __cplusplus
 #define PB_RT_NOEXCEPT noexcept
 extern "C" {
@@ -266,6 +268,52 @@ typedef struct {
     pb_rt_histogram lateness; /* due_ns to request_started_ns; empty in closed loop */
 } pb_rt_metrics_data;
 
+/* Stage timing and pressure of one session (V8.5 A5, M11 and M12). Additive to ABI 1:
+ * no struct above changed, and a host that looks symbols up at run time can test for
+ * pb_rt_observe. One coherent snapshot of the runtime; the capture engine's three parts
+ * are each coherent and are read one after the other, so while the session runs a later
+ * part may include a record that an earlier one does not.
+ *
+ * Every time is CLOCK_MONOTONIC of this host. The device's own clock is only
+ * pb_rt_sample.device_us and is never subtracted from a host time.
+ *   T0 received   the read that completed the frame returned (pb_rt_sample.received_ns):
+ *                 not the time at which the device sent it
+ *   T1 validated  framing, CRC and session identity were checked
+ *   T2 processed  analysis finished (pb_rt_sample.classified_ns)
+ *   T3 accepted   the capture admitted the record
+ *   T4 written    stages.write and stages.flush, from T3
+ *   T5 durable    capture.durable_ns, one time for all records the final sync covers
+ * A count of 0 means that nothing was measured, never a duration of 0. */
+#define PB_RT_OBSERVATION_VERSION 1
+
+typedef struct {
+    pb_rt_histogram durations;
+    uint64_t min_ns; /* valid when durations.count is not 0 */
+} pb_rt_stage;
+
+typedef struct {
+    uint32_t version;       /* PB_RT_OBSERVATION_VERSION */
+    uint32_t state;         /* PB_RT_* state */
+    uint32_t capture_state; /* PB_RT_CAPTURE_* */
+    uint32_t epoch_nonce;   /* session nonce of the current epoch */
+    uint64_t snapshot_ns;
+    /* An epoch begins with each handshake: 1 is the first, 0 means that no request was
+     * sent. The sequence is not compared across epochs. All other counters, here and in
+     * pb_rt_metrics_data, are cumulative over the epochs of the session. */
+    uint64_t epoch, epoch_started_ns, epoch_requests, epoch_samples;
+    uint64_t samples;
+    uint64_t frames;           /* CRC-valid frames, including replies that were not accepted */
+    uint64_t clock_anomalies;  /* negative differences: counted, not in a histogram */
+    /* The queue to pb_rt_read. The age counts from T0 of its oldest sample, 0 if empty. */
+    uint64_t queued, queue_capacity, queue_high_water, oldest_queued_ns;
+    pb_rt_stage validate; /* T0 to T1 */
+    pb_rt_stage process;  /* T1 to T2 */
+    pb_rt_stage accept;   /* T2 to T3: samples the capture admitted */
+    pb_progress capture;  /* the engine's counters (pb_capture.h), zero without a capture */
+    pb_wake_stats wake;
+    pb_stage_stats stages;
+} pb_rt_observation;
+
 /* Diagnostic events. The runtime keeps the newest PB_RT_EVENT_CAPACITY. */
 #define PB_RT_EVENT_CAPACITY 64
 enum {
@@ -324,6 +372,9 @@ int pb_rt_wait(pb_runtime *runtime, int64_t timeout_ns) PB_RT_NOEXCEPT;
 
 int pb_rt_status(pb_runtime *runtime, pb_rt_status_data *out, size_t size) PB_RT_NOEXCEPT;
 int pb_rt_metrics(pb_runtime *runtime, pb_rt_metrics_data *out, size_t size) PB_RT_NOEXCEPT;
+
+/* Copies one snapshot. It never waits for a link, a disk or a reader, and allocates nothing. */
+int pb_rt_observe(pb_runtime *runtime, pb_rt_observation *out, size_t size) PB_RT_NOEXCEPT;
 
 /* Copies up to capacity samples, oldest first, after waiting for the first one.
  * size is sizeof(pb_rt_sample). ETIMEDOUT: none came in time. ENODATA: none is left

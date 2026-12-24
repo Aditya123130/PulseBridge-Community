@@ -37,17 +37,21 @@ class SampleBuffer:
         self.dropped = 0
         self.delivered = 0
         self.discarded = 0
+        self.refused = 0  # Published after the buffer closed: in no other count.
         self._generation = generation
         self._observations = observations
         self._high_water = self._offered = 0
         self._capture: CaptureHandle | None = None
 
     def publish(self, state, row, histories, source_kind):
+        """Returns when the capture admitted the sample (T3), or None if none did."""
+        accepted_ns = None
         # Consistent lock order: buffer Condition -> State.lock.
         # State.add completes before push; no transport or user code runs here.
         with self._condition:
             if self._closed:
-                return
+                self.refused += 1
+                return None
             state.add(row, histories)
             if self._observations is not None:
                 self._observations.increment("samples_accepted")
@@ -62,8 +66,10 @@ class SampleBuffer:
                     snapshot = None
                 if snapshot is not None:
                     row = snapshot
-                capture._offer_sample(row, source_kind, self._generation)
+                if capture._offer_sample(row, source_kind, self._generation):
+                    accepted_ns = time.perf_counter_ns()
             self.push(row, source_kind)
+        return accepted_ns
 
     def snapshot(self, state):
         with self._condition:
@@ -457,6 +463,52 @@ class Client:
                                      health_evidence={"connected": connected, "worker_alive": alive,
                                                       "last_activity_age_ns": age_ns, "link": link,
                                                       "timeouts": timeouts})
+
+    def _runtime_snapshot(self) -> dict:
+        """Internal diagnostic snapshot, version 1 (V8.5 A5). The A6 API will fix a public form.
+
+        Each part is coherent in itself and has its own lock, held for a bounded copy: no part
+        waits for a link, a disk or another reader. The parts are read one after the other, so
+        a later one may include a sample that an earlier one does not. session_id, generation,
+        epoch and snapshot_ns tell an old snapshot from a current one.
+        """
+        from .runtime_observation import SNAPSHOT_VERSION
+        with self._lock:
+            state, buffer, worker = self._state, self._buffer, self._worker
+            capture, generation, phase = self._capture, self._generation, self._phase
+            session_id, failure = self._observations._session_id, self._failure
+        result = dict(version=SNAPSHOT_VERSION, session_id=session_id, generation=generation, phase=phase,
+                      clock="monotonic", failure=None if failure is None else type(failure).__name__,
+                      connected=bool(worker is not None and worker.is_alive() and worker.ready.is_set()),
+                      last_sample_age_ns=None, last_error=None, data_plane=None, queue=None, epochs=None,
+                      timing=None, partial_bytes=None, capture=None)
+        if state is not None:
+            with state.lock:
+                last = state.last_mono
+                result["last_error"] = None if state.last_error == "None" else state.last_error
+                result["data_plane"] = state.data_plane
+            if last is not None:
+                result["last_sample_age_ns"] = max(0, int((time.monotonic() - last) * 1e9))
+        if buffer is not None:
+            with buffer._condition:
+                oldest = buffer._rows[0]["_queued_ns"] if buffer._rows and buffer._observations is not None else None
+                result["queue"] = dict(capacity=buffer._capacity, queued=len(buffer._rows),
+                                       high_water=buffer._high_water, offered=buffer._offered,
+                                       delivered=buffer.delivered, dropped=buffer.dropped,
+                                       discarded=buffer.discarded, refused=buffer.refused,
+                                       oldest_age_ns=None if oldest is None else max(0, time.monotonic_ns() - oldest))
+        if worker is not None:
+            result["epochs"], result["timing"] = worker.epochs.snapshot(), worker.stage_times.snapshot()
+            result["partial_bytes"] = worker.partial_bytes if worker.data_plane == "python" else None
+        if capture is not None and capture.generation == generation:
+            status = capture.status()
+            result["capture"] = dict(engine=capture.engine, engine_fallback=capture.engine_fallback,
+                                     state=status.state, primary_error=status.primary_error,
+                                     shutdown_error=status.shutdown_error, cleanup_error=status.cleanup_error,
+                                     progress=capture.progress(), stage_timing=capture.stage_timing(),
+                                     wake=capture.wake_counters())
+        result["snapshot_ns"] = time.monotonic_ns()
+        return result
 
     def start_capture(self, path, *, config=None, engine='auto'):
         """Start one bounded decoded capture without consuming application samples.

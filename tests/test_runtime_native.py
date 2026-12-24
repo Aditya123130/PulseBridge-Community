@@ -161,7 +161,7 @@ class ABITests(RuntimeCase):
         symbols = subprocess.run(['nm', '-D', '--defined-only', fixture.runtime_paths()[0]], capture_output=True,
                                  text=True, check=True).stdout
         exported = {line.split()[-1].split('@')[0] for line in symbols.splitlines()}
-        self.assertEqual(len(declared), 14)
+        self.assertEqual(len(declared), 15)
         self.assertEqual(exported, declared)
 
     def test_library_and_program_depend_on_the_c_library_only(self):
@@ -433,6 +433,76 @@ class ConformanceTests(RuntimeCase):
                 buckets[duration.bit_length()] += 1
             self.assertEqual((histogram.count, histogram.sum_ns, histogram.max_ns, list(histogram.buckets)),
                              (2000, sum(durations), max(durations), buckets))
+
+
+class ObservationTests(RuntimeCase):
+    """pb_rt_observe (V8.5 A5): T0 to T5, epochs, queue pressure and the capture's counters."""
+
+    def test_stages_are_the_samples_own_times(self):
+        with Session(default_config(max_events=2000, sample_capacity=2000)) as session:
+            before = session.observe()
+            self.assertEqual((before.version, before.epoch, before.samples, before.queue_capacity), (1, 0, 0, 2000))
+            self.assertEqual(session.start(), 0)
+            self.assertEqual(session.wait(), 0)
+            seen, (_, rows) = session.observe(), session.read_all()
+        self.assertEqual((seen.epoch, seen.epoch_requests, seen.epoch_samples, seen.samples, seen.frames), (1, 2000, 2000, 2000, 2000))
+        self.assertEqual((seen.queued, seen.queue_high_water, seen.clock_anomalies), (2000, 2000, 0))
+        self.assertGreaterEqual(seen.oldest_queued_ns, seen.snapshot_ns - rows[0].received_ns - 1)
+        validate, process, accept = (getattr(seen, n) for n in ('validate', 'process', 'accept'))
+        self.assertEqual((validate.durations.count, process.durations.count, accept.durations.count), (2000, 2000, 0))
+        # T0 to T1 and T1 to T2 together are exactly T0 to T2 of the samples.
+        self.assertEqual(validate.durations.sum_ns + process.durations.sum_ns,
+                         sum(r.classified_ns - r.received_ns for r in rows))
+        for stage in (validate, process):
+            self.assertEqual(sum(stage.durations.buckets), 2000)
+            self.assertGreater(stage.durations.sum_ns, 0)  # Two clock readings, not one used twice.
+            self.assertLessEqual(stage.min_ns, stage.durations.sum_ns // 2000)
+            self.assertLessEqual(stage.durations.sum_ns // 2000, stage.durations.max_ns)
+
+    def test_the_capture_is_accounted_to_durability(self):
+        path = str(self.directory / 'c').encode()
+        with Session(default_config(max_events=500, sample_capacity=500, capture=dict(path=path, fsync=1))) as session:
+            self.assertEqual(session.start(), 0)
+            while session.wait(0):
+                p = session.observe().capture
+                self.assertEqual(p.offered, p.admitted + p.rejected)
+                self.assertEqual(p.admitted, p.written + p.failed + p.discarded + p.pending)
+                self.assertTrue(p.durable <= p.flushed <= p.written)
+            seen = session.observe()
+        p = seen.capture
+        self.assertEqual((p.version, p.offered, p.written, p.flushed, p.durable, p.pending), (1, 501, 501, 501, 501, 0))
+        self.assertEqual((seen.accept.durations.count, p.flags, p.clock_anomalies), (500, 1 | 4, 0))
+        self.assertEqual(seen.stages.write.count, 501)
+
+    def test_every_loss_is_in_one_counter(self):
+        faults = dict(corrupt_every=10, drop_every=15, stale_every=21)
+        with Session(default_config(max_events=300, response_timeout_ns=20_000_000, synthetic=faults)) as session:
+            self.assertEqual(session.start(), 0)
+            self.assertEqual(session.wait(), 0)
+            seen, metrics = session.observe(), session.metrics()
+            self.assertEqual(session.status().outcome, 1, session.event_names())
+        self.assertEqual(metrics.requests, metrics.responses + metrics.timeouts + metrics.abandoned)
+        self.assertEqual(seen.samples, metrics.responses)
+        self.assertEqual(seen.frames, metrics.responses + metrics.stale_replies + metrics.duplicate_replies)
+        self.assertGreater(metrics.crc_errors, 0)
+        self.assertGreater(metrics.stale_replies, 0)
+        self.assertEqual(seen.validate.durations.count, metrics.responses)  # An invalid frame has no T1.
+
+    def test_the_interface_checks_its_arguments(self):
+        with Session(default_config()) as session:
+            out = fixture.Observation()
+            size = ctypes.sizeof(out)
+            self.assertEqual(self.lib.pb_rt_observe(session.handle, out, size - 8), errno.EINVAL)
+            self.assertEqual(self.lib.pb_rt_observe(session.handle, None, size), errno.EINVAL)
+            self.assertEqual(self.lib.pb_rt_observe(None, out, size), errno.EINVAL)
+
+    def test_the_summary_reports_the_observation(self):
+        done = subprocess.run([self.program, '--events', '300', '--capture', str(self.directory / 'c'), '--fsync'],
+                              capture_output=True, text=True, timeout=60, env={})
+        seen = json.loads(done.stdout.splitlines()[-1])['observation']
+        self.assertEqual((seen['epoch'], seen['epoch_requests'], seen['frames']), (1, 300, 300))
+        self.assertEqual((seen['capture']['flushed'], seen['capture']['durable']), (301, 301))
+        self.assertIsNotNone(seen['capture']['write']['min_ns'])
 
 
 class ProgramTests(RuntimeCase):

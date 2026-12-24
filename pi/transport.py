@@ -143,6 +143,14 @@ class SerialWorker(threading.Thread):
         self.state.target_us = getattr(args, "target_us", 9000)
         self.nonce = secrets.randbits(32)
         self.request_id = 0
+        self.partial_bytes = 0  # Of unfinished replies, discarded at a reset; Python parsers only.
+        self.validated_ns = None  # T1 of the last accepted reply; see runtime_observation.
+        if __package__:
+            from .runtime_observation import EpochLedger, StageTimes, session_totals
+            self.epochs = EpochLedger(lambda: session_totals(state))
+            self.stage_times = StageTimes(getattr(args, "stage_sampling", 1))
+        else:
+            self.epochs = self.stage_times = None
         self.boot = self.sequence = None
         self.expected_boot = None
         self.last_exchange = None
@@ -229,6 +237,8 @@ class SerialWorker(threading.Thread):
         self.state.data_plane_fallback = reason
 
     def _reset_parsers(self):
+        for parser in (self.frames, self.lines):
+            self.partial_bytes += len(getattr(parser, "buffer", b""))
         self.frames, self.lines = self.wire.BinaryFrames(), self.wire.Lines()
         if self._native is not None:
             self._native.reset()
@@ -277,6 +287,7 @@ class SerialWorker(threading.Thread):
         if observations is not None:
             observations.increment("frames_valid")
         score_start, finish_ns = fields[27], fields[28]
+        self.validated_ns = score_start
         if observations is not None:
             observations.timing("request_classification", finish_ns - start_ns)
         # protocol.packet() key order, then Analyzer.process's.
@@ -417,6 +428,14 @@ class SerialWorker(threading.Thread):
             self.state.error('handshake_errors', 'No valid protocol 3 acknowledgement')
             raise serial.SerialException("Protocol 3 handshake failed at 115200. Flash firmware/PulseBridgeESP32/PulseBridgeESP32.ino; verify chip/USB profile and cable.")
 
+    def _begin_epoch(self):
+        if self.epochs is not None and not self.stop.is_set():
+            self.epochs.begin(self.nonce)
+
+    def _end_epoch(self, reason):
+        if self.epochs is not None:
+            self.epochs.end(reason)
+
     def notice(self, message):
         now = time.monotonic()
         if message != self.last_notice or now-self.last_notice_time > 5:
@@ -429,12 +448,14 @@ class SerialWorker(threading.Thread):
         if self.last_exchange is not None and time.monotonic()-self.last_exchange >= self.idle_seconds-.15:
             self.stop.wait(max(0, RECOVERY_SECONDS-(time.monotonic()-self.last_exchange)))
             if self.stop.is_set(): return None
+            self._end_epoch('idle_renewal')
             self._configure(connection, self.base_baud)
             self._reset(connection)
             self._write(connection, b'\n')
             self.nonce, self.request_id = secrets.randbits(32), 0
             self.state.protocol_resets += 1
             self.negotiate(connection)
+            self._begin_epoch()
         self.request_id = (self.request_id + 1) & 0xFFFFFFFF
         wire = (self.wire.binary_request if self.binary else self.wire.request_packet)(self.nonce, self.request_id)
         with self.state.lock:
@@ -503,7 +524,7 @@ class SerialWorker(threading.Thread):
                 self.boot, self.sequence = packet["boot_id"], packet["sequence"]
                 if self.observations is not None:
                     self.observations.increment("frames_valid")
-                score_start = time.perf_counter_ns()
+                self.validated_ns = score_start = time.perf_counter_ns()
                 analysis = self.analyzer.process(packet["symbol"], packet["movement_pct"])
                 finish_ns = time.perf_counter_ns()
                 if self.observations is not None:
@@ -680,6 +701,7 @@ class SerialWorker(threading.Thread):
                     self.negotiate(connection)
                     if self.stop.is_set():
                         break
+                    self._begin_epoch()
                     details = ([p for p in ports() if p["device"] == os.path.realpath(port)]
                                if port is not None else [])
                     if details:
@@ -712,8 +734,11 @@ class SerialWorker(threading.Thread):
                             retry_delay=1.0
                             histories = {s: len(w) for s, w in self.analyzer.windows.items()}
                             if self.sample_buffer is not None:
-                                self.sample_buffer.publish(self.state, row, histories,
-                                                           self.state.connection_kind)
+                                accepted_ns = self.sample_buffer.publish(self.state, row, histories,
+                                                                         self.state.connection_kind)
+                                if self.stage_times is not None:
+                                    self.stage_times.record(row["received_ns"], self.validated_ns,
+                                                            row["classified_ns"], accepted_ns)
                             else:
                                 self.state.add(row, histories)
                             self.output(row)
@@ -738,6 +763,7 @@ class SerialWorker(threading.Thread):
                         break
                     if connection is not None and (self._adapter(connection) or getattr(connection, "is_open", False)):
                         self.state.error("io_errors", str(exc))
+                    self._end_epoch("timeout" if isinstance(exc, _ResponseTimeouts) else "failure")
                     self.state.status("HARDWARE DISCONNECTED", str(exc), port)
                     self.notice("[LINK] HARDWARE DISCONNECTED — " + str(exc))
                 finally:
@@ -770,6 +796,7 @@ class SerialWorker(threading.Thread):
             self.notice("[FATAL] Receiver stopped; restart after fixing: " + repr(exc))
         finally:
             self.ready.clear()
+            self._end_epoch("stopped")
             if self.sample_buffer is not None:
                 self.sample_buffer.close()
             self.output_done.set()

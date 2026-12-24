@@ -198,10 +198,6 @@ void observe(pb_stage_histogram& h, std::uint64_t ns) noexcept {
     ++h.buckets[std::bit_width(ns)];
 }
 
-std::uint64_t since(std::uint64_t later, std::uint64_t earlier) noexcept {
-    return later > earlier ? later - earlier : 0;
-}
-
 std::uint64_t clock_resolution() noexcept {
     timespec r{};
     return ::clock_getres(CLOCK_MONOTONIC, &r) == 0 ? static_cast<std::uint64_t>(r.tv_sec) * 1000000000u + static_cast<std::uint64_t>(r.tv_nsec) : 0;
@@ -353,7 +349,14 @@ public:
     }
 
     bool offer_locked(std::uint64_t generation, const pb_sample* sample) noexcept {
-        if (generation != config_.generation || closed_) return false;
+        if (generation != config_.generation) {
+            ++progress_.refused_generation;
+            return false;
+        }
+        if (closed_) {
+            ++progress_.refused_closed;
+            return false;
+        }
         std::uint64_t logical = 0;
         if (!open_offer(logical)) return false;
         if (sample == nullptr || !valid(*sample)) return reject(PB_INVALID_RECORD);
@@ -423,7 +426,43 @@ public:
     void set_timing(bool enabled) noexcept {
         const std::lock_guard lock(mutex_);
         timing_ = enabled;
-        if (!enabled) stages_ = {};
+        if (!enabled) {
+            stages_ = {};
+            progress_.queue_wait_min_ns = progress_.write_min_ns = progress_.flush_min_ns = 0;
+        }
+    }
+
+    void progress(pb_progress& out) noexcept {
+        const std::lock_guard lock(mutex_);
+        const std::uint64_t now = elapsed_ns(origin_, Clock::now());
+        out = progress_;
+        out.version = PB_PROGRESS_VERSION;
+        out.snapshot_ns = now;
+        out.origin_ns = static_cast<std::uint64_t>(
+            std::chrono::duration_cast<nanoseconds>(origin_.time_since_epoch()).count());
+        out.offered = offered_;
+        out.admitted = admitted_;
+        out.rejected = rejected_;
+        out.written = written_;
+        out.failed = failed_;
+        out.discarded = discarded_;
+        out.pending = pending_;
+        out.pending_bytes = pending_bytes_;
+        out.high_water_records = high_records_;
+        out.high_water_bytes = high_bytes_;
+        if (timing_) out.flags |= PB_PROGRESS_TIMING;
+        if (synced_) out.flags |= PB_PROGRESS_DURABLE;
+        if (!exited_) out.flags |= PB_PROGRESS_WRITER_ALIVE;
+        if (pressured_) {
+            out.flags |= PB_PROGRESS_PRESSURE;
+            out.pressure_ns += now - std::min(now, pressured_since_);
+        }
+        if (pending_ != 0) {
+            // The writer's batch is older than anything still in the queue.
+            const std::uint64_t oldest = held_ != 0 ? held_oldest_ : first_queued_;
+            out.flags |= PB_PROGRESS_OLDEST;
+            out.oldest_pending_ns = now - std::min(now, oldest);
+        }
     }
 
     void stage_stats(pb_stage_stats& out) noexcept {
@@ -445,6 +484,30 @@ private:
 
     [[nodiscard]] bool pressure() const noexcept {
         return pending_ * 2 >= config_.max_pending_records || pending_bytes_ * 2 >= config_.max_pending_bytes;
+    }
+
+    // One stage of one record. A stage that would end before it began is a clock error:
+    // it is counted and never becomes a duration.
+    void observe_stage(pb_stage_histogram& h, std::uint64_t& least, std::uint64_t from, std::uint64_t to) noexcept {
+        if (to < from) {
+            ++progress_.clock_anomalies;
+            return;
+        }
+        const std::uint64_t ns = to - from;
+        if (h.count == 0 || ns < least) least = ns;
+        observe(h, ns);
+    }
+
+    // A record left the queue's budget. Pressure begins at half a limit and ends at a quarter
+    // of both, so a queue that hovers at half does not count an episode per record, and the
+    // clock is read only when an episode ends.
+    void released() noexcept {
+        if (!pressured_ || pending_ * 4 > config_.max_pending_records ||
+            pending_bytes_ * 4 > config_.max_pending_bytes)
+            return;
+        pressured_ = false;
+        const std::uint64_t now = elapsed_ns(origin_, Clock::now());
+        progress_.pressure_ns += now - std::min(now, pressured_since_);
     }
 
     // Adaptive batch size from admission times; see AdaptiveTarget.
@@ -568,6 +631,11 @@ private:
         reserved_ += size;
         high_records_ = std::max(high_records_, pending_);
         high_bytes_ = std::max(high_bytes_, pending_bytes_);
+        if (!pressured_ && pressure()) {
+            pressured_ = true;
+            pressured_since_ = logical;
+            ++progress_.pressure_episodes;
+        }
         if (policy_.policy == PB_WAKE_ADAPTIVE) observe_gap(logical);
         last_logical_ = logical;
         if (incoming_.sizes.size() == 1) first_queued_ = logical;
@@ -622,9 +690,10 @@ private:
         const std::uint64_t flushed = elapsed_ns(origin_, last_flush_);
         const std::lock_guard lock(mutex_);
         ++flushes_;
+        progress_.flushed = written_;  // Every line appended so far has left the buffer.
         max_flush_delay_ = std::max(max_flush_delay_, delay);
         if (timing_)
-            for (const auto admitted : unflushed_) observe(stages_.flush, since(flushed, admitted));
+            for (const auto admitted : unflushed_) observe_stage(stages_.flush, progress_.flush_min_ns, admitted, flushed);
         unflushed_.clear();
         return true;
     }
@@ -651,6 +720,8 @@ private:
         for (const auto body : incoming_.sizes) drop(body);
         outgoing_.clear();
         incoming_.clear();
+        held_ = 0;
+        released();
     }
 
     // One wait of the writer. armed says whether the writer will wake by itself
@@ -717,6 +788,8 @@ private:
                     linger_until_ = !immediate() && queued >= 2
                                         ? now + nanoseconds(policy_.budget_ns) : Clock::time_point{};
                     std::swap(incoming_, outgoing_);
+                    held_ = queued;
+                    held_oldest_ = first_queued_;
                     return true;
                 }
                 if (flush_due()) return true;  // Written records reach the file on time.
@@ -761,10 +834,12 @@ private:
                     --pending_;
                     pending_bytes_ -= body + kEnvelope;
                     ++(ok ? written_ : failed_);
+                    if (--held_ != 0) held_oldest_ = outgoing_.admitted[i + 1];
+                    released();
                     if (ok && time_batch_ && timing_) {
                         const std::uint64_t admitted = outgoing_.admitted[i];
-                        observe(stages_.queue_wait, since(taken_, admitted));
-                        observe(stages_.write, since(done, admitted));
+                        observe_stage(stages_.queue_wait, progress_.queue_wait_min_ns, admitted, taken_);
+                        observe_stage(stages_.write, progress_.write_min_ns, admitted, done);
                         if (unflushed_.size() < PB_STAGE_FLUSH_CAPACITY) unflushed_.push_back(admitted);
                         else ++stages_.dropped;
                     }
@@ -830,6 +905,8 @@ private:
             const auto synced = Clock::now();
             const std::lock_guard lock(mutex_);
             synced_ = true;
+            progress_.durable = progress_.flushed;  // The sync covers the whole file.
+            progress_.durable_ns = elapsed_ns(origin_, synced);
             if (timing_) {
                 stages_.synced = 1;
                 stages_.sync_ns = elapsed_ns(started, synced);
@@ -863,6 +940,7 @@ private:
         const bool closed = output_.close();
         const std::lock_guard lock(mutex_);
         if (!saved || !closed) cleanup_ = PB_CLOSE_FAILED;
+        if (saved) progress_.flushed = written_;
         os_writes_ = output_.writes;
         os_bytes_ = output_.bytes;
         os_error_ = static_cast<std::uint32_t>(output_.error);
@@ -894,6 +972,10 @@ private:
     pb_wake_stats wake_stats_{};
     bool timing_ = true;
     pb_stage_stats stages_{};
+    pb_progress progress_{};  // Only the fields with no counter of their own above.
+    std::uint64_t held_ = 0, held_oldest_ = 0;  // Records the writer took and has not finished.
+    bool pressured_ = false;
+    std::uint64_t pressured_since_ = 0;
     const std::uint64_t resolution_ = clock_resolution();
     std::vector<std::uint64_t> unflushed_;  // Admission times written since the last flush.
     Clock::time_point linger_until_{};
@@ -1018,6 +1100,12 @@ int pb_engine_set_timing(pb_engine* engine, int enabled) noexcept {
 int pb_engine_stage_stats(pb_engine* engine, pb_stage_stats* out, size_t size) noexcept {
     if (engine == nullptr || out == nullptr || size != sizeof(pb_stage_stats)) return EINVAL;
     engine->stage_stats(*out);
+    return 0;
+}
+
+int pb_engine_progress(pb_engine* engine, pb_progress* out, size_t size) noexcept {
+    if (engine == nullptr || out == nullptr || size != sizeof(pb_progress)) return EINVAL;
+    engine->progress(*out);
     return 0;
 }
 

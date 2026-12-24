@@ -261,6 +261,24 @@ pb_status status(pb_engine* engine) {
     return s;
 }
 
+// Set while records carry an admission time in the future, so that every stage is a clock error.
+bool future_clock = false;
+
+// Every use checks the invariants of pb_progress, in every fault and race below.
+pb_progress progress(pb_engine* engine) {
+    pb_progress p{};
+    CHECK(pb_engine_progress(engine, &p, sizeof p) == 0 && p.version == PB_PROGRESS_VERSION);
+    CHECK(p.offered == p.admitted + p.rejected);
+    CHECK(p.admitted == p.written + p.failed + p.discarded + p.pending);
+    CHECK(p.durable <= p.flushed && p.flushed <= p.written);
+    CHECK(p.pending <= p.high_water_records && p.pending_bytes <= p.high_water_bytes);
+    CHECK(((p.flags & PB_PROGRESS_OLDEST) != 0) == (p.pending != 0));
+    CHECK(p.oldest_pending_ns <= p.snapshot_ns && p.pressure_ns <= p.snapshot_ns);
+    CHECK(p.pressure_episodes != 0 || (p.pressure_ns == 0 && (p.flags & PB_PROGRESS_PRESSURE) == 0));
+    CHECK(((p.flags & PB_PROGRESS_DURABLE) != 0) == (p.durable_ns != 0));
+    return p;
+}
+
 pb_engine* start(const pb_config& c) {
     pb_engine* engine = nullptr;
     CHECK(pb_engine_start(&c, &engine) == 0 && engine != nullptr);
@@ -272,6 +290,17 @@ pb_status finish(pb_engine* engine, bool cancel = false) {
     CHECK(pb_engine_join(engine, 30'000'000'000, 1) == 1);
     const auto s = status(engine);
     CHECK(s.pending == 0 && s.pending_bytes == 0 && !s.writer_alive);
+    const auto p = progress(engine);
+    CHECK((p.flags & (PB_PROGRESS_WRITER_ALIVE | PB_PROGRESS_PRESSURE | PB_PROGRESS_OLDEST)) == 0);
+    CHECK(p.written == s.written && p.rejected == s.rejected && p.discarded == s.discarded && p.failed == s.failed);
+    CHECK(((p.flags & PB_PROGRESS_DURABLE) != 0) == (s.synced != 0));
+    CHECK(future_clock ? p.written <= 1 || p.clock_anomalies != 0 : p.clock_anomalies == 0);
+    if (s.complete) CHECK(p.flushed == p.written && (!s.synced || p.durable == p.written));
+    const auto late = sample(0);  // Refused and counted, outside the offered population.
+    CHECK(pb_engine_offer(engine, 3, &late) == 0 && pb_engine_offer(engine, 4, &late) == 0);
+    const auto refused = progress(engine);
+    CHECK(refused.refused_closed == p.refused_closed + 1 && refused.refused_generation == p.refused_generation + 1);
+    CHECK(refused.offered == p.offered);
     pb_engine_request_stop(engine, 1);  // Too late: a finished result never changes.
     const auto after = status(engine);
     CHECK(after.cancelled == s.cancelled && after.complete == s.complete && after.closed == s.closed);
@@ -463,6 +492,98 @@ void queue_fills_to_its_byte_limit() {
     const auto after = finish(engine);
     CHECK(after.primary_error == PB_BYTE_LIMIT && after.rejected == 1);
     CHECK(accepted >= 3 && after.admitted == accepted + 1);
+}
+
+// A5: a blocked writer under load. Pressure begins at half the queue, grows with the clock,
+// ends at a quarter, and the record that is refused is counted once.
+void progress_under_pressure() {
+    gate = 0;
+    blocked = false;
+    write_mode = kGated;
+    auto c = config(open_file("partial-pressure"));
+    c.max_pending_records = 64;
+    c.flush_records = 1;
+    auto* engine = start(c);
+    while (!blocked.load()) std::this_thread::yield();  // On the first flush: nothing left the buffer.
+    std::uint64_t index = 0;
+    const auto offer = [&] {
+        const auto s = sample(++index);
+        return pb_engine_offer(engine, 3, &s);
+    };
+    auto p = progress(engine);
+    CHECK(p.flushed == 0 && p.pressure_episodes == 0);
+    while (progress(engine).pending < 31) CHECK(offer() == 1);
+    CHECK(progress(engine).pressure_episodes == 0);
+    CHECK(offer() == 1);
+    p = progress(engine);
+    CHECK(p.pending == 32 && p.pressure_episodes == 1 && (p.flags & PB_PROGRESS_PRESSURE) != 0);
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    const auto later = progress(engine);
+    CHECK(later.pressure_ns >= p.pressure_ns + 1'000'000 && later.oldest_pending_ns >= p.oldest_pending_ns + 1'000'000);
+    // Between a quarter and half: the same episode, however often the queue crosses half again.
+    const auto step = [&] {
+        const auto before = progress(engine).flushed;
+        ++gate;
+        while (progress(engine).flushed == before) std::this_thread::yield();
+    };
+    for (int round = 0; round < 3; ++round) {
+        while (progress(engine).pending > 28) step();
+        while (progress(engine).pending < 33) CHECK(offer() == 1);
+    }
+    CHECK(progress(engine).pressure_episodes == 1);
+    // The writer holds records of its batch: the oldest is one of them, not the one just queued.
+    const auto only_held = [&] {
+        const std::lock_guard lock(engine->mutex_);
+        return engine->held_ >= 2 && engine->held_ == engine->pending_;
+    };
+    while (!only_held()) step();
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    CHECK(offer() == 1 && progress(engine).oldest_pending_ns >= 20'000'000);
+    write_mode = kPass;
+    gate = 1'000'000;
+    while (progress(engine).pending != 0) std::this_thread::yield();
+    p = progress(engine);
+    CHECK((p.flags & PB_PROGRESS_PRESSURE) == 0 && p.pressure_episodes == 1 && p.pressure_ns > 0);
+    const auto settled = p.pressure_ns;
+    CHECK(progress(engine).pressure_ns == settled);  // The clock of an ended episode has stopped.
+    const auto s = finish(engine);
+    CHECK(s.complete && s.written == index + 1);
+}
+
+// A5: a stage that would end before it began is counted and gives no duration, and the
+// minimum belongs to the durations that were recorded.
+void clock_anomalies() {
+    auto* engine = start(config(open_file("complete-anomalies")));
+    {
+        const std::lock_guard lock(engine->mutex_);
+        pb_stage_histogram h{};
+        std::uint64_t least = 0;
+        engine->observe_stage(h, least, 100, 99);
+        CHECK(h.count == 0 && h.sum_ns == 0 && least == 0 && engine->progress_.clock_anomalies == 1);
+        engine->observe_stage(h, least, 100, 150);
+        engine->observe_stage(h, least, 100, 107);
+        engine->observe_stage(h, least, 0, 90);
+        CHECK(h.count == 3 && least == 7 && h.max_ns == 90 && h.sum_ns == 147);
+        engine->observe_stage(h, least, 5, 5);  // Zero is a real duration here.
+        CHECK(h.count == 4 && least == 0 && h.buckets[0] == 1);
+    }
+    CHECK(progress(engine).clock_anomalies == 1);
+    {
+        const std::lock_guard lock(engine->mutex_);
+        engine->progress_.clock_anomalies = 0;  // finish expects none.
+    }
+    CHECK(finish(engine).complete);
+}
+
+void progress_arguments() {
+    auto* engine = start(config(open_file("complete-arguments")));
+    pb_progress p{};
+    CHECK(pb_engine_progress(nullptr, &p, sizeof p) == EINVAL);
+    CHECK(pb_engine_progress(engine, nullptr, sizeof p) == EINVAL);
+    CHECK(pb_engine_progress(engine, &p, sizeof p - 8) == EINVAL && p.version == 0);
+    const auto s = sample(1);
+    CHECK(pb_engine_offer(engine, 2, &s) == 0 && progress(engine).refused_generation == 1);
+    CHECK(finish(engine).written == 1);
 }
 
 long resident_kb() {
@@ -668,6 +789,7 @@ void counter_limit() {
 // Every admission limit, exactly at and one past its value. A preset clock makes
 // each record's encoded size the same.
 void exact_limits() {
+    future_clock = true;
     const auto s = sample(7);
     const auto attempt = [&s](int number, auto&& limit) {
         gate = 0;
@@ -718,6 +840,7 @@ void exact_limits() {
                   e.config_.max_duration_ns = 1'000'000'000'000 - short_by;
               }) == wanted(PB_DURATION_LIMIT));
     }
+    future_clock = false;
 }
 
 pb_wake_stats wake_stats(pb_engine* engine);
@@ -1376,6 +1499,9 @@ int main(int argc, char** argv) {
         {"offers_never_allocate", offers_never_allocate},
         {"oversized_record_never_allocates", oversized_record_never_allocates},
         {"queue_fills_to_its_byte_limit", queue_fills_to_its_byte_limit},
+        {"progress_under_pressure", progress_under_pressure},
+        {"clock_anomalies", clock_anomalies},
+        {"progress_arguments", progress_arguments},
         {"steady_state_allocations", steady_state_allocations},
         {"writer_named_before_it_runs", writer_named_before_it_runs},
         {"largest_configuration_stays_virtual", largest_configuration_stays_virtual},

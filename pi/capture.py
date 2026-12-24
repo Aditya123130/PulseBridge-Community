@@ -11,7 +11,7 @@ import time
 import uuid
 
 from .capture_models import (STAGE_BUCKETS, STAGE_FLUSH_CAPACITY, STAGE_NAMES, WAKE_POLICIES, CaptureConfig,
-                             CaptureStatus, CaptureFormatError, summarize_stages)
+                             CaptureStatus, CaptureFormatError, summarize_progress, summarize_stages)
 from .capture_format import ZERO_HASH, chain_line, encode_line, make_header, _payload
 
 _COUNTER_MAX = (1 << 64) - 1
@@ -334,6 +334,7 @@ class CaptureHandle:
         self._previous = ZERO_HASH
         self._init_wake()
         self._init_stages()
+        self._init_progress()
         self._reserved = 0
         self._file = _open_output(self.path)
         self._thread = threading.Thread(target=self._consume, name='pulsebridge-capture', daemon=True)
@@ -357,7 +358,11 @@ class CaptureHandle:
         # Inputs come from fixed internal schemas. Serialization is bounded by
         # shape checks below; arbitrary application mappings are not accepted.
         with self._condition:
-            if generation != self.generation or self._closed:
+            if generation != self.generation:
+                self._refused_generation += 1
+                return False
+            if self._closed:
+                self._refused_closed += 1
                 return False
             if self._offered == _COUNTER_MAX:
                 # Close the population before an unrepresentable offer enters it.
@@ -414,6 +419,9 @@ class CaptureHandle:
                 self._reserved += size
                 self._high_records = max(self._high_records, self._pending)
                 self._high_bytes = max(self._high_bytes, self._pending_bytes)
+                if not self._pressured and self._pressure():
+                    self._pressured, self._pressured_since = True, logical
+                    self._pressure_episodes += 1
                 if self._wake_mode == 2:
                     self._observe_gap(logical)
                 self._last_logical = logical
@@ -480,17 +488,63 @@ class CaptureHandle:
         self._linger_until = now + self._wake_budget_ns if self._wake_mode != 0 and queued >= 2 else 0
 
     def _init_stages(self):
-        # Per stage: count, sum, max and bit-length buckets, as pb_stage_histogram.
-        self._stages = {name: [0, 0, 0, [0] * STAGE_BUCKETS] for name in STAGE_NAMES}
+        # Per stage: count, sum, max, bit-length buckets as pb_stage_histogram, and min.
+        self._stages = {name: [0, 0, 0, [0] * STAGE_BUCKETS, 0] for name in STAGE_NAMES}
         self._stage_dropped = 0
         self._sync_ns = None
         self._unflushed = []  # Admission times written since the last flush (writer only).
         resolution = time.get_clock_info('monotonic').resolution
         self._resolution_ns = max(1, round(resolution * 1e9)) if resolution > 0 else 0
 
+    # --- progress, loss and pressure (V8.5 A5); mirrors pb_progress in native/pb_capture.h ---
+
+    def _init_progress(self):
+        self._refused_closed = self._refused_generation = 0
+        self._flushed_records = 0  # Of the written records, those a returned flush covers.
+        self._durable_ns = None
+        self._held_ns = None  # Admission time of the record the writer took and has not finished.
+        self._pressured, self._pressured_since = False, 0
+        self._pressure_episodes = self._pressure_total_ns = 0
+        self._clock_anomalies = 0
+
+    def _released_locked(self):
+        # Pressure begins at half a limit and ends at a quarter of both, so a queue that
+        # hovers at half does not count an episode per record.
+        if (self._pressured and self._pending * 4 <= self.config.max_pending_records and
+                self._pending_bytes * 4 <= self.config.max_pending_bytes):
+            self._pressured = False
+            self._pressure_total_ns += max(0, time.monotonic_ns() - self._origin - self._pressured_since)
+
+    def progress(self):
+        """Admission, writing, durability, loss and queue pressure in one coherent snapshot."""
+        with self._condition:
+            now = time.monotonic_ns() - self._origin
+            pressure = self._pressure_total_ns + (max(0, now - self._pressured_since) if self._pressured else 0)
+            oldest = self._held_ns if self._held_ns is not None else self._queue[0][0]['logical_ns'] if self._queue else None
+            raw = dict(snapshot_ns=now, origin_ns=self._origin, offered=self._offered, admitted=self._admitted,
+                       rejected=self._rejected, written=self._written, failed=self._failed,
+                       discarded=self._discarded, pending=self._pending, pending_bytes=self._pending_bytes,
+                       high_water_records=self._high_records, high_water_bytes=self._high_bytes,
+                       refused_closed=self._refused_closed, refused_generation=self._refused_generation,
+                       flushed=self._flushed_records, pressure_episodes=self._pressure_episodes,
+                       pressure_ns=pressure, clock_anomalies=self._clock_anomalies)
+            return summarize_progress(
+                raw, durable=None if self._durable_ns is None else self._flushed_records,
+                durable_ns=self._durable_ns, oldest_pending_ns=None if oldest is None else max(0, now - oldest),
+                under_pressure=self._pressured, writer_alive=self._thread.is_alive())
+
+    def _refuse_generation(self):
+        with self._condition:
+            self._refused_generation += 1
+        return False
+
     def _observe_locked(self, name, ns):
-        ns = max(0, ns)
+        if ns < 0:  # A clock error is counted; it never becomes a duration.
+            self._clock_anomalies += 1
+            return
         stage = self._stages[name]
+        if not stage[0] or ns < stage[4]:
+            stage[4] = ns
         stage[0] += 1
         stage[1] += ns
         if ns > stage[2]:
@@ -499,18 +553,18 @@ class CaptureHandle:
 
     def _flushed(self):
         """Times every record written since the last flush; the flush has returned."""
-        if self._unflushed:
-            flushed = time.monotonic_ns() - self._origin
-            with self._condition:
-                for admitted in self._unflushed:
-                    self._observe_locked('flush', flushed - admitted)
-            self._unflushed.clear()
+        flushed = time.monotonic_ns() - self._origin
+        with self._condition:
+            self._flushed_records = self._written
+            for admitted in self._unflushed:
+                self._observe_locked('flush', flushed - admitted)
+        self._unflushed.clear()
 
     def stage_timing(self):
         """Capture stage timing since start; see summarize_stages and pb_stage_stats."""
         with self._condition:
-            raw: dict[str, object] = {name: dict(count=c, sum_ns=s, max_ns=m, buckets=list(b))
-                                      for name, (c, s, m, b) in self._stages.items()}
+            raw: dict[str, object] = {name: dict(count=c, sum_ns=s, max_ns=m, buckets=list(b), min_ns=least)
+                                      for name, (c, s, m, b, least) in self._stages.items()}
             raw.update(enabled=self.config.stage_timing, clock_resolution_ns=self._resolution_ns,
                        dropped=self._stage_dropped, synced=self._sync_ns is not None, sync_ns=self._sync_ns or 0)
         return summarize_stages(raw)
@@ -526,7 +580,7 @@ class CaptureHandle:
     def _offer_sample(self, row, source_kind, generation):
         if type(row) is _SampleSnapshot:
             if row.generation != generation:
-                return False
+                return self._refuse_generation()
             try:
                 payload = _CapturePayload(row)
             except MemoryError:
@@ -566,6 +620,7 @@ class CaptureHandle:
             self._pending -= 1
             self._pending_bytes -= size
             self._discarded += 1
+        self._released_locked()
 
     def _consume(self):
         stage = 'write_failed'
@@ -613,6 +668,7 @@ class CaptureHandle:
                         left = (left or len(self._queue)) - 1
                         item = self._queue.popleft()
                         taken = now - self._origin
+                        self._held_ns = item[0]['logical_ns']
                         run += 1
                         counts = self._wake_counts
                         counts['batched_records'] += 1
@@ -627,12 +683,16 @@ class CaptureHandle:
                             self._pending -= 1
                             self._pending_bytes -= size
                             self._failed += 1
+                            self._held_ns = None
                         raise
                     done = time.monotonic_ns() - self._origin if timing else 0
                     with self._condition:
                         self._pending -= 1
                         self._pending_bytes -= size
                         self._written += 1
+                        self._held_ns = None
+                        if self._pressured:
+                            self._released_locked()
                         if timing:
                             admitted = body['logical_ns']
                             self._observe_locked('queue_wait', taken - admitted)
@@ -667,11 +727,12 @@ class CaptureHandle:
                 stage = 'sync_failed'
                 started = time.monotonic_ns()
                 os.fsync(self._file.fileno())
-                synced = time.monotonic_ns() - started
+                synced = time.monotonic_ns()
                 self._synced = True
-                if timing:
-                    with self._condition:
-                        self._sync_ns = synced
+                with self._condition:
+                    self._durable_ns = synced - self._origin  # The sync covers every flushed record.
+                    if timing:
+                        self._sync_ns = synced - started
             footer_ok = body['complete']
         except Exception:
             with self._condition:
@@ -682,6 +743,8 @@ class CaptureHandle:
                 self._closed = True
             try:
                 self._file.close()
+                with self._condition:
+                    self._flushed_records = self._written  # Closing flushed what was left.
             except Exception:
                 with self._condition:
                     self._cleanup = 'close_failed'

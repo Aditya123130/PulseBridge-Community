@@ -221,6 +221,54 @@ int pb_engine_set_timing(pb_engine *engine, int enabled) PB_NOEXCEPT;
 /* Returns 0, or EINVAL if size is not sizeof(pb_stage_stats). */
 int pb_engine_stage_stats(pb_engine *engine, pb_stage_stats *out, size_t size) PB_NOEXCEPT;
 
+/* Progress, loss and pressure (V8.5 A5, M11 and M12). Additive to ABI 2, like the
+ * wake policy. The fields of one snapshot are coherent with each other:
+ *   offered == admitted + rejected
+ *   admitted == written + failed + discarded + pending
+ *   durable <= flushed <= written
+ * Records are those of pb_status: every sample, and the lifecycle record that opens the
+ * file. The header and the footer are never counted.
+ *
+ *   written   the line is in the writer's buffer (T4)
+ *   flushed   a flush returned after that, so the operating system has the line
+ *   durable   the final fsync returned after that (T5). It stays 0 without fsync, and
+ *             PB_PROGRESS_DURABLE is set only when that sync succeeded. It is what the
+ *             kernel reported, not a promise about a power loss.
+ * After a failure, written - flushed records may or may not be in the file.
+ *
+ * An offer after the capture closed, or with another generation, never enters the
+ * offered population: it is counted in refused_closed or refused_generation. */
+#define PB_PROGRESS_VERSION 1
+enum {
+    PB_PROGRESS_TIMING = 1,       /* stage timing is on; the *_min_ns fields can be valid */
+    PB_PROGRESS_OLDEST = 2,       /* oldest_pending_ns is valid: a record is pending */
+    PB_PROGRESS_DURABLE = 4,      /* durable and durable_ns are valid */
+    PB_PROGRESS_PRESSURE = 8,     /* the queue is under pressure now */
+    PB_PROGRESS_WRITER_ALIVE = 16
+};
+
+typedef struct {
+    uint32_t version;   /* PB_PROGRESS_VERSION */
+    uint32_t flags;     /* PB_PROGRESS_* */
+    uint64_t snapshot_ns; /* logical time of this snapshot, comparable with logical_ns */
+    uint64_t origin_ns;   /* CLOCK_MONOTONIC at logical time 0 */
+    uint64_t offered, admitted, rejected, written, failed, discarded, pending, pending_bytes;
+    uint64_t high_water_records, high_water_bytes;
+    uint64_t refused_closed, refused_generation;
+    uint64_t flushed, durable;
+    uint64_t durable_ns;        /* logical time at which the final sync returned */
+    uint64_t oldest_pending_ns; /* age of the oldest pending record */
+    /* Pressure begins when half of a queue limit is used, and ends at a quarter of both.
+     * pressure_ns includes an episode that has not ended. */
+    uint64_t pressure_episodes, pressure_ns;
+    uint64_t clock_anomalies;   /* stage durations that would be negative: not in a histogram */
+    /* Smallest duration of each stage; valid when that stage's count is not 0. */
+    uint64_t queue_wait_min_ns, write_min_ns, flush_min_ns;
+} pb_progress;
+
+/* Returns 0, or EINVAL if size is not sizeof(pb_progress). Never waits for the disk. */
+int pb_engine_progress(pb_engine *engine, pb_progress *out, size_t size) PB_NOEXCEPT;
+
 #pragma GCC visibility pop
 
 #ifdef __cplusplus
