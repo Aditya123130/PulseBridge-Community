@@ -146,9 +146,9 @@ class SerialWorker(threading.Thread):
         self.partial_bytes = 0  # Of unfinished replies, discarded at a reset; Python parsers only.
         self.validated_ns = None  # T1 of the last accepted reply; see runtime_observation.
         if __package__:
-            from .runtime_observation import EpochLedger, StageTimes, session_totals
+            from .runtime_observation import STAGE_SAMPLING, EpochLedger, StageTimes, session_totals
             self.epochs = EpochLedger(lambda: session_totals(state))
-            self.stage_times = StageTimes(getattr(args, "stage_sampling", 1))
+            self.stage_times = StageTimes(getattr(args, "stage_sampling", STAGE_SAMPLING))
         else:
             self.epochs = self.stage_times = None
         self.boot = self.sequence = None

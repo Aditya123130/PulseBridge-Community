@@ -16,6 +16,9 @@ from .capture_models import STAGE_BUCKETS
 SNAPSHOT_VERSION = 1
 STAGES = ('validate', 'process', 'accept')  # T0 to T1, T1 to T2, T2 to T3
 EPOCH_HISTORY = 8
+# One sample in 17: timing each one cost about 5 us of the acquisition thread. 17 has no factor in common with
+# batches of 2^n records, so the timed samples visit every place in a batch.
+STAGE_SAMPLING = 17
 _QUANTILES = (('p50', .5, 1), ('p95', .95, 20), ('p99', .99, 100), ('p999', .999, 1000))
 
 
@@ -37,10 +40,11 @@ class StageTimes:
         self._stages = [[0, 0, 0, 0, 0, [0] * STAGE_BUCKETS] for _ in STAGES]
 
     def record(self, received_ns, validated_ns, processed_ns, accepted_ns):
+        if not self.every or self._offered % self.every:
+            self._offered += 1  # One thread records, so counting needs no lock.
+            return
         with self._lock:
             self._offered += 1
-            if not self.every or (self._offered - 1) % self.every:
-                return
             self._sampled += 1
             start = received_ns
             for stage, end in zip(self._stages, (validated_ns, processed_ns, accepted_ns)):

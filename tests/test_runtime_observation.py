@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from pi import Client, ClientConfig  # noqa: E402
 from pi.app import arguments  # noqa: E402
 from pi.engine import State  # noqa: E402
-from pi.runtime_observation import EPOCH_HISTORY, EpochLedger, StageTimes  # noqa: E402
+from pi.runtime_observation import EPOCH_HISTORY, STAGE_SAMPLING, EpochLedger, StageTimes  # noqa: E402
 from pi.session import SampleBuffer  # noqa: E402
 from pi.transport import SerialWorker  # noqa: E402
 
@@ -80,6 +80,10 @@ class StageTimesTests(unittest.TestCase):
         for bad in (-1, True, 1.5, 1_000_001, None):
             with self.assertRaises(ValueError):
                 StageTimes(bad)
+
+    def test_the_default_sampling_visits_every_place_in_a_batch(self):
+        for batch in (16, 64):
+            self.assertEqual({i % batch for i in range(0, STAGE_SAMPLING * batch, STAGE_SAMPLING)}, set(range(batch)))
 
     def test_an_enormous_duration_stays_in_the_last_bucket(self):
         times = StageTimes()
@@ -294,7 +298,8 @@ class SnapshotTests(unittest.TestCase):
         before = client._runtime_snapshot()
         self.assertEqual((before['version'], before['connected'], before['timing'], before['epochs'], before['capture']),
                          (1, False, None, None, None))
-        with tempfile.TemporaryDirectory() as directory, client:
+        # Every sample is timed here, so that the counts can be compared exactly.
+        with (tempfile.TemporaryDirectory() as directory, patch('pi.runtime_observation.STAGE_SAMPLING', 1), client):
             capture = client.start_capture(Path(directory) / 'c')
             start = client.metrics().accepted
             self.wait(client, start + 30)
@@ -321,6 +326,7 @@ class SnapshotTests(unittest.TestCase):
             self.assertGreater(again['generation'], generation)
             self.assertIsNone(again['capture'])
             self.assertEqual(again['epochs']['epochs'], 1)
+            self.assertEqual(again['timing']['every'], STAGE_SAMPLING)
 
     def test_readers_that_stall_do_not_stop_the_session(self):
         with Client(ClientConfig(backend='simulator', boot_wait=0)) as client:
