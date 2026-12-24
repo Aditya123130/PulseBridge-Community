@@ -1,5 +1,20 @@
 # V8.5 stage A4: executive summary
 
+**Keep the existing engine. A4 stays NO-GO and A5 stays on HOLD** ([selection](V85_A4_ARCHITECTURE_SELECTION.md), [gate](V85_A4_FINAL_GATE_DECISION.md)).
+Code: `74a1425`, local. All performance evidence is exploratory (WSL2).
+
+| Topic | Result |
+|---|---|
+| Best policy by the fixed weights | `batch:16:2000`, 87.1 of 100: 10.0 % added CPU, 0.8 % loss. First under every weighting tried |
+| Commit points, the best new design | 80.4: 10.2 % CPU, 3.7 % loss. Better for readable latency, low rates and unpaced bursts; its 4 µs burst target was missed (4.5) |
+| `immediate` | 47.7 % CPU against a limit of 30 %: **open** (A2-F1) |
+| Why | One wake of a sleeping writer per record; about 92 % of those wakes write nothing to the file |
+| A4-F8 | Corrected, no measurable slowdown |
+| Endurance | `c8c116c` **failed** in the Python host (up to 1.30 MiB/h against 1). Cause found: closed clients kept memory (A4-F10). Corrected in `74a1425`: 0.11 and 0.07 MiB/h over three hours, **pass** |
+| Verification | 1,496 tests, 0 failures, 0 skips; 156 planted defects detected; sanitizers clean |
+
+## Architecture campaign (`0fa4bd3`), kept as history
+
 **The architecture campaign found no design that meets every requirement, so A4 stays NO-GO** ([gate](V85_A4_FINAL_GATE_DECISION.md)).
 It recommends no new architecture: `batch:16:2000` and `colocated` already meet the CPU and loss limits
 ([topology decision](V85_A4_EXECUTION_TOPOLOGY_DECISION.md)). Code: `0fa4bd3`, local. All performance evidence is exploratory (WSL2).

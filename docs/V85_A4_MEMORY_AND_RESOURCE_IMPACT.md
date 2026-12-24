@@ -1,5 +1,7 @@
 # V8.5 stage A4: memory and resource impact
 
+**Current result: E1 is met on `74a1425`. It was not met on `c8c116c`; the cause was a reference cycle, now corrected (A4-F10). See the last section.**
+
 Status: **exploratory (WSL2).** A4 adds no allocation, buffer, thread or descriptor. Measured on `04e7eba`.
 
 ## Static change
@@ -95,3 +97,44 @@ and from 35 to 37 MiB with the Python engine, which **fails E1** ([analysis](V85
 - **A4-F7 cause:** each opened client registered a named logger for the life of the process. The logger is no longer registered.
 - Each correction has a regression test, and three planted defects check that the tests notice its removal.
 - **One hour on the final code:** All six series pass on 0fa4bd3: four native policies and both Python-hosted engines, just over one hour each. The largest upper bound is 0.76 MiB/h (Python engine) against a limit of 1.
+
+## Final campaign (`c8c116c`): A4-F6 reopened
+
+| One-hour series | Memory, MiB | Slope, MiB/h | Upper bound (limit 1) | E1 |
+|---|---:|---:|---:|---|
+| `immediate`, `colocated`, `batch:16`, `adaptive` | 4.5 → 4.6 | 0.00 | 0.00 | PASS |
+| Python host, native engine | 35.39 → 36.96 | 0.83 | 0.90 | PASS |
+| Python host, Python engine | 34.48 → 35.99 | 0.93 | **1.045** | **FAIL** |
+
+The failure stands and the run was not replaced. On `0fa4bd3` the same series passed at 0.76, helped by a drop of about 0.6 MiB in the middle of the run, so that pass had little margin.
+
+**What is known.** In four 150-second trials with many captures, memory in use by Python and by the C allocator stayed flat while resident memory crept up by 0.1 to 0.3 MiB and slowed.
+Asking the allocator to return free memory recovered about 0.5 MiB. That points to held but unused memory; it does not prove it.
+
+**A three-hour run then showed steady growth,** by a rule written beforehand, and in **both** engines. The guess above, held but unused memory, was wrong.
+
+**Cause (A4-F10).** The native data plane's analyzer and its six window views referred to each other. Python frees such a cycle only when its garbage collector
+runs, and that happened 6 times in 70 minutes. Until then each closed client kept its data plane, about 7 KB. The defect came with the V8.5 data plane; the
+capture engines are not involved.
+
+| Evidence, eight copies of the endurance program for 70 minutes | Memory in use, MiB/h |
+|---|---|
+| Unmodified, three seeds, Python engine | +0.45, +0.69, +0.81 |
+| Unmodified, native engine | +1.04 |
+| Garbage collected before each reading, two seeds | +0.08, +0.04 |
+| Without the periodic source check, two seeds | −0.08, −0.11 |
+
+The last pair happened to collect more often, so it does not clear the cycle: those runs also ended with 40 and 48 uncollected analyzers, the unmodified ones with 84 to 118.
+In all eight, freeing them brought memory in use back to 5.7 to 5.8 MB.
+
+**Correction.** The views hold the native plane and the shared lengths instead of the analyzer (`74a1425`). No interface, default or format changes. Two regression tests fail without it.
+
+| Python-hosted series, 3 hours each | Slope, MiB/h | Upper bound (limit 1) | E1 |
+|---|---:|---:|---|
+| `c8c116c`, Python engine | 1.23 | 1.258 | **FAIL** |
+| `c8c116c`, native engine | 1.27 | 1.298 | **FAIL** |
+| `74a1425`, Python engine | 0.10 | **0.112** | **PASS** |
+| `74a1425`, native engine | 0.06 | **0.072** | **PASS** |
+
+Same program, seed and settings, one run each, 8,982 verified captures and 997 forced kills on `74a1425`. In its last two hours growth is 0.11 and 0.06 MiB/h.
+The four native policies were not run again: the correction touches no C++ file. The failed runs are kept (`w/endure-f8`, `w/e1-long`). Nothing longer than three hours was run.

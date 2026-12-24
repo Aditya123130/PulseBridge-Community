@@ -148,3 +148,9 @@ storage, hashing or queue ([method, tables and verdicts](V85_A4_EXECUTION_TOPOLO
 - **Corrected:** the environment does not explain the whole failure. In the acceptance benchmark with CPUs kept awake the baseline gets cheaper too, and
   `immediate` still adds 36.9 % (29.9–40.2). A pass on bare metal must not be assumed.
 - New figure for `immediate` on `0fa4bd3`: 48.4 % (47.4–49.4). **A2-F1 stays open.**
+
+## Final campaign: what the wakes achieve
+
+At 3,000 records/s `immediate` asks for 1.000 wake per record and makes 0.075 file writes per record. **About 92 % of its wakes write nothing**; they move a record between two
+buffers of the same process. Forced kills show no safety gained by that move: commit points, which skips those wakes, loses 0.22 more records on average (0.09–0.36).
+`immediate` measured 47.7 % (46.9–48.3). **A2-F1 stays open** ([selection](V85_A4_ARCHITECTURE_SELECTION.md)).

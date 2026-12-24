@@ -57,8 +57,21 @@ the bound itself are unchanged, and a policy that takes one record at a time beh
 | Full suite | - | 1,494 tests, no failures and no skips |
 | Sanitizers; planted defects | - | Clean; 156 of 156 detected, 3 of them new for this rule |
 
-The before/after benchmark and the one-hour endurance run on this correction are recorded in the evidence manifest once complete; until then they are not claimed.
+**Measured after the correction:** 6 paired blocks against `0fa4bd3` (300 runs, none failed): no CPU or latency figure of 25 workloads is measurably
+worse. In the one-hour run five series pass and the Python host with the Python engine fails its memory limit ([memory](V85_A4_MEMORY_AND_RESOURCE_IMPACT.md)).
 
 **A4-F9, found on Windows, not changed:** `recover_capture` compares `stat()` of the path with `fstat()` of the open file, including the change time. On
 Windows the two can briefly differ for a file written a moment ago (3 of 40 fresh files), and recovery then refuses a good file with "source changed during
 validation". No data is altered, and a later attempt can succeed. The code is inherited and Windows is not a qualified platform.
+
+## When a record is safe (all policies)
+
+| Moment | What it means | Lost if the process is killed | Lost if power fails |
+|---|---|---|---|
+| Accepted | In the bounded queue | Yes | Yes |
+| Written to the writer's buffer | Still memory of the same process | Yes | Yes |
+| Readable | Handed to the operating system | No | Possibly |
+| Durable | `fsync` succeeded, once, at stop | No | No, as far as the disk honours it |
+
+2,160 forced kills on ext4: every file recovered to an unbroken prefix. Most records lost in one kill: 21 with `immediate`, 34 with `batch:16`, 22 with the
+commit-points prototype. This tests process termination only. **Power loss was not tested.**

@@ -186,3 +186,9 @@ One producer offers records at a fixed rate through the C interface. Five blocks
 | `batch` 16 | 10.4 % | 10.1 % (9.5–11.6) | No clear change |
 
 The two campaigns ran at different times, so differences between the columns are not paired comparisons.
+
+## Final campaign: commit points against every existing policy
+
+12 paired closed-loop blocks and 8 open-loop blocks, 912 runs, none failed or removed, source checksummed before and after. Tables, paired differences and
+sensitivity are in the [architecture selection](V85_A4_ARCHITECTURE_SELECTION.md); raw rows in `w/matched/`. `immediate` measured 47.7 % again (46.9–48.3).
+The spread of the score itself was calculated after the run, by resampling blocks: `batch:16` leads commit points by 6.8 points (4.6–8.3).

@@ -745,3 +745,43 @@ The failed run of `f9fdfc8` stays in `u/endurance`.
 
 `v/arch` (comparison), `v/bcna`, `v/honca`, `v/py`, `v/root` (predictions, probe, diagnostics), `v/mem1`, `v/mem2`, `v/sha`, `v/upstream`. They are local and
 not part of the repository. Rules fixed before the runs: `v/PREDECLARED_RULES.md`, `v/DECISION_MATRIX_RULES.md`, `v/root/PREDICTIONS.md`.
+
+## Final campaign: verification of `c8c116c` (`v/verify-f8/`)
+
+| Step | Result |
+|---|---|
+| Full suite, 126 modules in 6 shards | **1,494 tests, 0 failures, 0 errors, 0 skips** (548 + 227 + 186 + 208 + 156 + 169); ruff and pyright clean |
+| Engine and runtime sanitizers | Pass; planted faults reported |
+| Planted defects | **156 of 156**; unchanged controls pass |
+| Engine coverage | 761 of 773 lines, 631 of 696 branches |
+| Before and after A4-F8 (`w/f8/bench/`) | 300 runs, 6 paired blocks, 25 workloads: nothing measurably worse. A few figures are better by 5–9 %; with this many comparisons that is probably chance |
+| One-hour endurance (`w/endure-f8/`) | Five series pass, one **fails** ([memory](V85_A4_MEMORY_AND_RESOURCE_IMPACT.md)) |
+
+An earlier start of the endurance run ended at once because Ubuntu shut down between two commands (`w/endure-interrupted/`). It is neither a pass nor a failure.
+The verification ran before the commit (`v/verify-f8/diff.patch`). The product code is identical. Three lines of one C++ test were added afterwards, a retry while a new thread
+still has its start-up signal mask, so the full suite was run again on the next commit, `74a1425`: **1,496 tests,
+0 failures, 0 skips**, ruff and pyright clean (`w/gate-product/`). Sanitizers and planted defects were not repeated: that commit changes no C++ file.
+
+File reads and small document edits were made during the endurance hour.
+
+### Memory defect A4-F10
+
+| Evidence | Folder |
+|---|---|
+| Three-hour run on `c8c116c`: steady growth | `w/e1-long/` |
+| Isolation by activity; eight copies of the endurance program for 70 minutes; regression tests before and after | `w/leak/` |
+| Three-hour run on `74a1425`: pass | `w/e1-fixed/` |
+| Rules fixed before the runs | `w/PREDECLARED_E1_DIAGNOSIS.md`, `w/PREDECLARED_F10_CONFIRMATION.md` |
+
+### Commit-points prototype (`1a7e489`, not part of the product)
+
+| Evidence | Folder |
+|---|---|
+| Matched comparison, 912 runs; checksums before and after; score, sensitivity and paired tables | `w/matched/` |
+| Forced kills: first campaign on a busy machine, repeat on a quiet one | `w/crash/`, `w/crash2/` |
+| Planted defects: first run 8 of 20, after new tests 20 of 20 | `w/mutants-first.json`, `w/mutants.json` |
+| One hour, prototype policy | `w/endure-commit/` |
+| Rules fixed before the runs | `w/PREDECLARED_COMMIT_POINTS.md`, `w/PREDECLARED_E1_DIAGNOSIS.md` |
+| Full suite on the prototype branch | 1,494 tests, 0 failures, 0 skips, `w/gate-prototype/` |
+
+Results and limits: [architecture selection](V85_A4_ARCHITECTURE_SELECTION.md).

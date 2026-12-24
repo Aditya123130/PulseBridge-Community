@@ -73,3 +73,11 @@ engine. No ABI struct or symbol, Protocol 3 or capture-format change. Default po
   identical, and the interface tests pass. No format, protocol or default changed.
 - **Rejected on measurement:** other wake primitives, cache-line separation, two starvation guards, a merged writer lock, a
   shorter interpreter switch interval, and releasing the interpreter lock per record.
+
+## Addendum: final architecture selection (proposed, awaiting the owner)
+
+- **Decision proposed:** keep the existing engine and its policies. Recommend `batch:16:2000` for sustained capture; leave the default at `immediate`.
+- **Alternative measured:** commit points, where the acquisition thread hashes and frames and the writer wakes only for a file write. It passes the CPU, loss and stall limits but scores
+  80.4 against 87.1, adds about 200 lines and a second write path, and changes when a record reaches the writer. It stays on a local prototype branch.
+- **Consequence:** no migration, no new policy value, no format or ABI change. A2-F1 stays open until the owner decides which policy has to meet the 30 % limit.
+- Evidence and challenges: [architecture selection](V85_A4_ARCHITECTURE_SELECTION.md).

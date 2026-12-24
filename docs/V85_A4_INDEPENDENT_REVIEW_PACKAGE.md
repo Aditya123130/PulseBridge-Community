@@ -33,6 +33,10 @@ owner for a copy. The rules fixed before the runs are in `u/PREDECLARED_RULES.md
 7. Is the cause given for A4-F6 right, and does `0fa4bd3` remove it without side effects? See the [memory report](V85_A4_MEMORY_AND_RESOURCE_IMPACT.md).
 8. Is the challenge of the A2-F1 root cause complete, and are its diagnostics fair? See the [topology decision](V85_A4_EXECUTION_TOPOLOGY_DECISION.md).
 
+9. Does the A4-F8 correction flush every record of a late batch in both engines, without a new write per record? See `drain()` and `_consume`.
+10. Is `batch:16` really the better choice than commit points, or do the fixed weights decide it? See [selection, sections 5 and 10](V85_A4_ARCHITECTURE_SELECTION.md).
+11. Is the reference cycle (A4-F10) the whole cause of the memory failure, and does `74a1425` remove it safely? The evidence is in the [memory report](V85_A4_MEMORY_AND_RESOURCE_IMPACT.md).
+
 ## Adversarial self-review
 
 | Challenge | Answer |

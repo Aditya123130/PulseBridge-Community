@@ -16,5 +16,11 @@ item below supports a requirement that is already in it. A5 stays on hold until 
 | A8 | Verification tools | Consider a concurrency model checker for the wake protocol (GenMC, Relacy) and property tests (Hypothesis), as test-only tools | Pinned in the research report | New test dependency |
 | A9 | Release decision | List every open A4 finding and the deferred physical, E2/E3 and independent-review work in the release notes | — | Release |
 
+## After the architecture selection
+
+The recommendation is to keep the existing engine, so no stage needs a changed plan. If the owner later adopts commit points, A5 has to define "queue wait" again and refuse
+records before they are chained, and A8 has two write paths to qualify ([selection, section 8](V85_A4_ARCHITECTURE_SELECTION.md)). For A6, document which
+policy suits which rate: `batch:16` or `batch:64` for sustained data, `batch:64` or `colocated` below about 1,000 records/s.
+
 Conditions for A5 entry: A4 closed by the owner, no blocking finding carried over without explicit authorization, and the approved
 candidate published and verified on hosted CI.

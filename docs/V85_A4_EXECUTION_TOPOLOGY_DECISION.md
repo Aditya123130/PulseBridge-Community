@@ -4,6 +4,9 @@ Status: **recommendation for owner review. Nothing here is adopted.** All measur
 about 1.95 GHz while measuring), WSL2, a software serial device, captures on a memory file system unless ext4 is named. Prototypes stay
 outside the repository. The product code measured is `0fa4bd3`. Labels: **[M]** measured, **[C]** computed from measurements, **[A]** analysis only.
 
+> A later campaign built and measured the best new candidate named here, producer-side commit, as "commit points". It confirms the recommendation to keep the
+> existing engine. Current figures and decision: [architecture selection](V85_A4_ARCHITECTURE_SELECTION.md). This document stays as the record of the earlier comparison.
+
 ## 1. Decision in brief
 
 - **No design tested meets every mandatory requirement. A4 stays NO-GO.** The blocker is A2-F1: `immediate` adds 48.4 % CPU against a limit of 30 %.

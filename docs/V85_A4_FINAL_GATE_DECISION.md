@@ -1,5 +1,38 @@
 # V8.5 stage A4: final gate decision
 
+**Disposition after the final architecture campaign: BLOCKED. Recommendation for A4 closure: NO-GO.** One mandatory limit is not met: `immediate` adds
+47.7 % CPU against 30 % (A2-F1). The memory limit, not met on `c8c116c`, is met on `74a1425` (A4-F10). The architecture recommendation is to
+keep the existing engine ([selection](V85_A4_ARCHITECTURE_SELECTION.md)). **A5 stays on HOLD.** This is not a release decision.
+
+| Item | Value |
+|---|---|
+| Code commit | `74a1425`, on `c8c116c`. CPU, loss, sanitizer and planted-defect results are from `c8c116c`; the later change is in one Python file and its tests. The commit-points prototype is on a separate local branch and is not part of this candidate |
+| Published | **No.** Local commits only; hosted CI has not run on them |
+| Reviewer status | Self-verified by the implementing agent. **Not independently reviewed** |
+| Requirements, limits, defaults, public interfaces, file format | Unchanged |
+
+| Area | Result | Disposition |
+|---|---|---|
+| `immediate`, added CPU ≤ 30 % (mandatory) | 47.7 % (46.9–48.3) | **FAIL**, A2-F1 |
+| `immediate`, loss ≤ 15 % (mandatory) | 11.3 % (10.3–12.0) | **PASS** |
+| `colocated`; `batch` 16; `batch` 64 | 22.1 %; 10.0 %; 7.6 % | **PASS** |
+| `adaptive`, added CPU ≤ 30 % | Not measured again; last 29.4 % (28.2–30.4) on `0fa4bd3` | **CONDITIONAL**, A4-F4 |
+| Endurance (E1), four native policies, one hour on `c8c116c` | Slope 0 | **PASS** |
+| Endurance (E1), Python host, three hours on `74a1425` | Upper bounds 0.11 (Python engine) and 0.07 MiB/h (native engine) against 1 | **PASS** |
+| The same on `c8c116c`: one hour; three hours | 1.045 and 0.90; 1.26 and 1.30 MiB/h | **FAILED**, kept; cause corrected (A4-F10) |
+| A4-F8, flush deadline inside a batch | Corrected in both engines; no workload of 25 measurably worse | **CORRECTED** |
+| Functional | 1,496 tests on `74a1425`, 0 failures, 0 skips | **PASS** (local) |
+| Sanitizers; planted defects | Clean; 156 of 156 detected | **PASS** (local, g++) |
+| Windows | 168 tests of the Python engine tried: 108 pass, 52 fail, 4 time out, 4 skip; most need POSIX tools; one real defect, A4-F9 | **NOT QUALIFIED** |
+| Clang; ARM64; native Linux | Not available here | **NOT RUN** |
+| Python p50, late starts, p99.9 without pacing | Unchanged | **OPEN**: V85-D22, A4-F3, A4-F2 |
+| Hosted CI; independent review | None | **NOT RUN**; **NOT DONE** |
+| Physical hardware, bare metal, power loss, 24 h and 72 h | Moved to after V8.6 by the owner; not waived | **DEFERRED** |
+
+Owner decisions: [selection, sections 9 and 11](V85_A4_ARCHITECTURE_SELECTION.md).
+
+## Fourth A4 gate (`0fa4bd3`), kept as history
+
 **Disposition after the architecture campaign: BLOCKED. Recommendation for A4 closure: NO-GO.** `immediate` adds 48.4 % CPU against a
 mandatory 30 % (A2-F1), and `adaptive` no longer meets the limit with certainty (A4-F4). No design tested satisfies every requirement
 ([topology decision](V85_A4_EXECUTION_TOPOLOGY_DECISION.md)). **A5 stays on HOLD.** This is not a release decision.
