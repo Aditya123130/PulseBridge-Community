@@ -326,7 +326,7 @@ class LifecycleTests(RuntimeCase):
         work.mkdir()
         done = subprocess.run([program, work, '60'], capture_output=True, text=True, timeout=300)
         self.assertEqual((done.returncode, done.stderr), (0, ''), done.stdout)
-        self.assertEqual(done.stdout.count('\nok '), 11, done.stdout)
+        self.assertEqual(done.stdout.count('\nok '), 12, done.stdout)
 
     @unittest.skipIf(PREBUILT, 'tools/runtime_checks.py runs this program in the sanitizer builds')
     def test_runtime_threads_do_not_allocate_while_capturing(self):

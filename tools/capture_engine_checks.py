@@ -287,6 +287,8 @@ DEFECTS = (
      OBSERVED + 'WorkerEpochTests.test_a_fatal_error_ends_the_epoch_as_a_failure'),
     ('A5: stop reported as a link failure', TRANSPORT, '"stopped" if self.stop.is_set() else', '"failure" if self.stop.is_set() else',
      OBSERVED + 'WorkerEpochTests.test_an_error_after_the_stop_ends_the_epoch_as_stopped'),
+    ('A5: first interrupt raised inside the SDK', 'pi/research_cli.py', '        if cancelled.is_set():\n            signal.default',
+     '        if True:\n            signal.default', 'test_research_cli.ResearchCLITests.test_the_first_interrupt_is_not_raised_inside_the_sdk'),
     ('A5: refused sample has an admission time', SESSION,
      '                if capture._offer_sample(row, source_kind, self._generation):\n                    accepted_ns',
      '                capture._offer_sample(row, source_kind, self._generation)\n                if True:\n'

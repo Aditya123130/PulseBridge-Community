@@ -10,6 +10,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 from pi.cli import main
 from replay_fixtures import capture
@@ -170,6 +171,35 @@ class ResearchCLITests(unittest.TestCase):
                 if process.poll() is None:
                     process.kill()
                     process.communicate()
+
+    def interrupted_at(self, method, signals):
+        """Send Ctrl-C to this process inside one SDK call, as if it arrived while a lock is held."""
+        from pi import Client
+        original, reached = getattr(Client, method), []
+
+        def interrupted(client, *args, **options):
+            for _ in range(signals):
+                signal.raise_signal(signal.SIGINT)
+            reached.append(method)  # Not reached when the interrupt is raised inside the call.
+            return original(client, *args, **options)
+        before = signal.signal(signal.SIGINT, signal.default_int_handler)
+        try:
+            with tempfile.TemporaryDirectory() as d, patch.object(Client, method, interrupted):
+                code, output, _ = self.invoke('capture', 'record', '--backend', 'simulator', '--samples', '1000000',
+                                              '--seconds', '30', '--output', str(Path(d) / 'capture'))
+            self.assertIs(signal.getsignal(signal.SIGINT), signal.default_int_handler)
+        finally:
+            signal.signal(signal.SIGINT, before)
+        self.assertEqual((code, json.loads(output)['error']['code']), (130, 'interrupted'), output)
+        return reached
+
+    def test_the_first_interrupt_is_not_raised_inside_the_sdk(self):
+        for method in ('open', 'start_capture', 'read_sample'):
+            with self.subTest(method):
+                self.assertEqual(self.interrupted_at(method, 1), [method])
+
+    def test_a_second_interrupt_is_raised(self):
+        self.assertEqual(self.interrupted_at('start_capture', 2), [])
 
     def test_duplicate_result_keys_and_existing_output_are_not_success(self):
         with tempfile.TemporaryDirectory() as d:
