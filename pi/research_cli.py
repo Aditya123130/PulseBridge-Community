@@ -180,12 +180,28 @@ def _capture_window(seconds):
     return window, window + _CAPTURE_MARGIN_S
 
 
+class _StopRequest:
+    """A flag that a signal handler may set at any moment.
+
+    threading.Event.set() takes a lock: a second signal inside it would wait for itself.
+    """
+    _set = False
+
+    def set(self):
+        self._set = True
+
+    def is_set(self):
+        return self._set
+
+
 @contextmanager
-def _first_interrupt_stops(cancelled):
-    """Let the first Ctrl-C ask for a stop; a second one raises KeyboardInterrupt as usual.
+def _interrupts_ask_for_a_stop(stop):
+    """Let every Ctrl-C ask for a stop, and raise none of them as KeyboardInterrupt.
 
     Python can raise KeyboardInterrupt between taking a lock and entering its with block. The
-    lock then stays taken, and closing the client would wait for it without end.
+    lock then stays taken, and closing the client would wait for it without end. Every wait of
+    a recording is bounded or repeated until the writer has ended, so no Ctrl-C is needed to
+    break one. SIGTERM still ends the process at once and leaves a recoverable file.
     """
     if (threading.current_thread() is not threading.main_thread()
             or signal.getsignal(signal.SIGINT) is not signal.default_int_handler):
@@ -193,9 +209,7 @@ def _first_interrupt_stops(cancelled):
         return
 
     def request(number, frame):
-        if cancelled.is_set():
-            signal.default_int_handler(number, frame)
-        cancelled.set()
+        stop.set()
     signal.signal(signal.SIGINT, request)
     try:
         yield
@@ -292,6 +306,7 @@ def _acquire(args, recording, cancelled, *, event_mode=False):
                 print('cleanup_pending: acquisition remains owned', file=sys.stderr)
                 cancelled.set()
                 interrupted = True
+        interrupted = interrupted or cancelled.is_set()
     if failure is not None:
         raise failure
     if event_mode:
@@ -323,8 +338,11 @@ def _run(command, args, cancelled):
             _require(args, 'output')
         if args.session_id is not None and (command != 'events' or not 1 <= len(args.session_id) <= 128):
             raise CommandError('invalid_session_filter')
-        with _first_interrupt_stops(cancelled):
-            result = _acquire(args, command == 'capture', cancelled, event_mode=command == 'events')
+        stop = _StopRequest()
+        with _interrupts_ask_for_a_stop(stop):
+            result = _acquire(args, command == 'capture', stop, event_mode=command == 'events')
+        if stop.is_set():
+            cancelled.set()  # Too late for the recording, but not for publishing its result.
         return result if command == 'capture' else _publish(args, result, cancel_event=cancelled)
     if command == 'capture' and action == 'engines':
         from . import capture_engines
