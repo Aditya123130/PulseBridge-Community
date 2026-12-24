@@ -59,7 +59,7 @@ The amendment is not a retrospective pass of the original requirement. The origi
 | **A4-F4**, `adaptive` at 29.4 %, upper bound 30.4 % | **Not fixed; accepted only as an experimental, unqualified policy.** It does not satisfy the mandatory CPU limit |
 | **A4-R1**, `colocated` can delay a record by up to 17.8 ms when the producer's CPU is busy | **Not fixed; accepted** as a trade-off of an optional policy |
 | A4-F13, the hosted ARM64 job outgrew its 30-minute limit | Corrected by splitting the job; same checks, same limit (section 9) |
-| A4-F14, a test could miss a planted defect | Corrected: the test is stricter (section 9) |
+| A4-F14 and A4-F15, two tests could each miss a planted defect | Corrected: both tests are stricter (section 9) |
 
 The owner accepted the four items on 2026-12-24. **Acceptance is not a fix.** They break no mandatory limit for the default or for `batch:64`.
 Smaller open limits (A4-F1, A4-F5, A4-R2, A4-R4) and the full list: [register](V85_A4_DEFECT_AND_RISK_REGISTER.csv).
@@ -75,7 +75,7 @@ Smaller open limits (A4-F1, A4-F5, A4-R2, A4-R4) and the full list: [register](V
 | `f42f154` | Published before it |
 | `1a7e4892987c917f070d88b6d9c33807908693e5` | Commit points, on the separate local branch `experiment/v8.5-commit-points`; frozen, not merged |
 
-Later commits change documentation, one CI workflow and one test. They change no product code.
+Later commits change documentation, one CI workflow and two tests. They change no product code.
 
 ## 6. Verification
 
@@ -141,6 +141,11 @@ failure. The job is now two jobs, `arm64` and `arm64-native`. Every command is k
 "Python: stop waits for a partial batch". The product passed its tests. The test offered its records while the writer could still be finishing the previous batch; they were
 then written at once, no partial batch existed at the stop, and the test proved nothing. Pausing the writer at that point reproduces the miss. The test now waits until the
 writer holds a record, and catches the defect with and without the pause. No time limit or acceptance limit changed. The failed run stays on record.
+
+**A4-F15, a second one.** On `d1df9f9`, run 51561680519 failed in the same job: "default policy holds the lifecycle record" escaped. That defect holds the first record for up to
+2 ms, and the check saw it only indirectly, so a writer thread that started late hid it. Starting the writer 5 ms late in every second capture reproduces the miss. The check
+now requires that no wait is a held one, in 50 captures, and catches the defect under the same delay. To look for more of these, all 98 planted defects were then run twice
+under CPU contention: 196 of 196 runs detected them. This lowers the risk of another timing-dependent miss; it does not prove that none is left.
 
 The published head must pass all four runs again. Those results belong to that commit and are found under its checks on GitHub; a commit cannot contain its own results.
 No Windows job exists.

@@ -812,6 +812,18 @@ void wake_policies() {
 // Owner decision of 2026-12-24: a host that never calls pb_engine_set_wake gets batches of
 // 16 and a budget of 2 ms, or of the flush interval if that is shorter.
 void wake_default() {
+    // The lifecycle record is never held, so no wait is a held one. A writer that starts later than
+    // the budget would hide a hold (V8.5 A4-F15), so one start is not enough.
+    for (int i = 0; i < 50; ++i) {
+        auto* engine = start(config(open_file("complete-wake-lifecycle-" + std::to_string(i))));
+        const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+        while (status(engine).written != 1) {
+            CHECK(std::chrono::steady_clock::now() < limit);
+            std::this_thread::yield();
+        }
+        CHECK(wake_stats(engine).held_waits == 0);
+        CHECK(finish(engine).complete);
+    }
     const auto shortest_hold = [](const std::string& name, std::uint64_t flush_ns) {
         auto c = config(open_file(name));
         c.flush_interval_ns = flush_ns;
