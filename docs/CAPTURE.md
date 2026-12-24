@@ -107,6 +107,7 @@ its policy from start to stop.
 | `colocated` | One wake per record at less CPU; native engine only | `wake_policy='colocated'` | `colocated` |
 
 Give `batch:64` its budget too: on the native engine 64 records alone still wait at most 2 ms.
+`adaptive` is experimental and not qualified: it does not satisfy the 30 % limit on added CPU.
 The `batch` and `adaptive` policies let records wait up to `wake_budget_s` so that one wake takes several.
 Records are written in the same order to the same file, and the accounting is unchanged.
 The cost is latency: the time from admission to a flush grows from at most the flush

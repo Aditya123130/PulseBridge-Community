@@ -246,10 +246,10 @@ documentation. Rollback is to select another policy; files are identical.
 | A4-F6, A4-F10 (memory) | Corrected, and met again on the final candidate with the new defaults |
 | A4-F3 (Python late starts) | Corrected by the new default |
 | A4-F9 (Windows recovery) | Corrected in `2095c1d` and `0a26226` |
-| V85-D22, A4-F2 (Python p50, and p99.9 without pacing) | **Not corrected.** Every correction tried was rejected on measurement. Known limitations; the plan lists V8.4 latency comparisons as ambitions, not limits |
-| A4-F4 (`adaptive`) | **Not corrected.** Stays experimental and opt-in, outside the policies that meet the 30 % limit |
-| A4-R1 (`colocated`, busy producer) | **Not corrected.** Documented limit of an opt-in policy |
-| Publication and hosted CI | Open: needs the owner's approval |
+| V85-D22, A4-F2 (Python p50, and p99.9 without pacing) | **Not corrected.** Every correction tried was rejected on measurement. Accepted by the owner as known limitations; the plan lists V8.4 latency comparisons as ambitions, not limits |
+| A4-F4 (`adaptive`) | **Not corrected.** Accepted only as an experimental, unqualified policy; it does not satisfy the 30 % limit |
+| A4-R1 (`colocated`, busy producer) | **Not corrected.** Accepted as a trade-off of an optional policy |
+| Publication and hosted CI | Published for hosted CI only; results in the closure report, section 9 |
 | Start of A5 | Open: needs the owner's approval |
 
 Details: [closure report](V85_A4_CLOSURE_REPORT.md).

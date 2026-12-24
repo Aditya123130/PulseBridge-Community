@@ -1,6 +1,6 @@
 # V8.5 stage A4: closure report
 
-Status: **conditional GO, awaiting the owner.** Date: 2026-12-24. Published: **no**. Independent review: **none**.
+Status: **GO recommended if hosted CI is green on the published head** (section 9); the owner makes the final decision. Date: 2026-12-24. Published: yes, development branch only. Independent review: **none**.
 All measurements come from one laptop under WSL2 with a software device. They are exploratory.
 
 ## 1. Final production architecture
@@ -54,12 +54,13 @@ The amendment is not a retrospective pass of the original requirement. The origi
 | A4-F8, flush deadline inside a batch | Corrected in `c8c116c` |
 | A4-F9, Windows refuses good captures | Corrected in `2095c1d` and `0a26226`; [analysis](V85_A4_CAPTURE_CORRECTNESS_AND_DURABILITY.md) |
 | A4-F11, A4-F12, found while making these changes | Corrected; never published |
-| **V85-D22**, Python p50 12 % above V8.4 at 3,000/s | **Outstanding.** No batch size of 4 or more corrects it; p99 and CPU are better than V8.4 |
-| **A4-F2**, Python p99.9 25 % above V8.4 without pacing | **Outstanding.** The correction tried was rejected |
-| **A4-F4**, `adaptive` at 29.4 %, upper bound 30.4 % | **Outstanding.** Experimental policy |
-| **A4-R1**, `colocated` can delay a record by up to 17.8 ms when the producer's CPU is busy | **Outstanding.** Opt-in policy |
+| **V85-D22**, Python p50 12 % above V8.4 at 3,000/s | **Not fixed; accepted.** No batch size of 4 or more corrects it; p99 and CPU are better than V8.4 |
+| **A4-F2**, Python p99.9 25 % above V8.4 without pacing | **Not fixed; accepted,** and kept for later timing and overload investigation. The correction tried was rejected |
+| **A4-F4**, `adaptive` at 29.4 %, upper bound 30.4 % | **Not fixed; accepted only as an experimental, unqualified policy.** It does not satisfy the mandatory CPU limit |
+| **A4-R1**, `colocated` can delay a record by up to 17.8 ms when the producer's CPU is busy | **Not fixed; accepted** as a trade-off of an optional policy |
+| A4-F13, the hosted ARM64 job outgrew its 30-minute limit | Corrected by splitting the job; same checks, same limit (section 9) |
 
-The four outstanding items break no mandatory limit for the default or for `batch:64`. They still need the owner's acceptance.
+The owner accepted the four items on 2026-12-24. **Acceptance is not a fix.** They break no mandatory limit for the default or for `batch:64`.
 Smaller open limits (A4-F1, A4-F5, A4-R2, A4-R4) and the full list: [register](V85_A4_DEFECT_AND_RISK_REGISTER.csv).
 
 ## 5. Commits
@@ -69,10 +70,11 @@ Smaller open limits (A4-F1, A4-F5, A4-R2, A4-R4) and the full list: [register](V
 | `0a2622602a0962f2dc4511a42a4568a96beba68a` | **Final code candidate** |
 | `2095c1d9f6d9fb402d54d84fa7d6980b950bd2e7` | New default; Windows correction |
 | `74a1425`, `c8c116c`, `0fa4bd3`, `f9fdfc8` | Earlier A4 corrections, also unpublished |
-| `f42f154` | Last published commit of the branch |
+| `2a823086b45c064c9a70a2e81a34ab7c9ca33bb7` | First published A4 candidate: the code above plus documents |
+| `f42f154` | Published before it |
 | `1a7e4892987c917f070d88b6d9c33807908693e5` | Commit points, on the separate local branch `experiment/v8.5-commit-points`; frozen, not merged |
 
-The commit that adds this report changes documentation only.
+Later commits change documentation and one CI workflow only, no product or test code.
 
 ## 6. Verification
 
@@ -100,7 +102,7 @@ the three-hour memory run on `74a1425`.
 | Level | State |
 |---|---|
 | Verified locally | The table above: g++, x86-64, Linux under WSL2 |
-| Needs hosted CI | Clang, ARM64, native Linux runners, other Python versions, wheels, firmware build |
+| Hosted CI on `2a82308` | Section 9 |
 | Later qualification | Physical devices, bare metal, power loss, 24 and 72 hours, independent review |
 
 A forced kill ends the process only. **No power-loss test was made.** Windows ran only the recovery tests and is not a qualified platform.
@@ -116,22 +118,35 @@ The implementing agent reviewed its own production changes and found no further 
 - `batch:16` is not the cheapest choice at low rates: it uses 14 % more CPU than `immediate` at 200 records/s.
 - A wake may be cheaper outside WSL2. The order of the policies could then differ.
 - Timing runs used a memory file system. The kill test used ext4.
+- The planted-defect check of the capture engine always compiles with g++, also in the hosted Clang job. The full suite does run with the Clang-built engine.
 - The SHA-256 gain needs x86-64 SHA instructions; other CPUs use the portable code.
 
 ## 9. Hosted CI
 
-The branch is ready to publish. Clang and ARM64 have never built the commits after `f42f154`, so a hosted failure is possible. A Windows job does not exist.
+Results for `2a823086b45c064c9a70a2e81a34ab7c9ca33bb7`:
+
+| Run | Result |
+|---|---|
+| V8.5 development checks, 51549058609 | Success, 17 of 17 jobs: g++ and Clang on x86-64, g++ on ARM64, runtime sanitizers, planted defects, fuzzing |
+| Community verification on push, 51549058762 | Success, 10 jobs; `arm64` and `target-firmware` are skipped on a push and are not counted |
+| Software qualification, 51549105878 | Success, 22 jobs and the summary: Python 3.10 to 3.14, g++ and Clang, ten differential shards, packages for both architectures. Endurance and release staging were not requested |
+| Community verification, full, 51549105716 | **Not green:** 15 jobs passed, `arm64` was cancelled at its 30-minute limit |
+
+**A4-F13, the cancelled job.** Both ARM64 suites (1,641 tests each), the engine sanitizers and the endurance check passed, but ended after 29.9 minutes. The
+last step, which takes about ten seconds, no longer fitted. A4 added 162 tests since the last green run, which took 26 minutes. It is not a hang and not a product
+failure. The job is now two jobs, `arm64` and `arm64-native`. Every command is kept, and each job keeps the 30-minute limit. The cancelled run stays on record.
+
+The published head must pass all four runs again. Those results belong to that commit and are found under its checks on GitHub; a commit cannot contain its own results.
+No Windows job exists.
 
 ## 10. Recommendation
 
-**Conditional GO for closing A4.** Conditions:
-
-1. Hosted CI passes on the published commit.
-2. The owner accepts V85-D22, A4-F2, A4-F4 and A4-R1 as known limitations.
+**GO for closing A4, on one condition:** all four hosted runs pass on the published head. The owner has accepted V85-D22, A4-F2, A4-F4 and A4-R1 as known
+limitations. This is not a release decision and not an independent qualification.
 
 ## 11. Readiness for A5
 
-**Not yet.** A5 stays on hold until both conditions are met and the owner approves its start. No technical obstacle to A5 is known.
+**On hold** until the owner closes A4 and approves the start of A5. No technical obstacle to A5 is known.
 Inputs: [recommendations](V85_A5_A9_RECOMMENDATIONS.md).
 
 ## 12. Research evidence

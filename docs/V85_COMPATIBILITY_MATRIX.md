@@ -44,7 +44,7 @@ with the evidence (`m14-compat/`).
 | | Python engine | Native capture engine | Native data plane | Checked by |
 |---|---|---|---|---|
 | Linux x86-64, Python 3.10–3.14 | yes | yes (g++ or clang++, C++20) | yes | Hosted `verify` on 3.10–3.14; `native-capture` 3.10/g++ and 3.14/clang++; development checks on 3.10 and 3.14 |
-| Linux ARM64 | yes | yes | yes | Hosted `arm64` job and ARM64 wheel build, on native ARM64 runners, manual dispatch. No Raspberry Pi run ([deferred](V85_DEFERRED_QUALIFICATION_HANDOFF.md)) |
+| Linux ARM64 | yes | yes | yes | Hosted `arm64` and `arm64-native` jobs and ARM64 wheel build, on native ARM64 runners, manual dispatch. No Raspberry Pi run ([deferred](V85_DEFERRED_QUALIFICATION_HANDOFF.md)) |
 | macOS, Windows | yes | no: `unsupported_platform` | no: `unsupported_platform` | Loader tests of the reported reason. Not run on those systems |
 | Python 3.9 and older | not supported (`requires-python >=3.10`, as in V8.4) | | | |
 

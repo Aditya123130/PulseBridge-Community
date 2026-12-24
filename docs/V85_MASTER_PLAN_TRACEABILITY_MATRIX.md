@@ -49,7 +49,7 @@ Commits on `development/v8.5-low-latency-architecture`:
 | P3 | M08–M09 | Hosted CI pass at c00667c (runs 50614831634, 50614831588). Performance figures are this-host screens; formal performance on a dedicated host is deferred |
 | P4 | M10–M12 | M10, M12 implemented; M11 partial (per-record join of transport and capture timestamps) |
 | P5 | M13, workloads, docs | M13 implemented (2b8bbef); M15 study run and reported |
-| P6 | M14–M15 | M14 hosted-qualified at 13ec681; M15 implemented. Open: V85-D13 (Low, research harness) and V85-D22 (Python-capture p50, accepted by the owner until stage A4). V85-D18 (p99) showed no regression when re-measured in A0 |
+| P6 | M14–M15 | M14 hosted-qualified at 13ec681; M15 implemented. Open: V85-D13 (Low, research harness) and V85-D22 (Python-capture p50, accepted by the owner, finally on 2026-12-24). V85-D18 (p99) showed no regression when re-measured in A0 |
 | P7 | M16, hosted qualification, release decision | Hosted qualification passed at 13ec681. Superseded by the revised plan: 13ec681 is a checkpoint, not the release candidate ([go/no-go report](V85_FINAL_GO_NO_GO_REPORT.md)) |
 
 ## Revised campaign: stages A0 to A9
@@ -63,7 +63,7 @@ above, and each stage builds on them.
 | A1 | Standalone C++20 runtime and CLI | M03, M04, M07, M08, M12 | Closed: accepted by the owner ([decision](V85_A1_FINAL_GATE_DECISION.md), [traceability](V85_A1_MASTER_PLAN_TRACEABILITY.md)) |
 | A2 | Native serial ingress | M02 | Implemented; at its acceptance gate ([decision](V85_A2_FINAL_GATE_DECISION.md), [traceability](V85_A2_MASTER_PLAN_TRACEABILITY.md)) |
 | A3 | Buffers, pools, queues | M05, M06 | Not started |
-| A4 | Capture performance | M08, M09 | Local work complete; conditional GO awaits the owner and hosted CI ([closure report](V85_A4_CLOSURE_REPORT.md)). Plan amendment of 2026-12-24: the 30 % CPU limit covers `batch:16`, `batch:64` and `colocated`; `immediate` is a documented exception |
+| A4 | Capture performance | M08, M09 | Work complete; limitations accepted by the owner; GO if hosted CI is green ([closure report](V85_A4_CLOSURE_REPORT.md)). Plan amendment of 2026-12-24: the 30 % CPU limit covers `batch:16`, `batch:64` and `colocated`; `immediate` is a documented exception |
 | A5 | T0 to T5 timing, overload, E1 | M11, M12 | Not started |
 | A6 | SDK, CLI, distribution | M10, M16 | Not started |
 | A7 | Studio | M13 | Not started |
