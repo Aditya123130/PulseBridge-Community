@@ -9,6 +9,9 @@ unpublished candidates or corrective work folded into a later release. See
 - Fix flushing under the `batch` and `adaptive` capture policies in both engines: a flush
   deadline that passed while a batch was waiting flushed only its first record. It now
   flushes the whole batch. No API, default or format change.
+- Fix memory growth in a process that opens and closes clients: the native data plane of a
+  closed client was kept until Python's garbage collector ran, which is rare. It is now
+  freed when the client is released. No API, default or format change.
 - Fix two causes of memory growth in a process that repeats captures or connections: the
   native engine returns its capture buffers to the system when a capture ends, and an
   opened client no longer leaves a named logger behind. No API, default or format change.

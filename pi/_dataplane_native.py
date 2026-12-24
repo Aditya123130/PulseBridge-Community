@@ -135,17 +135,21 @@ class _Plane:
 
 
 class _WindowView:
-    """Read-only RingWindow view: len() is cached, values are copied on demand."""
-    __slots__ = ('_analyzer', '_index')
+    """Read-only RingWindow view: len() is cached, values are copied on demand.
 
-    def __init__(self, analyzer, index):
-        self._analyzer, self._index = analyzer, index
+    It holds the plane, not the analyzer: a cycle would keep a closed client's
+    native memory until the garbage collector runs.
+    """
+    __slots__ = ('_plane', '_lengths', '_index')
+
+    def __init__(self, plane, lengths, index):
+        self._plane, self._lengths, self._index = plane, lengths, index
 
     def __len__(self):
-        return self._analyzer._lengths[self._index]
+        return self._lengths[self._index]
 
     def _ppm(self):
-        plane = self._analyzer._plane
+        plane = self._plane
         out = (c_int32 * WINDOW)()
         count = plane.library.window_values(plane.handle, self._index, out, WINDOW)
         return list(out[:count])
@@ -162,11 +166,10 @@ class _WindowView:
 
     def append(self, value):
         """RingWindow.append: stores round(value * 10000), within the protocol range."""
-        analyzer = self._analyzer
-        plane = analyzer._plane
+        plane = self._plane
         if plane.library.window_append(plane.handle, self._index, round(value * 10000)):
             raise ValueError('window value outside the protocol range')
-        analyzer._lengths[self._index] = plane.library.window_length(plane.handle, self._index)
+        self._lengths[self._index] = plane.library.window_length(plane.handle, self._index)
 
     def statistics(self):
         """RingWindow.statistics, from the same exact integer sums."""
@@ -190,7 +193,7 @@ class NativeAnalyzer:
         ready = 100 if self.source.startswith('Imported:') else WINDOW
         self._plane = _Plane(library, float(self.threshold), ready)
         self._lengths = [0] * len(SYMBOLS)
-        self.windows = {name: _WindowView(self, i) for i, name in enumerate(SYMBOLS)}
+        self.windows = {name: _WindowView(self._plane, self._lengths, i) for i, name in enumerate(SYMBOLS)}
         for index, name in enumerate(SYMBOLS):
             for ppm in reference.windows[name].values:
                 if library.window_append(self._plane.handle, index, ppm):
