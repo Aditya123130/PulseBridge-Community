@@ -4,6 +4,7 @@
     python tools/runtime_checks.py --only sanitizers --out DIR [--rounds 60]
     python tools/runtime_checks.py --only defects --out DIR
     python tools/runtime_checks.py --only serial-defects --out DIR
+    python tools/runtime_checks.py --only sdk-defects --out DIR
 
 sanitizers: builds the runtime, its C++ check and the C consumer with ASan+UBSan
 and with TSan. Each build must first report a planted fault of its kind (positive
@@ -14,7 +15,8 @@ defects: each planted defect is one exact replacement in a temporary copy of
 native/. The Python tests or the C++ check must fail for every one, and both must
 pass for the unchanged copy. A defect whose site is not unique, or that does not
 build, fails the check: it would otherwise prove nothing. serial-defects does the
-same for the serial transport and the serial tests, with an unchanged device.
+same for the serial transport and the serial tests, with an unchanged device, and
+sdk-defects for the C++ header, tested by tests/native/sdk_check.cpp.
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -56,8 +58,8 @@ DEFECTS = {
     'admit_after_stop': ('runtime.cpp', ' || state_ != PB_RT_RUNNING) {', ') {'),
     'reason_replaced': ('runtime.cpp', 'if (reason_ == PB_RT_REASON_NONE) reason_ = cancel', 'reason_ = cancel'),
     'cancel_keeps_queue': ('runtime.cpp', '    if (cancel_requested_) queue_.discard();\n', ''),
-    'cancel_after_stop_ignored': ('runtime.cpp', '        capture_.request_stop(true);\n        queue_.discard();\n', ''),
-    'file_left_behind': ('runtime.cpp', '        created.abandon(config_.capture_path);\n', ''),
+    'cancel_after_stop_ignored': ('runtime.cpp', '        capture_->request_stop(true);\n        queue_.discard();\n', ''),
+    'file_left_behind': ('runtime.cpp', '        if (created != nullptr) created->abandon();\n        return {};\n', '        return {};\n'),
     'stop_not_signalled': ('runtime.cpp', '    stop_.signal();\n', ''),
     'index_from_zero': ('runtime.cpp', 'sample.index = ++samples_;', 'sample.index = samples_++;'),
     'start_reports_wrong_code': ('runtime.cpp', 'outcome == PB_RT_CANCELLED ? ECANCELED : EIO', 'EIO'),
@@ -86,8 +88,8 @@ DEFECTS = {
     'a5_t1_is_the_read': ('session.cpp', 'out.validated_ns = r.analysis_start_ns;', 'out.validated_ns = s.received_ns;'),
     'a5_negative_stage_recorded': ('observability.h', '    if (to < from) {\n', '    if (false) {\n'),
     'a5_negative_exchange_recorded': ('observability.h', 'if (to < from) ++anomalies;', 'if (false) ++anomalies;'),
-    'a5_refused_sample_has_t3': ('runtime.cpp', '        if (capture_.offer(sample, transport_->source())) {',
-                                 '        if (capture_.offer(sample, transport_->source()) || true) {'),
+    'a5_refused_sample_has_t3': ('runtime.cpp', '        if (capture_->offer(sample, transport_->source())) {',
+                                 '        if (capture_->offer(sample, transport_->source()) || true) {'),
     'a5_wrong_stage': ('runtime.cpp', 'record_stage(o.process, e.validated_ns,', 'record_stage(o.process, e.sample.received_ns,'),
     'a5_epoch_zero': ('session.cpp', '    epoch_ = 1;\n', ''),
     'a5_frames_not_counted': ('session.cpp', '        out.frames += r.frames;\n', ''),
@@ -95,7 +97,35 @@ DEFECTS = {
     'a5_observe_size_unchecked': ('c_api.cpp', 'pb_rt_observation* out, size_t size) noexcept {\n    if (runtime == nullptr || '
                                   'out == nullptr || size != sizeof *out)',
                                   'pb_rt_observation* out, size_t) noexcept {\n    if (runtime == nullptr || out == nullptr)'),
-    'output_error_hidden': ('main.cpp', 'std::fflush(stdout) != 0 || !output_ok', 'false'),
+    # A6: captures of a running session, and batch reads.
+    'a6_live_file_left_behind': ('runtime.cpp', '    if (late) created->abandon();\n', '    static_cast<void>(late);\n'),
+    'a6_live_replaces_writer': ('runtime.cpp', 'capture_starting_ || capture_->status().writer_alive != 0', 'capture_starting_'),
+    'a6_two_live_starts': ('runtime.cpp', 'if (capture_starting_ || ', 'if ('),
+    'a6_destroy_during_live_start': ('runtime.cpp', ' && !capture_starting_;', ';'),
+    'a6_live_starts_after_stop': ('runtime.cpp', '        if (state_ == PB_RT_RUNNING) {\n            capture_.swap(created);',
+                                  '        if (state_ >= PB_RT_RUNNING) {\n            capture_.swap(created);'),
+    'a6_host_cancel_is_loss': ('runtime.cpp', 'if (capture_cancelled_ && capture', 'if (false && capture'),
+    'a6_live_end_not_reset': ('runtime.cpp', 'capture_ended_ = capture_cancelled_ = false;', ''),
+    'a6_live_stop_cancels': ('runtime.cpp', '    capture_->request_stop(cancel);\n', '    capture_->request_stop(true);\n'),
+    'a6_capture_size_unchecked': ('c_api.cpp', 'size != sizeof *capture || ', 'size == 0 || '),
+    'a6_batch_ignores_wanted': ('runtime.cpp', 'queue_.size() >= wanted || state_', 'queue_.size() >= 1 || state_'),
+    'a6_wake_up_taken': ('runtime.cpp', 'if (reader->woken || queue_.size() < reader->wanted) continue;',
+                         'if (reader->woken) continue;'),
+    'a6_stop_does_not_wake_readers': ('runtime.cpp', '    if (cancel_requested_) queue_.discard();\n    changed_.notify_all();\n    wake_readers();\n',
+                                      '    if (cancel_requested_) queue_.discard();\n    changed_.notify_all();\n'),
+    'a6_wanted_above_capacity': ('runtime.cpp', '    if (wanted > queue_.capacity()) return EINVAL;', ''),
+    'a6_queue_wrap_lost': ('sample_queue.h', '        std::copy_n(slots_.data(), count - first, out + first);\n', ''),
+    'output_error_hidden': ('main.cpp', 'if (std::fflush(stdout) == 0 && ok) return', 'if (std::fflush(stdout) == 0 || ok || true) return'),
+    # The commands of the program (V8.5 A6).
+    'cli_doctor_hides_a_failure': ('main.cpp', 'passed ? kComplete : kFailed;', 'passed ? kComplete : kComplete;'),
+    'cli_doctor_ignores_the_port': ('main.cpp', '    if (options.config.transport == PB_RT_TRANSPORT_SERIAL) {\n', '    if (false) {\n'),
+    'cli_doctor_leaves_files': ('main.cpp', '    ::unlink(file.c_str());\n', ''),
+    'cli_config_not_validated': ('main.cpp', '    const Options options = parse(argc, argv);\n',
+                                 '    const Options options = parse(argc, argv);\n    if (options.command == Command::config) return show_config(options.config);\n'),
+    'cli_capability_claimed': ('main.cpp', '(pb_rt_capabilities() & bit) != 0', 'bit != 0'),
+    'cli_demo_unpaced': ('main.cpp', '{PB_RT_WORKLOAD_PERIODIC, 0, 100\'000\'000, 0, 0, nullptr, 0}', '{}'),
+    'cli_path_unescaped': ('main.cpp', 'value != nullptr && pb::append_string(quoted, value) ? quoted : "null"',
+                           'value != nullptr ? (quoted = std::string("\\"") + value + "\\"") : "null"'),
     'second_signal_ignored': ('main.cpp', 'pb_rt_request_stop(runtime, stops++ != 0);',
                               'if (stops++ == 0) pb_rt_request_stop(runtime, 0);'),
 }
@@ -168,7 +198,8 @@ CONTROLS = {
     'undefined': ('c_api.cpp', '    runtime->runtime.status(*out);\n',
                   '    runtime->runtime.status(*out);\n    volatile int n = 0x7fffffff;\n    n = n + 1;\n',
                   'signed integer overflow'),
-    'thread': ('runtime.cpp', '    const Lock lock(mutex_);\n    out.state = state_;', '    out.state = state_;', 'data race'),
+    'thread': ('runtime.cpp', '    const Lock lock(mutex_);\n    const auto& capture_id =', '    const auto& capture_id =',
+               'data race'),
 }
 
 
@@ -285,6 +316,75 @@ def serial_defects(out, rounds):
     return defects(out, rounds, serial=True)
 
 
+# The C++ SDK: a changed header, the unchanged library and tests/native/sdk_check.cpp.
+SDK_DEFECTS = {
+    'sdk_destructor_leaks': ('if (pb_rt_destroy(runtime) == 0) return;  // Never started, or already ended.', 'return;'),
+    'sdk_destructor_stops_without_cancel_or_free': ('.count()) == 0) pb_rt_destroy(runtime);', '.count()) == 0) {}'),
+    'sdk_timeout_is_the_end': ('if (error == ETIMEDOUT) return {{}, ReadState::timeout};', 'if (error == ETIMEDOUT) return {};'),
+    'sdk_end_is_an_exception': ('        if (error == ENODATA) return {{}, ReadState::ended};\n', ''),
+    'sdk_whole_buffer_returned': ('return {buffer.first(count), ReadState::ready};', 'return {buffer, ReadState::ready};'),
+    'sdk_wanted_ignored': ('wanted, timeout.count(), &count);', 'wanted != 0, timeout.count(), &count);'),
+    'sdk_error_reason_lost': ('throw SessionError(s.os_error != 0 ? static_cast<int>(s.os_error) : error, s.reason);',
+                              'throw SessionError(error, s.reason);'),
+    'sdk_negative_time_accepted': ('d.count() < 0 ? std::numeric_limits<std::uint64_t>::max()', 'd.count() < 0 ? 1u'),
+    'sdk_stop_cancels_capture': ('detail::check(pb_rt_capture_stop(runtime_.get(), 0)', 'detail::check(pb_rt_capture_stop(runtime_.get(), 1)'),
+    'sdk_capture_errors_hidden': ('detail::check(pb_rt_capture_start(runtime_.get(), &view, sizeof view), "pb_rt_capture_start");',
+                                  '(void)pb_rt_capture_start(runtime_.get(), &view, sizeof view);'),
+    'sdk_capture_not_passed': ('        if (capture_) out.capture = capture_->view();\n', ''),
+    'sdk_events_from_the_start': ('pb_rt_events(runtime_.get(), after,', 'pb_rt_events(runtime_.get(), after * 0,'),
+    'sdk_wait_never_ends': ('        if (error == ETIMEDOUT) return false;\n        detail::check(error, what);\n        return true;',
+                            '        if (error == ETIMEDOUT) return false;\n        detail::check(error, what);\n        return false;'),
+}
+
+
+def build_sdk_check(output, include, library, sanitize=None):
+    flags = [] if sanitize is None else [f'-fsanitize={sanitize}', '-fno-omit-frame-pointer', '-g']
+    subprocess.run([*fixture.builder().compiler(), '-std=c++20', '-O1', '-Wall', '-Wextra', '-pthread', *flags, f'-I{include}',
+                    str(ROOT / 'tests/native/sdk_check.cpp'), str(library), f'-Wl,-rpath,{Path(library).resolve().parent}',
+                    '-o', str(output)], check=True, capture_output=True)
+    return output
+
+
+def sdk_defects(out, _rounds):
+    module = fixture.builder()
+    with tempfile.TemporaryDirectory(prefix='pulsebridge-sdk-defects-') as scratch:
+        library, _ = module.build_runtime(Path(scratch) / 'lib')
+
+        def one(name):
+            directory = work(scratch, name)
+            module.install_headers(directory / 'include')
+            header = directory / 'include/pulsebridge.hpp'
+            text = header.read_text()
+            if name != 'unchanged':
+                old, new = SDK_DEFECTS[name]
+                if text.count(old) != 1:
+                    return name, dict(outcome='site_not_unique', detected=False)
+                header.write_text(text.replace(old, new))
+            try:
+                program = build_sdk_check(directory / 'check', directory / 'include', library)
+            except subprocess.CalledProcessError:
+                return name, dict(outcome='build_failed', detected=False)
+            end, text = run([program, work(directory, 'work')], timeout=30)
+            print(name, end, (text.strip().splitlines() or [''])[-1], flush=True)
+            return name, dict(outcome='survived' if end == 0 else 'detected', detected=end != 0,
+                              failing_tests=[f'{end}: {text.strip()[-300:]}'] if end != 0 else [])
+        with ThreadPoolExecutor(WORKERS) as pool:
+            results = dict(pool.map(one, ['unchanged', *(name for name in SDK_DEFECTS if SELECTED in name)]))
+    baseline = results.pop('unchanged')
+    return dict(unchanged_passes=baseline['outcome'] == 'survived', unchanged=baseline, defects=results,
+                passed=baseline['outcome'] == 'survived' and all(r['detected'] for r in results.values()))
+
+
+def misplaced():
+    """Planted changes whose place in the source is missing or not unique: they would test nothing."""
+    def count(path, old):
+        return (ROOT / 'native' / path).read_text().count(old)
+    sites = {name: count(f'runtime/{file}', old) for group in (DEFECTS, SERIAL_DEFECTS) for name, (file, old, _) in group.items()}
+    sites.update({f'control_{name}': count(f'runtime/{file}', old) for name, (file, old, _, _) in CONTROLS.items()})
+    sites.update({name: count('pulsebridge.hpp', old) for name, (old, _) in SDK_DEFECTS.items()})
+    return sorted(name for name, number in sites.items() if number != 1)
+
+
 # Sanitizers.
 OPTIONS = dict(ASAN_OPTIONS='halt_on_error=1', UBSAN_OPTIONS='halt_on_error=1:print_stacktrace=1',
                TSAN_OPTIONS='halt_on_error=1:second_deadlock_stack=1')
@@ -320,12 +420,14 @@ def sanitizer(sanitize, out, scratch, rounds):
     allocation = fixture.build_runtime_check(build / 'allocation_check', sanitize=sanitize, name='allocation_check')
     module.build_device(build, sanitize=sanitize)
     consumer = fixture.build_consumer(build / 'consumer', library, sanitize=sanitize)
+    sdk = build_sdk_check(build / 'sdk_check', ROOT / 'native', library, sanitize)
     capture = work(scratch, f'{name}-program') / 'capture'
     commands = dict(check=[check, work(scratch, f'{name}-check'), rounds],
                     serial=[serial, work(scratch, f'{name}-serial'), rounds],
                     serial_differential=[serial, '--differential', 1, 200],
                     allocation=[allocation, work(scratch, f'{name}-allocation')],
                     consumer=[consumer, work(scratch, f'{name}-consumer')],
+                    sdk=[sdk, work(scratch, f'{name}-sdk')], doctor=[program, 'doctor'],
                     # Both queues hold the whole session: a slow machine must not end the capture by its limit.
                     program=[program, '--events', 3000, '--samples', '--queue', 4096, '--capture-queue', 4096,
                              '--capture', capture, '--drop-every', 1000, '--timeout-ms', 5])
@@ -362,7 +464,7 @@ def sanitizers(out, rounds):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('--only', choices=('sanitizers', 'defects', 'serial-defects'), required=True)
+    parser.add_argument('--only', choices=('sanitizers', 'defects', 'serial-defects', 'sdk-defects'), required=True)
     parser.add_argument('--out', type=Path, required=True)
     parser.add_argument('--rounds', type=int, default=60, help='rounds of the repeated and concurrent sections')
     parser.add_argument('--select', default='', help='only the planted defects whose name contains this text')
@@ -372,7 +474,7 @@ def main():
     if not sys.platform.startswith('linux'):
         raise SystemExit('the runtime checks need Linux')
     args.out.mkdir(parents=True, exist_ok=True)
-    checks = {'sanitizers': sanitizers, 'defects': defects, 'serial-defects': serial_defects}
+    checks = {'sanitizers': sanitizers, 'defects': defects, 'serial-defects': serial_defects, 'sdk-defects': sdk_defects}
     result = checks[args.only](args.out.resolve(), args.rounds)
     result.update(check=args.only, compiler=shlex.join(fixture.builder().compiler()), machine=platform.machine())
     text = json.dumps(result, indent=2, sort_keys=True)

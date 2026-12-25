@@ -122,7 +122,7 @@ class RuntimeCase(unittest.TestCase):
 class ABITests(RuntimeCase):
     def test_versions_capabilities_and_defaults(self):
         self.assertEqual(self.lib.pb_rt_abi_version(), 1)
-        self.assertEqual(self.lib.pb_rt_capabilities(), 0b11011)  # Serial, capture, synthetic, schedule: no replay.
+        self.assertEqual(self.lib.pb_rt_capabilities(), 0b1111011)  # Everything but replay.
         if not PREBUILT:
             self.assertEqual(self.lib.pb_rt_software_version().decode(), __version__)
         config, capture = default_config(), CaptureConfig()
@@ -161,7 +161,7 @@ class ABITests(RuntimeCase):
         symbols = subprocess.run(['nm', '-D', '--defined-only', fixture.runtime_paths()[0]], capture_output=True,
                                  text=True, check=True).stdout
         exported = {line.split()[-1].split('@')[0] for line in symbols.splitlines()}
-        self.assertEqual(len(declared), 15)
+        self.assertEqual(len(declared), 20)
         self.assertEqual(exported, declared)
 
     def test_library_and_program_depend_on_the_c_library_only(self):
@@ -307,6 +307,24 @@ class LifecycleTests(RuntimeCase):
             self.assertEqual([row.index for row in rows], list(range(1, 8)))
             self.assertEqual(session.event_names().count('first_drop'), 1)
 
+    def test_a_batch_read_waits_for_the_wanted_samples(self):
+        schedule = (ctypes.c_uint64 * 11)(*[0] * 10, 3600 * SECOND)  # Ten at once, then nothing.
+        with Session(default_config(sample_capacity=16, workload=dict(kind=3, schedule_ns=schedule,
+                                                                      schedule_length=11))) as session:
+            self.assertEqual(session.start(), 0)
+            rc, rows = session.read(capacity=8, wanted=6)
+            self.assertEqual(rc, 0)
+            self.assertTrue(6 <= len(rows) <= 8, len(rows))
+            begin = time.monotonic()
+            rc, rest = session.read(capacity=16, wanted=16, timeout_ns=30_000_000)
+            self.assertGreaterEqual(time.monotonic() - begin, .03)
+            self.assertEqual((rc, [row.index for row in [*rows, *rest]]), (0, list(range(1, 11))))
+            self.assertEqual(session.read(wanted=2, timeout_ns=1_000_000), (errno.ETIMEDOUT, []))
+            for capacity, wanted in ((4, 5), (4, 0), (32, 17)):
+                self.assertEqual(session.read(capacity=capacity, wanted=wanted, timeout_ns=0)[0], errno.EINVAL)
+            self.assertEqual(session.stop(), 0)
+            self.assertEqual(session.read(capacity=16, wanted=16), (errno.ENODATA, []))
+
     def test_identities_are_random_unless_given(self):
         given = dict(session_id=SESSION.encode(), nonce=7)
         with Session(default_config(**given)) as session:
@@ -326,7 +344,7 @@ class LifecycleTests(RuntimeCase):
         work.mkdir()
         done = subprocess.run([program, work, '60'], capture_output=True, text=True, timeout=300)
         self.assertEqual((done.returncode, done.stderr), (0, ''), done.stdout)
-        self.assertEqual(done.stdout.count('\nok '), 12, done.stdout)
+        self.assertEqual(done.stdout.count('\nok '), 19, done.stdout)
 
     @unittest.skipIf(PREBUILT, 'tools/runtime_checks.py runs this program in the sanitizer builds')
     def test_runtime_threads_do_not_allocate_while_capturing(self):
@@ -400,6 +418,58 @@ class ConformanceTests(RuntimeCase):
                 request_started_ns=row.request_started_ns, received_ns=row.received_ns,
                 classified_ns=row.classified_ns, nonce=99))
         self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+
+    def test_live_captures_are_python_captures(self):
+        # Two captures of one session: each holds exactly the samples between its start and its stop.
+        workload = dict(kind=1, interval_ns=200_000)
+        config = default_config(sample_capacity=65536, workload=workload, session_id=SESSION.encode())
+        found, seen = [], {}
+        with Session(config) as session:
+            self.assertEqual(session.start(), 0)
+            self.assertEqual(session.capture_status().offered, 0)
+            for call in (session.capture_stop, session.capture_wait):
+                self.assertEqual(call(), errno.EPERM)
+            for number in range(2):
+                path = self.directory / f'live-{number}.jsonl'
+                before = session.status().samples
+                self.assertEqual(session.capture_start(path, capture_id=CAPTURE.encode() if number else None), 0)
+                started = session.status()
+                self.assertEqual(self.name(4, started.capture_state), 'recording')
+                self.assertEqual(session.capture_start(self.directory / 'busy.jsonl'), errno.EBUSY)
+                while session.status().samples < started.samples + 200:
+                    time.sleep(.001)
+                stopping = session.status().samples
+                self.assertEqual(session.capture_stop(), 0)
+                stopped = session.status().samples
+                self.assertEqual(session.capture_wait(), 0)
+                status = session.capture_status()
+                self.assertEqual((status.writer_alive, status.primary_error), (0, 0))
+                self.assertEqual(self.name(4, session.status().capture_state), 'complete')
+                found.append((path, before, started.samples, stopping, stopped, status.written, started.capture_id))
+                self.assertEqual(session.status().state, 1)
+            self.assertEqual(session.capture_start(path), errno.EEXIST)
+            self.assertEqual(session.capture_start(self.directory / 'no' / 'where'), errno.ENOENT)
+            self.assertFalse((self.directory / 'busy.jsonl').exists())
+            self.assertEqual(session.stop(), 0)
+            self.assertEqual(session.capture_start(self.directory / 'late.jsonl'), errno.EPERM)
+            seen = {row.index: row for row in session.read_all()[1]}
+            self.assertEqual(session.wait(), 0)
+            self.assertEqual(self.name(2, session.status().outcome), 'complete')
+            self.assertEqual(session.event_names().count('capture_started'), 2)
+            self.assertEqual(session.event_names().count('capture_ended'), 2)
+        for path, before, started, stopping, stopped, written, capture_id in found:
+            reader = CaptureReader(path)
+            self.assertTrue(reader.verify().complete)
+            records = list(reader.records())
+            samples = [record.payload for record in records if record.kind == 'sample']
+            indices = [payload['index'] for payload in samples]
+            self.assertEqual(len(records), written)
+            self.assertEqual(indices, list(range(indices[0], indices[-1] + 1)))
+            self.assertTrue(before < indices[0] <= started + 1 and stopping <= indices[-1] <= stopped, (indices[0], indices[-1]))
+            for payload in samples:
+                self.assertEqual(payload['classified_ns'], seen[payload['index']].classified_ns)
+        self.assertEqual(found[1][-1].decode(), CAPTURE)
+        self.assertNotEqual(found[0][-1].decode(), CAPTURE)
 
     def test_a_dangling_link_is_not_followed(self):
         target, link = self.directory / 'target', self.directory / 'link'
@@ -591,9 +661,88 @@ class ProgramTests(RuntimeCase):
         source = (ROOT / 'native/runtime/main.cpp').read_text()
         options = set(re.findall(r'name == "(--[\w-]+)"', source))
         self.assertGreater(len(options), 25)
+        commands = re.findall(r'if \(name == "(\w+)"\) return Command::', source)
+        self.assertEqual(commands, re.findall(r'^  ([a-z]+)(?: [A-Z]+)?  +\S', done.stdout.split('\ndemo,')[0], re.M))
         self.assertEqual(options, set(re.findall(r'(?<!\w)--[a-z][\w-]*', done.stdout)))
         done = subprocess.run([self.program, '--version'], capture_output=True, text=True, timeout=60)
         self.assertRegex(done.stdout, r'^pulsebridge-runtime \S+ \(ABI 1\)\n$')
+
+    def run_command(self, *arguments):
+        done = subprocess.run([self.program, *map(str, arguments)], capture_output=True, text=True, timeout=120,
+                              env=self.environment())
+        return done.returncode, done.stdout.splitlines(), done.stderr
+
+    def test_version_and_capabilities(self):
+        code, lines, errors = self.run_command('version', '--json')
+        report = json.loads(lines[0])
+        self.assertEqual((code, errors, report['abi_version'], report['software_version']),
+                         (0, '', 1, self.lib.pb_rt_software_version().decode()))
+        self.assertEqual(report['capabilities'],
+                         ['serial', 'capture', 'synthetic', 'schedule', 'live_capture', 'batch_read'])
+        code, lines, _ = self.run_command('version')
+        self.assertEqual((code, lines[1]), (0, 'capabilities: ' + ', '.join(report['capabilities'])))
+
+    def test_demo_prints_text_or_json(self):
+        code, lines, errors = self.run_command('demo', '--events', 3)
+        self.assertEqual((code, errors, len(lines)), (0, '', 4))
+        self.assertIn('RELIANCE', lines[0])
+        self.assertRegex(lines[3], r'^complete \(event_limit\): 3 samples from software_fixture in .*, 0 timeouts, 0 dropped$')
+        code, lines, _ = self.run_command('demo', '--events', 3, '--json')
+        rows = [json.loads(line) for line in lines]
+        self.assertEqual([row['kind'] for row in rows], ['sample'] * 3 + ['summary'])
+        self.assertGreaterEqual(rows[2]['due_ns'] - rows[0]['due_ns'], 200_000_000)  # 100 ms apart.
+        self.assertEqual(len(self.run_command('demo', '--events', 3, '--quiet')[1]), 1)
+
+    def test_capture_records_a_session(self):
+        path = self.directory / 'capture.jsonl'
+        code, lines, errors = self.run_command('capture', path, '--events', 5, '--periodic', 1000)
+        self.assertEqual((code, errors, len(lines)), (0, '', 2))
+        self.assertEqual(lines[1], 'capture complete: 6 of 6 records written, error none')
+        self.assertTrue(CaptureReader(path).verify().complete)
+        self.assertEqual(self.run_command('capture', path, '--events', 5)[0], 4)  # Never replaced.
+        self.assertTrue(CaptureReader(path).verify().complete)
+
+    def test_config_shows_what_would_run_and_runs_nothing(self):
+        path = self.directory / 'not "created" \u00e9'
+        code, lines, errors = self.run_command('config', '--capture', path, '--workload', 'burst', '--events', 7,
+                                               '--wake', 'colocated', '--fsync', '--seed', 9)
+        report = json.loads(lines[0])
+        self.assertEqual((code, errors, len(lines)), (0, '', 1))
+        self.assertEqual((report['kind'], report['transport'], report['max_events'], report['sample_capacity'],
+                          report['workload']['kind'], report['synthetic']['seed'], report['session_id']),
+                         ('config', 'synthetic', 7, 256, 'burst', 9, None))
+        self.assertEqual((report['capture']['path'], report['capture']['wake_policy'], report['capture']['fsync']),
+                         (str(path), 'colocated', True))
+        self.assertFalse(path.exists())
+        code, lines, _ = self.run_command('config', '--port', '/dev/no-such-port')  # Not opened.
+        report = json.loads(lines[0])
+        self.assertEqual((code, report['transport'], report['serial']['baud'], report['capture']), (0, 'serial', 460800, None))
+        self.assertEqual(self.run_command('config', '--queue', 0)[:2], (2, []))
+
+    def test_doctor(self):
+        code, lines, errors = self.run_command('doctor')
+        self.assertEqual((code, errors, [line.split()[0] for line in lines]), (0, '', ['ok'] * 3))
+        code, lines, _ = self.run_command('doctor', '--json', '--port', '/dev/no-such-port')
+        report = json.loads(lines[0])
+        self.assertEqual((code, report['passed'], [check['passed'] for check in report['checks']]),
+                         (4, False, [True, True, True, False]))
+        self.assertIn('open_failed', report['checks'][3]['detail'])
+        temporary = self.directory / 'temporary'
+        temporary.mkdir()
+        for directory, code in ((temporary, 0), (self.directory / 'missing', 4)):
+            done = subprocess.run([self.program, 'doctor'], env=dict(self.environment(), TMPDIR=str(directory)),
+                                  capture_output=True, text=True, timeout=60)
+            self.assertEqual(done.returncode, code, done.stdout)
+        self.assertEqual(list(temporary.iterdir()), [])
+
+    def test_usage_errors_of_commands(self):
+        for arguments in (['nope'], [''], ['connect'], ['connect', '--json'], ['capture'], ['capture', ''],
+                          ['demo', '--port', '/dev/x'], ['version', '--events', '1'], ['doctor', '--events', '1'],
+                          ['connect', 'relative'], ['connect', '/dev/x', '--seed', '1'], ['demo', 'demo']):
+            with self.subTest(arguments=arguments):
+                code, lines, errors = self.run_command(*arguments)
+                self.assertEqual((code, lines), (2, []))
+                self.assertTrue(errors.startswith('pulsebridge-runtime: '))
 
     def signalled(self, *arguments, signals):
         process = subprocess.Popen([self.program, *map(str, arguments)], stdout=subprocess.PIPE, text=True,
@@ -688,12 +837,18 @@ class BuildAndCoexistenceTests(RuntimeCase):
         self.assertEqual(results[0], results[1])
         self.assertEqual(results[0], [path.read_bytes() for path in fixture.runtime_paths()])
 
-    def test_the_python_package_does_not_use_the_runtime(self):
-        # A1 changes no default: no module of the package names the runtime library or its ABI.
-        for path in sorted((ROOT / 'pi').rglob('*.py')) + [ROOT / 'setup.py']:
-            text = path.read_text(encoding='utf-8')
-            self.assertNotIn('pulsebridge_runtime', text, path)
-            self.assertNotIn('pb_rt_', text, path)
+    def test_the_python_package_uses_the_runtime_only_on_request(self):
+        # A6: one module binds the library, and nothing loads it before engine="native" or
+        # session_engines() asks for it.
+        users = [path.name for path in sorted((ROOT / 'pi').rglob('*.py'))
+                 if 'pulsebridge_runtime' in path.read_text(encoding='utf-8')]
+        self.assertEqual(users, ['_runtime_native.py'])
+        code = ("import pi, sys\n"
+                "with pi.Client(pi.ClientConfig(backend='simulator', profile='fast')) as client:\n"
+                "    client.read_sample()\n"
+                "print(client.engine, 'pulsebridge_runtime' in open('/proc/self/maps').read())\n")
+        result = subprocess.run([sys.executable, '-c', code], cwd=ROOT, capture_output=True, text=True, timeout=60)
+        self.assertEqual((result.stdout, result.stderr), ('python False\n', ''))
 
     def test_the_runtime_leaves_the_qualified_engines_unchanged(self):
         # The runtime compiles the same sources that the capture and data plane libraries are built from.
@@ -721,14 +876,27 @@ class LifecycleModelTests(unittest.TestCase):
                                      {'complete', 'cancelled', 'failed'} | ({'incomplete'} if capture else set()))
                     self.assertEqual(len(result['state_changes']), len(self.model.TABLE))
 
+    def test_rules_hold_with_captures_of_a_running_session(self):
+        for samples, capture, lives in ((2, False, 1), (1, False, 2), (2, True, 1)):
+            with self.subTest(samples=samples, capture=capture, lives=lives):
+                result = self.model.explore(dict(samples=samples, capture=capture, lives=lives))
+                self.assertEqual(result['violations'], [])
+                self.assertEqual(set(result['outcomes']), {'complete', 'cancelled', 'failed', 'incomplete'})
+
     def test_every_planted_defect_is_found(self):
         expected = dict(run_after_stop='start', start_twice='start', admit_after_stop='admission', reason_replaced='reason',
                         cancel_while_finalizing='finality', finalize_with_pending='finality',
                         discard_not_counted='accounting', file_left_behind='file', start_never_returns='progress',
-                        destroy_while_running='destroy', failure_reported_complete='outcome')
-        controls = self.model.controls(dict(samples=2, capture=True))
+                        destroy_while_running='destroy', failure_reported_complete='outcome',
+                        live_replaces_writer='live', live_starts_after_stop='live', live_destroy_while_creating='destroy',
+                        live_file_left='file', live_cancel_is_loss='outcome')
+        controls = self.model.controls(dict(samples=1, capture=True, lives=1))
         self.assertEqual({name: control['rule'] and control['rule'].split(':')[0] for name, control in controls.items()},
                          expected)
+
+    def test_planted_defects_and_sanitizer_controls_still_have_their_place(self):
+        """A control that changes nothing would make a clean sanitizer run worthless."""
+        self.assertEqual(load_tool('runtime_checks').misplaced(), [])
 
     def test_the_transcribed_rules_are_still_the_runtime(self):
         """If one of these lines changes, re-derive the model before trusting it."""
@@ -738,10 +906,14 @@ class LifecycleModelTests(unittest.TestCase):
                      'if (cancel ? cancel_requested_ : stop_requested_ || state_ == PB_RT_STOPPING) return;',
                      'if (reason_ == PB_RT_REASON_NONE) reason_ = cancel ? PB_RT_REASON_CANCEL : PB_RT_REASON_STOP;',
                      'if (e.result == Exchange::Result::kAbandoned || state_ != PB_RT_RUNNING) {',
-                     'if (joined || capture_.status().pending == 0) {',
+                     'if (joined || capture_->status().pending == 0) {',
                      'if (!ran) start_result_ = outcome == PB_RT_CANCELLED ? ECANCELED : EIO;',
-                     'created.abandon(config_.capture_path);',
-                     'return unstarted() || state_ == PB_RT_TERMINAL;'):
+                     'if (created != nullptr) created->abandon();\n        return {};',
+                     'return (unstarted() || state_ == PB_RT_TERMINAL) && !capture_starting_;',
+                     'if (state_ != PB_RT_RUNNING) return EPERM;',
+                     'if (capture_starting_ || capture_->status().writer_alive != 0) return EBUSY;',
+                     'if (late) created->abandon();',
+                     'if (capture_cancelled_ && capture == PB_RT_CAPTURE_CANCELLED) capture = PB_RT_CAPTURE_NONE;'):
             self.assertEqual(source.count(line), 1, line)
 
 

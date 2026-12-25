@@ -9,6 +9,7 @@
 #include <cstring>
 #include <new>
 #include <system_error>
+#include <utility>
 
 #include "serial_transport.h"
 #include "synthetic_transport.h"
@@ -53,7 +54,7 @@ bool wait_for(std::condition_variable& condition, std::unique_lock<std::mutex>& 
 
 Runtime::Runtime(const pb_rt_config& config)
     : config_(config), transport_(make_transport(config_)), session_(config_, *transport_),
-      queue_(config_.values.sample_capacity) {
+      capture_(std::make_shared<CaptureSink>()), queue_(config_.values.sample_capacity) {
     events_.add(PB_RT_EVENT_CREATED);
 }
 
@@ -63,7 +64,7 @@ Runtime::~Runtime() {
 
 bool Runtime::idle() noexcept {
     const Lock lock(mutex_);
-    return unstarted() || state_ == PB_RT_TERMINAL;
+    return (unstarted() || state_ == PB_RT_TERMINAL) && !capture_starting_;
 }
 
 int Runtime::start() noexcept {
@@ -119,17 +120,20 @@ End Runtime::start_and_run() {
         return ended(PB_RT_REASON_HANDSHAKE_FAILED, rc);
     log(PB_RT_EVENT_LINK_READY);
     if (stop_.requested()) return {};
-    CaptureSink created;  // Becomes capture_ below, unless a stop wins.
-    if (!config_.capture_path.empty()) {
-        if (const int rc = created.start(config_); rc != 0) return {PB_RT_REASON_CAPTURE_START_FAILED, rc};
+    std::shared_ptr<CaptureSink> created;  // Becomes capture_ below, unless a stop wins.
+    if (!config_.capture.path.empty()) {
+        created = std::make_shared<CaptureSink>();
+        if (const int rc = created->start(config_.capture, config_); rc != 0) return {PB_RT_REASON_CAPTURE_START_FAILED, rc};
     }
     bool running = false;
     {
         const Lock lock(mutex_);
         if (!stop_requested_) {
             running = true;
-            if (created.started()) events_.add(PB_RT_EVENT_CAPTURE_STARTED);
-            capture_.swap(created);
+            if (created != nullptr) {
+                events_.add(PB_RT_EVENT_CAPTURE_STARTED);
+                capture_ = std::move(created);
+            }
             state_ = PB_RT_RUNNING;
             running_since_ns_ = now_ns();
             events_.add(PB_RT_EVENT_RUNNING);
@@ -138,7 +142,7 @@ End Runtime::start_and_run() {
         }
     }
     if (!running) {
-        created.abandon(config_.capture_path);
+        if (created != nullptr) created->abandon();
         return {};
     }
     return session_.run(peer, stop_, *this);
@@ -187,13 +191,13 @@ void Runtime::exchange_finished(const Exchange& e) noexcept {
     record_stage(o.process, e.validated_ns, e.sample.classified_ns, o.clock_anomalies);
     pb_rt_sample sample = e.sample;
     sample.index = ++samples_;  // From 1, as in the Python SDK.
-    if (capture_.started()) {
-        if (capture_.offer(sample, transport_->source())) {
+    if (capture_->started()) {
+        if (capture_->offer(sample, transport_->source())) {
             // T3 exists only for a record the capture admitted.
             record_stage(o.accept, e.sample.classified_ns, now_ns(), o.clock_anomalies);
         } else if (!capture_ended_) {
             // The capture has ended by its own rules. Acquisition goes on, as in the Python SDK.
-            const auto status = capture_.status();
+            const auto status = capture_->status();
             if (status.closed) {
                 capture_ended_ = true;
                 events_.add(PB_RT_EVENT_CAPTURE_ENDED, status.primary_error, status.os_error);
@@ -202,9 +206,23 @@ void Runtime::exchange_finished(const Exchange& e) noexcept {
     }
     if (!queue_.push(sample)) {
         if (queue_.dropped() == 1) events_.add(PB_RT_EVENT_FIRST_DROP);
-    } else if (readers_ != 0) {
-        readable_.notify_one();
+    } else {
+        wake_reader();
     }
+}
+
+void Runtime::wake_reader() noexcept {
+    // One at a time: a reader that was woken takes its samples and then wakes the next one.
+    for (auto* reader = readers_; reader != nullptr; reader = reader->next) {
+        if (reader->woken || queue_.size() < reader->wanted) continue;
+        reader->woken = true;
+        reader->ready.notify_one();
+        return;
+    }
+}
+
+void Runtime::wake_readers() noexcept {
+    for (auto* reader = readers_; reader != nullptr; reader = reader->next) reader->ready.notify_one();
 }
 
 void Runtime::begin_stopping() noexcept {
@@ -212,10 +230,10 @@ void Runtime::begin_stopping() noexcept {
     stopping_since_ns_ = now_ns();
     metrics_.running_ns = stopping_since_ns_ - running_since_ns_;
     events_.add(PB_RT_EVENT_STOPPING, reason_, static_cast<std::uint32_t>(os_error_));
-    capture_.request_stop(cancel_requested_);
+    capture_->request_stop(cancel_requested_);
     if (cancel_requested_) queue_.discard();
     changed_.notify_all();
-    readable_.notify_all();
+    wake_readers();
 }
 
 void Runtime::end_session(std::uint32_t outcome) noexcept {
@@ -224,7 +242,7 @@ void Runtime::end_session(std::uint32_t outcome) noexcept {
     if (stopping_since_ns_ != 0) metrics_.stop_ns = now_ns() - stopping_since_ns_;
     events_.add(PB_RT_EVENT_TERMINAL, outcome, static_cast<std::uint32_t>(os_error_));
     changed_.notify_all();
-    readable_.notify_all();
+    wake_readers();
 }
 
 void Runtime::request_stop(bool cancel) noexcept {
@@ -243,7 +261,7 @@ void Runtime::request_stop(bool cancel) noexcept {
     if (state_ == PB_RT_RUNNING) {
         begin_stopping();
     } else if (state_ == PB_RT_STOPPING) {  // A cancel after a stop.
-        capture_.request_stop(true);
+        capture_->request_stop(true);
         queue_.discard();
     }
 }
@@ -264,19 +282,19 @@ void Runtime::finish(const End& end) noexcept {
     if (ran) {
         // Stopping: a cancel still reaches the capture until its queue is empty.
         while (true) {
-            const bool joined = capture_.join(0);
+            const bool joined = capture_->join(0);
             {
                 const Lock lock(mutex_);
-                if (joined || capture_.status().pending == 0) {
+                if (joined || capture_->status().pending == 0) {
                     state_ = PB_RT_FINALIZING;
                     events_.add(PB_RT_EVENT_FINALIZING);
                     changed_.notify_all();
                     break;
                 }
             }
-            [[maybe_unused]] const bool ended = capture_.join(1'000'000);
+            [[maybe_unused]] const bool ended = capture_->join(1'000'000);
         }
-        [[maybe_unused]] const bool joined = capture_.join(-1);
+        [[maybe_unused]] const bool joined = capture_->join(-1);
     }
     const Lock lock(mutex_);
     metrics_.acquire_cpu_ns = clock_ns(CLOCK_THREAD_CPUTIME_ID);
@@ -286,7 +304,9 @@ void Runtime::finish(const End& end) noexcept {
     } else if (!ran) {
         outcome = PB_RT_CANCELLED;
     } else {
-        const auto capture = capture_state(capture_.started(), capture_.status());
+        auto capture = capture_state(capture_->started(), capture_->status());
+        // The host cancelled only the capture: that is no loss of the session.
+        if (capture_cancelled_ && capture == PB_RT_CAPTURE_CANCELLED) capture = PB_RT_CAPTURE_NONE;
         if (capture != PB_RT_CAPTURE_COMPLETE && (capture != PB_RT_CAPTURE_NONE || cancel_requested_))
             outcome = cancel_requested_ ? PB_RT_CANCELLED : PB_RT_INCOMPLETE;
     }
@@ -300,23 +320,103 @@ int Runtime::wait(std::int64_t timeout_ns) noexcept {
     return wait_for(changed_, lock, timeout_ns, [this] { return state_ == PB_RT_TERMINAL; }) ? 0 : ETIMEDOUT;
 }
 
-int Runtime::read(pb_rt_sample* out, std::uint32_t capacity, std::int64_t timeout_ns, std::uint32_t& count) noexcept {
+int Runtime::read(pb_rt_sample* out, std::uint32_t capacity, std::uint32_t wanted, std::int64_t timeout_ns,
+                  std::uint32_t& count) noexcept {
     Lock lock(mutex_);
     if (unstarted()) return EPERM;
-    ++readers_;
-    const bool ready =
-        wait_for(readable_, lock, timeout_ns, [this] { return queue_.size() != 0 || state_ >= PB_RT_STOPPING; });
-    --readers_;
-    if (!ready) return ETIMEDOUT;
+    if (wanted > queue_.capacity()) return EINVAL;  // The queue would drop samples and never hold that many.
+    const auto satisfied = [&] { return queue_.size() >= wanted || state_ >= PB_RT_STOPPING; };
+    if (!satisfied()) {
+        Reader reader{.ready = {}, .wanted = wanted};
+        auto** link = &readers_;
+        while (*link != nullptr) link = &(*link)->next;
+        *link = &reader;
+        [[maybe_unused]] const bool ready = wait_for(reader.ready, lock, timeout_ns, [&] {
+            if (satisfied()) return true;
+            reader.woken = false;  // Another reader was faster.
+            return false;
+        });
+        for (link = &readers_; *link != &reader;) link = &(*link)->next;
+        *link = reader.next;
+    }
     count = queue_.pop(out, capacity);
-    return count != 0 ? 0 : ENODATA;
+    wake_reader();
+    if (count != 0) return 0;
+    return state_ >= PB_RT_STOPPING ? ENODATA : ETIMEDOUT;
+}
+
+int Runtime::start_capture(const pb_rt_capture& request) noexcept {
+    {
+        const Lock lock(mutex_);
+        if (state_ != PB_RT_RUNNING) return EPERM;
+        if (capture_starting_ || capture_->status().writer_alive != 0) return EBUSY;
+        capture_starting_ = true;  // Keeps destroy away until this call is done.
+    }
+    std::shared_ptr<CaptureSink> created;
+    bool late = false;
+    int rc = 0;
+    try {
+        created = std::make_shared<CaptureSink>();
+        const BlockedSignals blocked;  // For the writer thread.
+        rc = created->start(CaptureSpec(request), config_);
+    } catch (const std::system_error& e) {
+        rc = e.code().value();
+    } catch (...) {
+        rc = ENOMEM;
+    }
+    if (rc == 0) {
+        const Lock lock(mutex_);
+        if (state_ == PB_RT_RUNNING) {
+            capture_.swap(created);  // The ended one is freed below, after the lock.
+            capture_ended_ = capture_cancelled_ = false;
+            events_.add(PB_RT_EVENT_CAPTURE_STARTED);
+        } else {
+            late = true;
+            rc = EPERM;
+        }
+    }
+    if (late) created->abandon();
+    created.reset();
+    const Lock lock(mutex_);
+    capture_starting_ = false;
+    return rc;
+}
+
+int Runtime::stop_capture(bool cancel) noexcept {
+    const Lock lock(mutex_);
+    if (!capture_->started()) return EPERM;
+    if (state_ >= PB_RT_FINALIZING) return 0;
+    capture_->request_stop(cancel);
+    capture_cancelled_ = capture_cancelled_ || cancel;
+    if (state_ == PB_RT_RUNNING && !capture_ended_) {
+        const auto status = capture_->status();
+        capture_ended_ = true;
+        events_.add(PB_RT_EVENT_CAPTURE_ENDED, status.primary_error, status.os_error);
+    }
+    return 0;
+}
+
+int Runtime::wait_capture(std::int64_t timeout_ns) noexcept {
+    std::shared_ptr<CaptureSink> capture;
+    {
+        const Lock lock(mutex_);
+        if (!capture_->started()) return EPERM;
+        capture = capture_;
+    }
+    return capture->join(timeout_ns) ? 0 : ETIMEDOUT;
+}
+
+void Runtime::capture_status(pb_status& out) noexcept {
+    const Lock lock(mutex_);
+    out = capture_->status();
 }
 
 void Runtime::status(pb_rt_status_data& out) noexcept {
     out = {};
     std::memcpy(out.session_id, config_.session_id.data(), config_.session_id.size());
-    std::memcpy(out.capture_id, config_.capture_id.data(), config_.capture_id.size());
     const Lock lock(mutex_);
+    const auto& capture_id = capture_->started() ? capture_->id() : config_.capture.id;
+    std::memcpy(out.capture_id, capture_id.data(), capture_id.size());
     out.state = state_;
     out.outcome = outcome_;
     out.reason = reason_;
@@ -328,8 +428,8 @@ void Runtime::status(pb_rt_status_data& out) noexcept {
     out.delivered = queue_.delivered();
     out.dropped = queue_.dropped();
     out.discarded = queue_.discarded();
-    const auto capture = capture_.status();
-    out.capture_state = capture_state(capture_.started(), capture);
+    const auto capture = capture_->status();
+    out.capture_state = capture_state(capture_->started(), capture);
     out.capture_primary_error = capture.primary_error;
     out.capture_cleanup_error = capture.cleanup_error;
     out.capture_os_error = capture.os_error;
@@ -353,12 +453,12 @@ void Runtime::observe(pb_rt_observation& out) noexcept {
     out = observed_;
     out.version = PB_RT_OBSERVATION_VERSION;
     out.state = state_;
-    out.capture_state = capture_state(capture_.started(), capture_.status());
+    out.capture_state = capture_state(capture_->started(), capture_->status());
     out.samples = samples_;
     out.queue_capacity = queue_.capacity();
     out.queue_high_water = queue_.high_water();
     out.queued = queue_.size();
-    capture_.observe(out.capture, out.wake, out.stages);
+    capture_->observe(out.capture, out.wake, out.stages);
     out.snapshot_ns = now_ns();
     if (out.queued != 0) out.oldest_queued_ns = out.snapshot_ns - std::min(out.snapshot_ns, queue_.oldest_ns());
 }

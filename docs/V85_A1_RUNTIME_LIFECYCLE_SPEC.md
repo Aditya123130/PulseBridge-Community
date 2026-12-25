@@ -42,8 +42,13 @@ A runtime only moves forward. It runs one session; a new session needs a new run
 | `request_stop` | 0, ends | 0, ends the start | 0 | 0 | 0, no effect |
 | `wait` | `EPERM` | Waits | Waits | Waits | 0 |
 | `read` | `EPERM` | Waits | Waits | Remaining samples, then `ENODATA` | Same |
-| `status`, `metrics`, `events` | 0 | 0 | 0 | 0 | 0 |
+| `read_batch` | As `read` | | | | |
+| `capture_start` (A6) | `EPERM` | `EPERM` | Starts, or `EBUSY` | `EPERM` | `EPERM` |
+| `capture_stop`, `capture_wait` (A6) | `EPERM` | `EPERM` | 0 / waits; `EPERM` without a capture | Same | Same |
+| `status`, `metrics`, `events`, `observe`, `capture_status` | 0 | 0 | 0 | 0 | 0 |
 | `destroy` | 0 | `EBUSY` | `EBUSY` | `EBUSY` | 0 |
+
+`destroy` is also `EBUSY` while a `capture_start` is in progress.
 
 An error changes no state, except `EIO` and `ECANCELED` from `start`, which leave the runtime
 terminal. A `wait` or `read` timeout only reports the timeout.
@@ -76,10 +81,14 @@ The first cause is kept in `reason`. Later causes never replace it.
 | L7 | A stop never discards; a cancel counts what it discards |
 | L8 | After a failed or cancelled start, no thread, descriptor or file is left |
 | L9 | The capture outcome is decided once, and a late cancel does not change it |
+| L10 | A capture starts only in `running`; if a stop wins, its file and thread are gone (A6) |
+| L11 | At most one writer runs at a time (A6) |
+| L12 | A stop ends every blocked read, also while the capture cannot finish (A6) |
 
 `tools/runtime_lifecycle_model.py` explores every interleaving of a small instance (host calls,
-acquisition steps, capture writer): 371 states without a capture and 5,450 with one, no violation.
-It must also find each of 11 planted rule changes. A test compares the rules in the model with the
+acquisition steps, capture writer): 371 states without a capture, 5,450 with one, and 86,381
+with captures started and stopped during the session (A6), no violation.
+It must also find each of 16 planted rule changes. A test compares the rules in the model with the
 text of `runtime.cpp`, so the two cannot drift apart unnoticed. The model covers small instances only
 and is not a proof of the C++ code.
 

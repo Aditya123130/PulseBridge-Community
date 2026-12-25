@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Explicit-state model of the native runtime's lifecycle (V8.5 A1).
+"""Explicit-state model of the native runtime's lifecycle (V8.5 A1, captures of a running session A6).
 
 The model transcribes the lock sections of native/runtime/runtime.cpp: the host's
-start, stop, cancel, read and destroy calls, the acquisition thread's steps, and the
+start, stop, cancel, read, capture and destroy calls, the acquisition thread's steps, and the
 capture writer, which decides its footer by itself. Every interleaving is explored for
 a bounded number of samples, with and without a capture, and these rules are checked
 in every reachable state and on every transition:
@@ -16,7 +16,9 @@ in every reachable state and on every transition:
   reason      the first cause that ended the session is never replaced
   finality    from finalizing on, stop and cancel change nothing; terminal is stable
   outcome     complete, cancelled, failed and incomplete mean what the C ABI says
-  file        a session that never ran leaves no capture file
+  file        a session that never ran, or a capture that never started, leaves no file
+  live        a capture starts only while running and after the writer before it ended;
+              one that the host cancelled does not make the session incomplete
   destroy     only a runtime that was never started, or is terminal, is destroyed
   progress    from every state the session can end and a waiting start can return
 
@@ -42,6 +44,11 @@ MUTATIONS = {
     'start_never_returns': 'a failed start does not wake the caller',
     'destroy_while_running': 'destroy does not check the state',
     'failure_reported_complete': 'a session error with a complete capture is reported as complete',
+    'live_replaces_writer': 'a capture starts while the writer before it still runs',
+    'live_starts_after_stop': 'a capture that was being created when a stop came is started',
+    'live_destroy_while_creating': 'destroy does not wait for a capture that is being created',
+    'live_file_left': 'a capture that came too late leaves its file',
+    'live_cancel_is_loss': 'a capture that the host cancelled makes the session incomplete',
 }
 CREATED, RUNNING, STOPPING, FINALIZING, TERMINAL = range(5)
 NAMES = ('created', 'running', 'stopping', 'finalizing', 'terminal')
@@ -75,6 +82,11 @@ class State(NamedTuple):
     capture_cancel: bool = False
     capture_error: bool = False
     decided: str | None = None     # The footer: complete or cancelled.
+    host_cancel: bool = False      # The host cancelled this capture, not the session.
+    # pb_rt_capture_start: calls so far, and the one under way: None, creating, created, late.
+    lives: int = 0
+    live: str | None = None
+    live_file: bool = False        # Its file, until the session owns the capture.
 
 
 def capture_state(s):
@@ -135,7 +147,8 @@ def end(s, mutation):
         outcome = 'failed'
     elif not ran:
         outcome = 'cancelled'
-    elif capture_state(s) == 'complete' or (s.capture is None and not s.cancel):
+    elif capture_state(s) == 'complete' or (not s.cancel and (s.capture is None or (
+            s.host_cancel and capture_state(s) == 'cancelled' and mutation != 'live_cancel_is_loss'))):
         outcome = 'complete'
     else:
         outcome = 'cancelled' if s.cancel else 'incomplete'
@@ -158,8 +171,28 @@ def steps(s, config, mutation=None):
     yield 'cancel', request_stop(s, True, mutation)
     if s.queued:
         yield 'read', s._replace(queued=s.queued - 1, delivered=s.delivered + 1)
-    if (s.state == CREATED and not s.starting) or s.state == TERMINAL or mutation == 'destroy_while_running':
+    idle = (s.state == CREATED and not s.starting) or s.state == TERMINAL
+    if (idle and (s.live is None or mutation == 'live_destroy_while_creating')) or mutation == 'destroy_while_running':
         yield 'destroy', s._replace(destroyed=True)
+    # Captures of the running session. One call at a time: the others return EBUSY.
+    if s.state == RUNNING and s.live is None and s.lives < config.get('lives', 0) and (
+            s.capture in (None, 'ended') or mutation == 'live_replaces_writer'):
+        yield 'live_start', s._replace(live='creating', lives=s.lives + 1)
+    if s.live == 'creating':
+        yield 'live_create_fails', s._replace(live=None)
+        yield 'live_created', s._replace(live='created', live_file=True)
+    elif s.live == 'created':
+        if s.state == RUNNING or mutation == 'live_starts_after_stop':
+            yield 'live_installed', s._replace(
+                live=None, live_file=False, capture='recording', offered=1, pending=1, written=0, failed=0, dropped=0,
+                capture_cancel=False, capture_error=False, decided=None, host_cancel=False)
+        else:
+            yield 'live_too_late', s._replace(live='late')
+    elif s.live == 'late':
+        yield 'live_abandoned', s._replace(live=None, live_file=s.live_file and mutation == 'live_file_left')
+    if config.get('lives') and s.capture is not None and s.state < FINALIZING:
+        yield 'capture_stop', capture_stop(s, False)
+        yield 'capture_cancel', capture_stop(s, True)._replace(host_cancel=True)
     # The capture writer.
     if s.capture in ('recording', 'closed'):
         if s.decided:
@@ -226,6 +259,10 @@ def violations(s, config):
         out.append('finality: records are pending while finalizing')
     if s.destroyed and not (s.state == TERMINAL or (s.state == CREATED and not s.starting)):
         out.append('destroy: destroyed while active')
+    if s.destroyed and s.live is not None:
+        out.append('destroy: destroyed while a capture was being created')
+    if s.live is None and s.live_file:
+        out.append('file: a capture that never started left its file')
     if (s.outcome is None) != (s.state != TERMINAL):
         out.append('outcome: an outcome exists exactly in terminal')
     if s.state == TERMINAL:
@@ -240,7 +277,8 @@ def violations(s, config):
             out.append('outcome: no reason')
         if (s.reason in FAILURES) != (s.outcome == 'failed'):
             out.append('outcome: failed must mean a session error')
-        if s.outcome == 'complete' and capture_state(s) not in ('none', 'complete'):
+        if s.outcome == 'complete' and capture_state(s) not in ('none', 'complete') and not (
+                s.host_cancel and capture_state(s) == 'cancelled'):
             out.append('outcome: complete with a capture that is not')
         if s.outcome == 'cancelled' and ran and not s.cancel:
             out.append('outcome: cancelled without a cancel')
@@ -267,6 +305,10 @@ def transition_violations(a, name, b):
         out.append('start: the session ran although a stop came first')
     if b.samples > a.samples and a.state != RUNNING:
         out.append('admission: a sample was admitted outside running')
+    if name == 'live_installed' and a.state != RUNNING:
+        out.append('live: a capture started outside running')
+    if name == 'live_installed' and a.capture not in (None, 'ended'):
+        out.append('live: a capture replaced one whose writer still runs')
     if a.reason is not None and a.reason != b.reason:
         out.append('reason: the first cause was replaced')
     if name in ('stop', 'cancel') and a.state >= FINALIZING and a != b:
@@ -337,13 +379,14 @@ def main(argv=None):
     parser.add_argument('--mutation', choices=sorted(MUTATIONS))
     parser.add_argument('--controls', action='store_true', help='also run every planted defect; each must be found')
     args = parser.parse_args(argv)
-    models = {name: explore(dict(samples=args.samples, capture=capture), args.mutation)
-              for name, capture in (('without_capture', False), ('with_capture', True))}
+    models = {name: explore(dict(samples=args.samples, capture=capture, lives=lives), args.mutation)
+              for name, capture, lives in (('without_capture', False, 0), ('with_capture', True, 0),
+                                           ('live_captures', False, 2), ('capture_then_live', True, 1))}
     result = dict(samples=args.samples, mutation=args.mutation, models=models)
     clean = not any(model['violations'] for model in models.values())
     good = clean if args.mutation is None else not clean
     if args.controls:
-        result['controls'] = controls(dict(samples=args.samples, capture=True))
+        result['controls'] = controls(dict(samples=args.samples, capture=True, lives=1))
         good = good and all(control['detected'] for control in result['controls'].values())
     print(json.dumps(result, indent=2))
     return 0 if good else 1

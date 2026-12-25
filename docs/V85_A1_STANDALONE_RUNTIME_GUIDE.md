@@ -16,8 +16,32 @@ python native/build.py --runtime --out build/runtime
 build/runtime/pulsebridge-runtime --version
 ```
 
+Since stage A6 the native wheel contains the program too: `python -m pulsebridge.native_sdk` prints its
+path. `--sdk` instead of `--runtime` builds it with the headers for [C++](V85_A6_CPP_SDK.md).
+
 Two builds of the same source with the same compiler are byte-identical. The files need a C library
 at least as new as the one of the build machine.
+
+## Commands (A6)
+
+```bash
+pulsebridge-runtime demo                             # software device, 20 samples
+pulsebridge-runtime connect /dev/ttyUSB0             # a device, until Ctrl-C
+pulsebridge-runtime capture run.jsonl --port /dev/ttyUSB0 --events 1000
+pulsebridge-runtime doctor --port /dev/ttyUSB0       # is everything working?
+pulsebridge-runtime config --workload burst          # the configuration that would run; runs nothing
+pulsebridge-runtime version --json
+```
+
+- `demo`, `connect` and `capture` send ten requests per second unless a workload is given.
+- They print text. `--json` gives the output described below, `--quiet` only the summary.
+- `capture` without `--port` records the software device. It never replaces a file.
+- `doctor` checks the runtime, a session and a capture in a temporary directory it removes, and with
+  `--port` a session on the port. It exits with 4 if a check fails.
+- There is no `verify`. That needs the full capture reader, which exists only in Python until V8.6:
+  use `pulsebridge capture verify --input FILE`.
+
+Without a command the program works as before, with JSON output.
 
 ## Run
 
@@ -107,5 +131,4 @@ cc -std=c11 -Inative host.c build/runtime/libpulsebridge_runtime.so -Wl,-rpath,b
 
 ## Limits
 
-No reconnect, no replay input, one session per runtime, Linux only, not packaged,
-and no independent review.
+No reconnect, no replay input, no capture verification, one session per runtime, Linux only.

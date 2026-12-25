@@ -229,6 +229,32 @@ static void check_threads(void) {
     CHECK(pb_rt_destroy(runtime) == 0);
 }
 
+/* A capture of the running session, and a read that waits for several samples (A6). */
+static void check_live_capture(const char *directory) {
+    pb_rt_config config = defaults();
+    pb_rt_capture capture = config.capture;
+    pb_rt_sample samples[16];
+    pb_runtime *runtime;
+    pb_status status;
+    uint32_t count;
+    char path[4096];
+    CHECK((pb_rt_capabilities() & PB_RT_CAP_LIVE_CAPTURE) && (pb_rt_capabilities() & PB_RT_CAP_BATCH_READ));
+    CHECK(snprintf(path, sizeof path, "%s/live.jsonl", directory) < (int)sizeof path);
+    capture.path = path;
+    capture.path_length = (uint32_t)strlen(path);
+    config.synthetic.reply_delay_ns = 10000;
+    runtime = create(&config);
+    CHECK(pb_rt_start(runtime) == 0);
+    CHECK(pb_rt_capture_start(runtime, &capture, sizeof capture) == 0);
+    CHECK(pb_rt_read_batch(runtime, samples, sizeof samples[0], 16, 16, 10 * SECOND, &count) == 0 && count == 16);
+    CHECK(pb_rt_capture_stop(runtime, 0) == 0 && pb_rt_capture_wait(runtime, 10 * SECOND) == 0);
+    CHECK(pb_rt_capture_status(runtime, &status, sizeof status) == 0);
+    CHECK(status.written == status.offered && status.written > 0 && status.primary_error == PB_OK);
+    CHECK(status_of(runtime).state == PB_RT_RUNNING);
+    CHECK(pb_rt_request_stop(runtime, 1) == 0 && pb_rt_wait(runtime, 10 * SECOND) == 0);
+    CHECK(pb_rt_destroy(runtime) == 0);
+}
+
 #define SIZE(type) printf("%s %zu\n", #type, sizeof(type))
 #define AT(type, member) printf("%s.%s %zu\n", #type, #member, offsetof(type, member))
 
@@ -264,6 +290,7 @@ int main(int argc, char **argv) {
     check_illegal_calls();
     check_session(argv[1]);
     check_threads();
+    check_live_capture(argv[1]);
     puts("runtime consumer: all checks passed");
     return 0;
 }

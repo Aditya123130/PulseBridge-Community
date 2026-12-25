@@ -3,14 +3,19 @@
 libpulsebridge_capture.so is the capture engine (pb_capture.h, ABI 2) and
 libpulsebridge_dataplane.so the V8.5 data plane (pb_dataplane.h, ABI 1).
 --runtime builds the V8.5 native runtime instead: libpulsebridge_runtime.so
-(pb_runtime.h, ABI 1) and the program pulsebridge-runtime. No package contains it.
+(pb_runtime.h, ABI 1) and the program pulsebridge-runtime.
+--package builds what a native wheel contains: all of these and the public headers.
+--sdk builds the runtime as a directory to install for C and C++ programs: bin, lib
+with a pkg-config file, include and the licence. It can be moved after the build.
 --device builds pulsebridge-pty-device, a software device behind a pseudo-terminal
 for tests and for the demonstration without hardware.
 
     python native/build.py               # into pi/, for a source checkout
+    python native/build.py --package     # the same with the session runtime
     python native/build.py --out DIR     # somewhere else
     python native/build.py --sanitize address,undefined --out DIR
     python native/build.py --runtime --device --out DIR
+    python native/build.py --sdk --out DIR
 
 The output depends only on the sources, compiler and flags: no path or time is
 embedded, so two builds with the same toolchain are byte-identical.
@@ -22,6 +27,7 @@ import os
 from pathlib import Path
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -32,6 +38,14 @@ DATAPLANE = 'libpulsebridge_dataplane.so'
 RUNTIME = 'libpulsebridge_runtime.so'
 PROGRAM = 'pulsebridge-runtime'
 DEVICE = 'pulsebridge-pty-device'
+HEADERS = ('pb_capture.h', 'pb_runtime.h', 'pulsebridge.hpp')
+PKG_CONFIG = """prefix=${pcfiledir}/../..
+Name: pulsebridge-runtime
+Description: PulseBridge Community native runtime, C ABI 1 and C++20 header
+Version: %s
+Cflags: -I${prefix}/include
+Libs: -L${prefix}/lib -lpulsebridge_runtime
+"""
 RUNTIME_SOURCES = ['dataplane.cpp', 'capture_engine.cpp', *(f'runtime/{name}.cpp' for name in (
     'support', 'config', 'synthetic_transport', 'serial_transport', 'capture_sink', 'session', 'runtime', 'c_api'))]
 # Bit-identical results with the Python reference need unfused multiply-add.
@@ -93,13 +107,17 @@ def compile_objects(directory, sources, flags, source=HERE):
         return list(pool.map(one, sources))
 
 
-def runtime_flags(sanitize=None):
-    """The compiler flags of the runtime's objects."""
+def software_version():
     version = re.search(r'^__version__ = "([\w.+-]+)"$', (HERE.parent / 'pi/version.py').read_text(encoding='utf-8'), re.M)
     if version is None:
         raise RuntimeError('pi/version.py has no readable version')
+    return version.group(1)
+
+
+def runtime_flags(sanitize=None):
+    """The compiler flags of the runtime's objects."""
     checked = [] if sanitize is None else ['-g', '-fno-omit-frame-pointer', f'-fsanitize={sanitize}']
-    return [*FLAGS, *DATAPLANE_FLAGS, f'-DPB_SOFTWARE_VERSION="{version.group(1)}"', *WARNINGS, *checked]
+    return [*FLAGS, *DATAPLANE_FLAGS, f'-DPB_SOFTWARE_VERSION="{software_version()}"', *WARNINGS, *checked]
 
 
 def link_runtime(directory, objects, main, *, sanitize=None, source=HERE):
@@ -120,6 +138,36 @@ def build_runtime(directory, *, sanitize=None, source=HERE):
         return link_runtime(directory, objects, main, sanitize=sanitize, source=source)
 
 
+def install_headers(directory):
+    """Copy the public headers into directory; return their paths."""
+    Path(directory).mkdir(parents=True, exist_ok=True)
+    return [Path(shutil.copyfile(HERE / name, Path(directory) / name)) for name in HEADERS]
+
+
+def build_package(directory, *, sanitize=None):
+    """Build everything native that a wheel contains; return every file."""
+    output = build(directory, sanitize=sanitize)
+    return [output, output.with_name(DATAPLANE), *build_runtime(directory, sanitize=sanitize),
+            *install_headers(Path(directory) / 'include')]
+
+
+def build_sdk(directory, *, sanitize=None):
+    """Build the runtime in an installable layout; return every file."""
+    directory = Path(directory)
+    with tempfile.TemporaryDirectory(prefix='pulsebridge-sdk-') as scratch:
+        built = build_runtime(scratch, sanitize=sanitize)
+        outputs = [directory / 'lib' / RUNTIME, directory / 'bin' / PROGRAM]
+        for source, output in zip(built, outputs):
+            output.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(source, output)
+    package, licence = directory / 'lib/pkgconfig/pulsebridge-runtime.pc', directory / 'share/licenses/pulsebridge/LICENSE'
+    for path in (package, licence):
+        path.parent.mkdir(parents=True, exist_ok=True)
+    package.write_text(PKG_CONFIG % software_version(), encoding='utf-8')
+    shutil.copyfile(HERE.parent / 'LICENSE', licence)
+    return [*outputs, *install_headers(directory / 'include'), package, licence]
+
+
 def build_device(directory, *, sanitize=None, source=HERE):
     """Compile the pseudo-terminal device into directory and return its path."""
     if not sys.platform.startswith('linux'):
@@ -134,13 +182,24 @@ def main():
     parser.add_argument('--sanitize', help='GCC sanitizer list, for test builds only.')
     parser.add_argument('--runtime', action='store_true', help='Build the native runtime instead; needs --out.')
     parser.add_argument('--device', action='store_true', help='Build the pseudo-terminal device instead; needs --out.')
+    parser.add_argument('--sdk', action='store_true', help='Build an installable directory for C and C++; needs --out.')
+    parser.add_argument('--package', action='store_true', help='Build the contents of a native wheel.')
     args = parser.parse_args()
-    if args.runtime or args.device:
+    if args.package and (args.runtime or args.device or args.sdk):
+        parser.error('--package is a build of its own')
+    if args.runtime or args.device or args.sdk:
         if args.out == HERE.parent / 'pi':
-            parser.error('--runtime and --device need --out: the package does not contain them')
-        outputs = build_runtime(args.out, sanitize=args.sanitize) if args.runtime else ()
-        if args.device:
-            outputs = (*outputs, build_device(args.out, sanitize=args.sanitize))
+            parser.error('--runtime, --device and --sdk need --out')
+        if args.sdk and (args.runtime or args.device):
+            parser.error('--sdk is a build of its own')
+        if args.sdk:
+            outputs = build_sdk(args.out, sanitize=args.sanitize)
+        else:
+            outputs = build_runtime(args.out, sanitize=args.sanitize) if args.runtime else ()
+            if args.device:
+                outputs = (*outputs, build_device(args.out, sanitize=args.sanitize))
+    elif args.package:
+        outputs = build_package(args.out, sanitize=args.sanitize)
     else:
         output = build(args.out, sanitize=args.sanitize)
         outputs = (output, output.with_name(DATAPLANE))

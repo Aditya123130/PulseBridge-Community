@@ -53,6 +53,8 @@ typedef struct pb_runtime pb_runtime;
 #define PB_RT_CAP_REPLAY UINT64_C(0x04)    /* a recorded capture as input; absent */
 #define PB_RT_CAP_SYNTHETIC UINT64_C(0x08) /* the deterministic software device */
 #define PB_RT_CAP_SCHEDULE UINT64_C(0x10)  /* request times supplied by the host */
+#define PB_RT_CAP_LIVE_CAPTURE UINT64_C(0x20) /* pb_rt_capture_*: captures of a running session (A6) */
+#define PB_RT_CAP_BATCH_READ UINT64_C(0x40)   /* pb_rt_read_batch (A6) */
 
 enum { PB_RT_TRANSPORT_SYNTHETIC = 1, PB_RT_TRANSPORT_SERIAL = 2 };
 
@@ -326,7 +328,7 @@ enum {
     PB_RT_EVENT_CANCEL_REQUESTED = 7,
     PB_RT_EVENT_FIRST_TIMEOUT = 8,  /* later ones are only counted */
     PB_RT_EVENT_FIRST_DROP = 9,     /* the host queue was full; later ones are only counted */
-    PB_RT_EVENT_CAPTURE_ENDED = 10, /* the capture failed while running; detail: its error code */
+    PB_RT_EVENT_CAPTURE_ENDED = 10, /* the capture failed while running, or pb_rt_capture_stop; detail: its error code or 0 */
     PB_RT_EVENT_STOPPING = 11,      /* detail: PB_RT_REASON_* */
     PB_RT_EVENT_LINK_CLOSED = 12,   /* also after an open or handshake that failed */
     PB_RT_EVENT_FINALIZING = 13,
@@ -382,6 +384,44 @@ int pb_rt_observe(pb_runtime *runtime, pb_rt_observation *out, size_t size) PB_R
  * timeout waits without limit. A full queue drops the newest sample and counts it. */
 int pb_rt_read(pb_runtime *runtime, pb_rt_sample *out, size_t size, uint32_t capacity,
                int64_t timeout_ns, uint32_t *count) PB_RT_NOEXCEPT;
+
+/* pb_rt_read that waits for more than one sample (A6): until wanted samples are queued, the
+ * timeout passes or none can come any more, and then copies up to capacity. A timeout with
+ * fewer samples returns 0 and those; ETIMEDOUT means none. 1 <= wanted <= capacity, and
+ * wanted must not exceed the session's sample_capacity. A timeout of 0 never waits. A larger
+ * wanted costs fewer wake-ups per sample and delays the first one: near sample_capacity, a
+ * slow host loses samples. Several threads may read; every sample goes to one of them. */
+int pb_rt_read_batch(pb_runtime *runtime, pb_rt_sample *out, size_t size, uint32_t capacity,
+                     uint32_t wanted, int64_t timeout_ns, uint32_t *count) PB_RT_NOEXCEPT;
+
+/* Captures of a running session (A6), one at a time, by the same engine and into the same
+ * format as pb_rt_config.capture. Acquisition never waits for them. The capture functions and
+ * the capture fields of pb_rt_status and pb_rt_observe mean the newest capture, which may be
+ * the config's; read what an ended capture reports before starting the next one.
+ *
+ * start creates the file and its writer. When it returned 0, every sample accepted from then
+ * on is offered to the capture, and none accepted before the call; samples accepted during the
+ * call may be. EPERM: the session is not running, or a stop came first. EBUSY: another capture
+ * is being started, or its writer has not ended (pb_rt_capture_wait). Any other value is the
+ * errno of the file or the thread; the system can also report EPERM or EBUSY for the file.
+ * After an error no file is left behind and the session goes on unchanged.
+ *
+ * stop closes admission at once and never waits for the disk: no sample accepted after it
+ * returned is in the file. Without cancel admitted records are written; with cancel they are
+ * discarded and counted. Repeated calls change nothing, except that a cancel may follow a stop.
+ * The session goes on. EPERM without a capture.
+ *
+ * wait returns 0 when the writer has ended and the file is closed, ETIMEDOUT otherwise. A
+ * negative timeout waits without limit, also for a capture that nobody stops. EPERM without a
+ * capture. Do not call it, or any other function, while another thread destroys the runtime.
+ *
+ * The session's outcome includes the newest capture when the session ends. A capture that was
+ * cancelled with pb_rt_capture_stop does not make the session incomplete. */
+int pb_rt_capture_start(pb_runtime *runtime, const pb_rt_capture *capture, size_t size) PB_RT_NOEXCEPT;
+int pb_rt_capture_stop(pb_runtime *runtime, int cancel) PB_RT_NOEXCEPT;
+int pb_rt_capture_wait(pb_runtime *runtime, int64_t timeout_ns) PB_RT_NOEXCEPT;
+/* The engine's own status (pb_capture.h), all zero without a capture. size is sizeof(pb_status). */
+int pb_rt_capture_status(pb_runtime *runtime, pb_status *out, size_t size) PB_RT_NOEXCEPT;
 
 /* Copies up to capacity events with a sequence above after, oldest first. A first
  * sequence above after + 1 shows that older events were overwritten. */

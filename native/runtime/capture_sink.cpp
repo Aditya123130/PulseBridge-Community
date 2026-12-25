@@ -5,45 +5,41 @@
 
 #include <cerrno>
 #include <cstring>
-#include <utility>
 
 #include "../json.h"
 
 namespace pbrt {
 
-std::string capture_header(const Config& config) {
-    const auto& c = config.values.capture;
-    std::string out = "{\"capture_id\":\"" + config.capture_id;
+std::string capture_header(const CaptureSpec& capture, const Config& session) {
+    const auto& c = capture.values;
+    std::string out = "{\"capture_id\":\"" + capture.id;
     out += "\",\"clock_domain\":\"host_monotonic_admission\",\"configuration_digest\":null,"
            "\"device_provenance\":\"unavailable\",\"durable_requested\":";
     out += c.fsync != 0 ? "true" : "false";
     out += ",\"format\":\"pulsebridge.capture\",\"generation\":";
-    pb::append_integer(out, config.values.generation);
+    pb::append_integer(out, session.values.generation);
     out += ",\"kind\":\"header\",\"limits\":{\"file_bytes\":";
     pb::append_integer(out, c.max_file_bytes);
     out += ",\"record_bytes\":";
     pb::append_integer(out, c.max_record_bytes);
-    out += "},\"mode\":\"decoded\",\"protocol_version\":3,\"session_id\":\"" + config.session_id;
+    out += "},\"mode\":\"decoded\",\"protocol_version\":3,\"session_id\":\"" + session.session_id;
     out += "\",\"software_version\":\"" PB_SOFTWARE_VERSION
            "\",\"units\":{\"latency_ns\":\"nanoseconds\",\"movement_micro_pct\":\"1e-6 percent\"},\"version\":1}";
     return out;
 }
 
 CaptureSink::~CaptureSink() {
-    if (engine_ != nullptr) pb_engine_destroy(engine_);
+    if (engine_ == nullptr) return;
+    [[maybe_unused]] const bool joined = join(-1);
+    pb_engine_destroy(engine_);
 }
 
-void CaptureSink::swap(CaptureSink& other) noexcept {
-    std::swap(engine_, other.engine_);
-    std::swap(generation_, other.generation_);
-    std::swap(device_, other.device_);
-    std::swap(inode_, other.inode_);
-}
-
-int CaptureSink::start(const Config& config) {
-    const auto& c = config.values.capture;
-    const std::string header = capture_header(config);  // Before the file exists: this may throw.
-    Descriptor file(::open(config.capture_path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600));
+int CaptureSink::start(const CaptureSpec& capture, const Config& session) {
+    const auto& c = capture.values;
+    const std::string header = capture_header(capture, session);  // Before the file exists: this may throw.
+    path_ = capture.path;
+    id_ = capture.id;
+    Descriptor file(::open(path_.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600));
     if (file.get() < 0) return errno;
     struct stat created {};
     if (::fstat(file.get(), &created) != 0) return errno;  // Without an identity the file is not removed.
@@ -57,9 +53,9 @@ int CaptureSink::start(const Config& config) {
     engine.max_duration_ns = c.max_duration_ns;
     engine.flush_records = c.flush_records;
     engine.flush_interval_ns = c.flush_interval_ns;
-    engine.generation = generation_ = config.values.generation;
-    engine.capture_id = config.capture_id.c_str();
-    engine.session_id = config.session_id.c_str();
+    engine.generation = generation_ = session.values.generation;
+    engine.capture_id = id_.c_str();
+    engine.session_id = session.session_id.c_str();
     engine.header_body = header.data();
     engine.header_length = header.size();
     engine.fd = file.get();
@@ -67,14 +63,14 @@ int CaptureSink::start(const Config& config) {
     if (const int rc = pb_engine_start(&engine, &engine_); rc != 0) {
         engine_ = nullptr;
         file.reset();
-        remove_file(config.capture_path);
+        remove_file();
         return rc;
     }
     [[maybe_unused]] const int transferred = file.release();  // The engine closes it.
     const pb_wake_config wake{c.wake_policy, c.wake_max_batch, c.wake_budget_ns};
     int rc = pb_engine_set_wake(engine_, &wake, sizeof wake);
     if (rc == 0) rc = pb_engine_set_timing(engine_, static_cast<int>(c.stage_timing));
-    if (rc != 0) abandon(config.capture_path);
+    if (rc != 0) abandon();
     return rc;
 }
 
@@ -126,19 +122,19 @@ void CaptureSink::observe(pb_progress& progress, pb_wake_stats& wake, pb_stage_s
     pb_engine_stage_stats(engine_, &stages, sizeof stages);
 }
 
-void CaptureSink::abandon(const std::string& path) noexcept {
+void CaptureSink::abandon() noexcept {
     if (engine_ == nullptr) return;
     request_stop(true);
     [[maybe_unused]] const bool joined = join(-1);
     pb_engine_destroy(engine_);
     engine_ = nullptr;
-    remove_file(path);
+    remove_file();
 }
 
-void CaptureSink::remove_file(const std::string& path) const noexcept {
+void CaptureSink::remove_file() const noexcept {
     // Only the file this sink created: another one may have taken its place.
     struct stat now {};
-    if (::lstat(path.c_str(), &now) == 0 && now.st_dev == device_ && now.st_ino == inode_) ::unlink(path.c_str());
+    if (::lstat(path_.c_str(), &now) == 0 && now.st_dev == device_ && now.st_ino == inode_) ::unlink(path_.c_str());
 }
 
 }  // namespace pbrt

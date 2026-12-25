@@ -1,0 +1,224 @@
+// The contract of pulsebridge.hpp, built like a program of a user: installed headers and library only.
+#include <malloc.h>
+
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <string>
+#include <thread>
+#include <type_traits>
+#include <vector>
+
+#include <pulsebridge.hpp>
+
+using namespace std::chrono_literals;
+using pulsebridge::Capture;
+using pulsebridge::Config;
+using pulsebridge::ReadState;
+using pulsebridge::Sample;
+using pulsebridge::Session;
+
+#define CHECK(x) ((x) ? (void)0 : failed(#x, __LINE__))
+
+static void failed(const char* expression, int line) {
+    std::fprintf(stderr, "check failed at line %d: %s\n", line, expression);
+    std::exit(1);
+}
+
+template <class Function>
+static int error_of(Function function) {
+    try {
+        function();
+    } catch (const std::system_error& e) {
+        CHECK(e.code().category() == std::generic_category());
+        return e.code().value();
+    }
+    return 0;
+}
+
+static long threads() {
+    const std::filesystem::directory_iterator tasks("/proc/self/task");
+    return std::distance(begin(tasks), end(tasks));
+}
+
+static_assert(!std::is_copy_constructible_v<Session> && !std::is_copy_assignable_v<Session>);
+static_assert(std::is_nothrow_move_constructible_v<Session> && std::is_nothrow_move_assignable_v<Session>);
+
+static void results_of_a_read() {
+    Session session(Config().every(1h));
+    std::array<Sample, 8> buffer;
+    CHECK(error_of([&] { (void)session.read(buffer); }) == EPERM);  // Not started.
+    session.start();
+    auto batch = session.read(buffer);
+    CHECK(batch && batch.state == ReadState::ready && batch.samples.size() == 1);
+    CHECK(batch.samples.data() == buffer.data() && batch.samples[0].index == 1);
+    batch = session.read(buffer, 0ns);
+    CHECK(batch && batch.state == ReadState::timeout && batch.samples.empty());
+    CHECK(error_of([&] { (void)session.read(buffer, 0ns, 9); }) == EINVAL);  // More than the buffer holds.
+    CHECK(error_of([&] { (void)session.read({}); }) == EINVAL);
+    CHECK(!session.wait(1ms));
+    session.stop();
+    batch = session.read(buffer);
+    CHECK(!batch && batch.state == ReadState::ended && batch.samples.empty());
+    CHECK(session.wait());
+    CHECK(session.status().outcome == PB_RT_COMPLETE && session.status().delivered == 1);
+}
+
+static void a_batch_is_partial_at_the_timeout() {
+    Session session(Config().every(20ms).max_events(50).queue(64));
+    session.start();
+    std::array<Sample, 64> buffer;
+    const auto part = session.read(buffer, 70ms, 40);
+    CHECK(part.state == ReadState::ready && !part.samples.empty() && part.samples.size() < 40);
+    std::uint64_t next = part.samples.back().index + 1;
+    while (const auto batch = session.read(buffer, pulsebridge::forever, 8))
+        for (const auto& s : batch.samples) CHECK(s.index == next++);
+    CHECK(next == 51);
+}
+
+static void errors() {
+    CHECK(error_of([] { const Session s(Config().queue(0)); }) == EINVAL);
+    CHECK(error_of([] { const Session s(Config().every(-1ns)); }) == EINVAL);
+    CHECK(error_of([] { const Session s(Config().max_duration(-1ns).response_timeout(-1ns)); }) == EINVAL);
+    CHECK(error_of([] { const Session s(Config().serial("relative")); }) == EINVAL);
+    CHECK(error_of([] { const Session s(Config().serial("/dev/x", 9600)); }) == ENOTSUP);
+    auto refused = Config();
+    refused.native.synthetic.fail_handshake = ECONNREFUSED;
+    Session session(refused);
+    try {
+        session.start();
+        CHECK(false);
+    } catch (const pulsebridge::SessionError& e) {
+        CHECK(e.code().value() == ECONNREFUSED && e.reason() == PB_RT_REASON_HANDSHAKE_FAILED);
+        CHECK(std::string(e.what()).find("handshake_failed") != std::string::npos);
+    }
+    CHECK(session.try_start() == EPERM && error_of([&] { session.start(); }) == EPERM);  // Only once.
+    Session stopped{Config()};
+    stopped.cancel();
+    CHECK(stopped.try_start() == EPERM);
+    CHECK(pulsebridge::name(PB_RT_NAME_STATE, 99) == "unknown");
+}
+
+static void the_destructor_ends_the_session() {
+    const long before = threads();
+    const auto begin = std::chrono::steady_clock::now();
+    {
+        Session session(Config().every(1h));
+        session.start();
+        CHECK(threads() > before);
+    }
+    { const Session never_started{Config()}; }
+    CHECK(threads() == before);
+    CHECK(std::chrono::steady_clock::now() - begin < 2s);
+
+    // Every session has a queue of several megabytes, so one that is not freed is seen at once.
+    // Under a sanitizer mallinfo2 reports nothing, and LeakSanitizer has this task.
+    const auto allocated = [] { const auto m = ::mallinfo2(); return m.uordblks + m.hblkhd; };
+    const auto empty = allocated();
+    for (int i = 0; i < 10; ++i) {
+        Session session(Config().every(1h).queue(65536));
+        session.start();
+    }
+    CHECK(allocated() < empty + 1'000'000);
+}
+
+static void a_move_keeps_one_owner() {
+    const long before = threads();
+    Session first(Config().every(1ms));
+    first.start();
+    pb_runtime* const runtime = first.native_handle();
+    Session second = std::move(first);
+    CHECK(second.native_handle() == runtime && first.native_handle() == nullptr);
+    Session third(Config().every(1h));
+    third.start();
+    third = std::move(second);  // Ends the session that third had.
+    CHECK(third.native_handle() == runtime && third.status().state == PB_RT_RUNNING);
+    std::vector<Session> all;
+    all.push_back(std::move(third));
+    all.clear();
+    CHECK(threads() == before);
+}
+
+static void a_config_can_be_copied_and_reused(const std::string& directory) {
+    auto original = Config().max_events(5).capture(Capture(directory + "/one").immediate());
+    auto copy = original;
+    original = Config();  // The copy must not refer to it.
+    copy.capture(Capture(directory + "/two").batch(4));
+    Session session(copy);
+    session.start();
+    CHECK(session.wait(5s));
+    CHECK(session.status().capture_state == PB_RT_CAPTURE_COMPLETE);
+    CHECK(std::filesystem::exists(directory + "/two") && !std::filesystem::exists(directory + "/one"));
+    CHECK(session.capture_status().written == 6);
+}
+
+static void captures_of_a_running_session(const std::string& directory) {
+    Session session(Config().every(200us).queue(65536));
+    CHECK(error_of([&] { session.start_capture(Capture(directory + "/early")); }) == EPERM);
+    session.start();
+    CHECK(error_of([&] { session.stop_capture(); }) == EPERM);
+    CHECK(error_of([&] { (void)session.wait_capture(); }) == EPERM);
+    for (const char* name : {"/a", "/b"}) {
+        session.start_capture(Capture(directory + name).fsync());
+        CHECK(error_of([&] { session.start_capture(Capture(directory + "/second")); }) == EBUSY);
+        CHECK(!session.wait_capture(5ms));
+        session.stop_capture();
+        CHECK(session.wait_capture(5s));
+        CHECK(session.status().capture_state == PB_RT_CAPTURE_COMPLETE);
+    }
+    CHECK(error_of([&] { session.start_capture(Capture(directory + "/a")); }) == EEXIST);
+    session.start_capture(Capture(directory + "/cancelled"));
+    session.cancel_capture();
+    CHECK(session.wait_capture(5s) && session.status().capture_state == PB_RT_CAPTURE_CANCELLED);
+    CHECK(session.status().state == PB_RT_RUNNING);
+    session.stop();
+    CHECK(session.wait(5s));
+}
+
+static void readers_on_several_threads_share_the_samples() {
+    constexpr std::uint64_t count = 20000;
+    Session session(Config().max_events(count).queue(65536));
+    session.start();
+    std::atomic<std::uint64_t> samples = 0, sum = 0;
+    {
+        std::vector<std::jthread> readers;
+        for (int i = 0; i < 4; ++i)
+            readers.emplace_back([&] {
+                std::array<Sample, 32> buffer;
+                while (const auto batch = session.read(buffer, 5ms, 16)) {
+                    samples += batch.samples.size();
+                    for (const auto& s : batch.samples) sum += s.index;
+                }
+            });
+    }
+    CHECK(session.wait(5s));
+    CHECK(session.status().dropped == 0 && samples == count && sum == count * (count + 1) / 2);
+    CHECK(session.metrics().responses == count && session.observe().samples == count);
+}
+
+static void events_after_a_sequence() {
+    Session session(Config().max_events(3));
+    session.start();
+    CHECK(session.wait(5s));
+    const auto all = session.events();
+    CHECK(all.size() > 3 && all.front().code == PB_RT_EVENT_CREATED && all.back().code == PB_RT_EVENT_TERMINAL);
+    CHECK(session.events(all[2].sequence).size() == all.size() - 3 && session.events(all.back().sequence).empty());
+}
+
+int main(int argc, char** argv) {
+    if (argc != 2) return 2;
+    const std::string directory = argv[1];
+    results_of_a_read();
+    a_batch_is_partial_at_the_timeout();
+    errors();
+    the_destructor_ends_the_session();
+    a_move_keeps_one_owner();
+    a_config_can_be_copied_and_reused(directory);
+    captures_of_a_running_session(directory);
+    readers_on_several_threads_share_the_samples();
+    events_after_a_sequence();
+    std::puts("ok");
+}

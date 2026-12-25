@@ -1,6 +1,6 @@
 """Builds the native runtime (V8.5), its C consumer and its C++ checks, and binds the library for tests.
 
-This binding is for tests only: the Python package does not contain or use the runtime.
+This binding is for tests only. The binding of the Python package is pi/_runtime_native.py.
 PB_TEST_RUNTIME_DIRECTORY names a directory with a prebuilt library and program instead.
 """
 import atexit
@@ -14,7 +14,7 @@ import shutil
 import subprocess
 import tempfile
 
-from pi._capture_native import _Progress, _StageStats, _WakeStats
+from pi._capture_native import _Progress, _StageStats, _Status, _WakeStats
 from tests.capture_native_fixture import ROOT, builder
 
 # Calls the check programs replace (tests/native/check_support.h), and those only serial_check.cpp replaces.
@@ -111,6 +111,11 @@ def runtime_library():
             ('observe', c_int, (c_void_p, pointers['pb_rt_observation'], c_size_t)),
             ('read', c_int, (c_void_p, pointers['pb_rt_sample'], c_size_t, c_uint32, c_int64, POINTER(c_uint32))),
             ('events', c_int, (c_void_p, c_uint64, pointers['pb_rt_event'], c_size_t, c_uint32, POINTER(c_uint32))),
+            ('read_batch', c_int, (c_void_p, pointers['pb_rt_sample'], c_size_t, c_uint32, c_uint32, c_int64,
+                                   POINTER(c_uint32))),
+            ('capture_start', c_int, (c_void_p, pointers['pb_rt_capture'], c_size_t)),
+            ('capture_stop', c_int, (c_void_p, c_int)), ('capture_wait', c_int, (c_void_p, c_int64)),
+            ('capture_status', c_int, (c_void_p, POINTER(_Status), c_size_t)),
             ('name', c_char_p, (c_uint32, c_uint32))):
         function = getattr(lib, 'pb_rt_' + name)
         function.restype, function.argtypes = result, arguments
@@ -180,10 +185,30 @@ class Session:
             raise AssertionError('pb_rt_observe failed')
         return out
 
-    def read(self, capacity=1024, timeout_ns=20 * SECOND):
+    def read(self, capacity=1024, timeout_ns=20 * SECOND, wanted=None):
         rows, count = (Sample * capacity)(), c_uint32()
-        rc = self.lib.pb_rt_read(self.handle, rows, ctypes.sizeof(Sample), capacity, timeout_ns, ctypes.byref(count))
+        if wanted is None:
+            rc = self.lib.pb_rt_read(self.handle, rows, ctypes.sizeof(Sample), capacity, timeout_ns, ctypes.byref(count))
+        else:
+            rc = self.lib.pb_rt_read_batch(self.handle, rows, ctypes.sizeof(Sample), capacity, wanted, timeout_ns,
+                                           ctypes.byref(count))
         return rc, rows[:count.value]
+
+    def capture_start(self, path, **fields):
+        capture = default_config(capture=dict(path=str(path).encode(), **fields)).capture
+        return self.lib.pb_rt_capture_start(self.handle, capture, ctypes.sizeof(capture))
+
+    def capture_stop(self, cancel=False):
+        return self.lib.pb_rt_capture_stop(self.handle, cancel)
+
+    def capture_wait(self, timeout_ns=20 * SECOND):
+        return self.lib.pb_rt_capture_wait(self.handle, timeout_ns)
+
+    def capture_status(self):
+        out = _Status()
+        if self.lib.pb_rt_capture_status(self.handle, out, ctypes.sizeof(out)):
+            raise AssertionError('pb_rt_capture_status failed')
+        return out
 
     def read_all(self):
         out = []

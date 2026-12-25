@@ -24,10 +24,10 @@ public:
     }
     [[nodiscard]] std::uint32_t pop(pb_rt_sample* out, std::uint32_t capacity) noexcept {
         const auto count = static_cast<std::uint32_t>(std::min<std::size_t>(size_, capacity));
-        for (std::uint32_t i = 0; i < count; ++i) {
-            out[i] = slots_[head_];
-            head_ = (head_ + 1) % slots_.size();
-        }
+        const std::size_t first = std::min<std::size_t>(count, slots_.size() - head_);
+        std::copy_n(slots_.data() + head_, first, out);
+        std::copy_n(slots_.data(), count - first, out + first);
+        head_ = (head_ + count) % slots_.size();
         size_ -= count;
         delivered_ += count;
         return count;
