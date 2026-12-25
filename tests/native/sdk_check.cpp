@@ -1,4 +1,5 @@
 // The contract of pulsebridge.hpp, built like a program of a user: installed headers and library only.
+#include <algorithm>
 #include <malloc.h>
 
 #include <array>
@@ -43,6 +44,18 @@ static int error_of(Function function) {
 static long threads() {
     const std::filesystem::directory_iterator tasks("/proc/self/task");
     return std::distance(begin(tasks), end(tasks));
+}
+
+static const long idle_threads = threads();  // Before any session.
+
+// A joined thread can still be listed for a moment while the kernel removes it. A leaked one stays.
+static bool no_thread_is_left() {
+    const auto limit = std::chrono::steady_clock::now() + 2s;
+    while (threads() != idle_threads) {
+        if (std::chrono::steady_clock::now() > limit) return false;
+        std::this_thread::sleep_for(1ms);
+    }
+    return true;
 }
 
 static_assert(!std::is_copy_constructible_v<Session> && !std::is_copy_assignable_v<Session>);
@@ -124,15 +137,14 @@ static void errors() {
 }
 
 static void the_destructor_ends_the_session() {
-    const long before = threads();
     const auto begin = std::chrono::steady_clock::now();
     {
         Session session(Config().every(1h));
         session.start();
-        CHECK(threads() > before);
+        CHECK(threads() > idle_threads);
     }
     { const Session never_started{Config()}; }
-    CHECK(threads() == before);
+    CHECK(no_thread_is_left());
     CHECK(std::chrono::steady_clock::now() - begin < 2s);
 
     // Every session has a queue of several megabytes, so one that is not freed is seen at once.
@@ -150,14 +162,13 @@ static void the_destructor_ends_the_session() {
 // join, destroy. A start, a read or a wait that does not return would block the join for ever.
 static void a_close_ends_every_use(const std::string& directory) {
     enum class Moment { before_start, during_start, at_start, reading, recording };
-    const long before = threads();
     const auto allocated = [] { const auto m = ::mallinfo2(); return m.uordblks + m.hblkhd; };
     const auto empty = allocated();
     for (int i = 0; i < 100; ++i) {
         const auto moment = static_cast<Moment>(i % 5);
-        // The handshake is answered late, so that the close surely comes during the start.
+        // The handshake is answered so late that only the close can end this start.
         const bool slow = moment == Moment::during_start;
-        Session session(Config().software_device(0, slow ? 500ms : 0ms).every(1h).queue(65536));
+        Session session(Config().software_device(0, slow ? 30s : 0s).response_timeout(60s).every(1h).queue(65536));
         std::barrier<> together(2);
         std::atomic<int> started{-1}, reads{0};
         if (moment == Moment::before_start) CHECK(session.close());
@@ -174,7 +185,10 @@ static void a_close_ends_every_use(const std::string& directory) {
         together.arrive_and_wait();
         const auto reached = [&] {
             switch (moment) {
-                case Moment::during_start: return !session.events().empty();  // The link is open.
+                case Moment::during_start: {  // A new session has an event too, so its presence proves nothing.
+                    const auto events = session.events();
+                    return std::ranges::any_of(events, [](const auto& e) { return e.code == PB_RT_EVENT_LINK_OPEN; });
+                }
                 case Moment::reading: case Moment::recording: return reads > 0;  // The next sample comes in an hour.
                 default: return true;
             }
@@ -195,12 +209,11 @@ static void a_close_ends_every_use(const std::string& directory) {
         if (moment != Moment::before_start) CHECK(session.read(buffer).state == ReadState::ended);
         CHECK(session.try_start() == EPERM);
     }
-    CHECK(threads() == before);
+    CHECK(no_thread_is_left());
     CHECK(allocated() < empty + 1'000'000);
 }
 
 static void a_move_keeps_one_owner() {
-    const long before = threads();
     Session first(Config().every(1ms));
     first.start();
     pb_runtime* const runtime = first.native_handle();
@@ -214,7 +227,7 @@ static void a_move_keeps_one_owner() {
     std::vector<Session> all;
     all.push_back(std::move(third));
     all.clear();
-    CHECK(threads() == before);
+    CHECK(no_thread_is_left());
 }
 
 static void a_config_can_be_copied_and_reused(const std::string& directory) {
