@@ -6,6 +6,12 @@ unpublished candidates or corrective work folded into a later release. See
 
 ## 8.5.0.dev1 — Unpublished V8.5 development campaign
 
+- Fix a client that could hang after Ctrl-C, with both engines. Python can deliver Ctrl-C between
+  taking a lock and the code that releases it; the lock then stayed taken and a later call or `close()`
+  waited forever. A session's locks, events and threads now close those moments. What remains is in
+  [the engine's document](docs/V85_A6_PYTHON_NATIVE_ENGINE.md#threads-ctrl-c-and-processes).
+- Add `Session::close(timeout)` to the C++ SDK: cancel and wait, from any thread and at any moment,
+  so that a session used by several threads has a safe way to end. No change of the C ABI.
 - Add timing, loss and progress reports (stage A5). A capture handle has `progress()`: records
   refused, written, flushed and durable, the queue's high water, the age of the oldest record and
   the time under pressure. A `Client` diagnosis has stage latencies, connection epochs and the

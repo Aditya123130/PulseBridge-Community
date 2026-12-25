@@ -3,6 +3,7 @@
 
 #include <array>
 #include <atomic>
+#include <barrier>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -145,6 +146,59 @@ static void the_destructor_ends_the_session() {
     CHECK(allocated() < empty + 1'000'000);
 }
 
+// The supported way to end a session that other threads use, at each stage of its life: close,
+// join, destroy. A start, a read or a wait that does not return would block the join for ever.
+static void a_close_ends_every_use(const std::string& directory) {
+    enum class Moment { before_start, during_start, at_start, reading, recording };
+    const long before = threads();
+    const auto allocated = [] { const auto m = ::mallinfo2(); return m.uordblks + m.hblkhd; };
+    const auto empty = allocated();
+    for (int i = 0; i < 100; ++i) {
+        const auto moment = static_cast<Moment>(i % 5);
+        // The handshake is answered late, so that the close surely comes during the start.
+        const bool slow = moment == Moment::during_start;
+        Session session(Config().software_device(0, slow ? 500ms : 0ms).every(1h).queue(65536));
+        std::barrier<> together(2);
+        std::atomic<int> started{-1}, reads{0};
+        if (moment == Moment::before_start) CHECK(session.close());
+        std::thread user([&] {
+            together.arrive_and_wait();
+            started = session.try_start();
+            std::array<Sample, 8> buffer;
+            while (started == 0 && session.read(buffer)) ++reads;
+        });
+        std::thread waiter([&] {
+            while (session.status().state == PB_RT_CREATED) std::this_thread::yield();
+            CHECK(session.wait());
+        });
+        together.arrive_and_wait();
+        const auto reached = [&] {
+            switch (moment) {
+                case Moment::during_start: return !session.events().empty();  // The link is open.
+                case Moment::reading: case Moment::recording: return reads > 0;  // The next sample comes in an hour.
+                default: return true;
+            }
+        };
+        while (!reached()) std::this_thread::yield();
+        const auto path = directory + "/close-" + std::to_string(i);
+        if (moment == Moment::recording) session.start_capture(Capture(path));
+        std::thread other([&] { CHECK(session.close()); });
+        CHECK(session.close());
+        CHECK(session.status().state == PB_RT_TERMINAL && session.close(0ns));
+        other.join();
+        waiter.join();
+        user.join();
+        if (moment == Moment::before_start) CHECK(started == EPERM);
+        if (moment == Moment::during_start) CHECK(started == ECANCELED);
+        if (moment == Moment::recording) CHECK(session.wait_capture(0ns));
+        std::array<Sample, 8> buffer;
+        if (moment != Moment::before_start) CHECK(session.read(buffer).state == ReadState::ended);
+        CHECK(session.try_start() == EPERM);
+    }
+    CHECK(threads() == before);
+    CHECK(allocated() < empty + 1'000'000);
+}
+
 static void a_move_keeps_one_owner() {
     const long before = threads();
     Session first(Config().every(1ms));
@@ -152,6 +206,7 @@ static void a_move_keeps_one_owner() {
     pb_runtime* const runtime = first.native_handle();
     Session second = std::move(first);
     CHECK(second.native_handle() == runtime && first.native_handle() == nullptr);
+    CHECK(first.close() && second.status().state == PB_RT_RUNNING);  // Nothing is left to close there.
     Session third(Config().every(1h));
     third.start();
     third = std::move(second);  // Ends the session that third had.
@@ -236,6 +291,7 @@ int main(int argc, char** argv) {
     a_negative_timeout_does_not_wait(directory);
     errors();
     the_destructor_ends_the_session();
+    a_close_ends_every_use(directory);
     a_move_keeps_one_owner();
     a_config_can_be_copied_and_reused(directory);
     captures_of_a_running_session(directory);

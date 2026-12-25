@@ -19,7 +19,10 @@
 // keep everything that was recorded. A moved-from Session may only be destroyed or assigned.
 //
 // Threads: every member function may be called from any thread, except the destructor and
-// a move. Do not use a Session in a child process after fork.
+// a move. To end a session that other threads use: call close(), join those threads, then
+// destroy it. After close() no call of theirs waits any more. Destroying a Session while
+// another thread is in one of its functions is undefined behaviour, as for every C++ object.
+// Do not use a Session in a child process after fork.
 #ifndef PULSEBRIDGE_HPP
 #define PULSEBRIDGE_HPP
 #include <cerrno>
@@ -229,6 +232,15 @@ public:
     // Neither waits.
     void stop() noexcept { pb_rt_request_stop(runtime_.get(), 0); }
     void cancel() noexcept { pb_rt_request_stop(runtime_.get(), 1); }
+
+    // Cancels the session and waits until it has ended, whether it was started, is starting or
+    // was never started. From then on start is refused (EPERM) and read and wait return at once.
+    // Any thread may call it, also several and more than once. False: the time passed first, which
+    // only a blocked disk or device can cause; the destructor would have to leave the runtime allocated.
+    [[nodiscard]] bool close(Duration timeout = std::chrono::seconds(5)) noexcept {
+        cancel();
+        return pb_rt_wait(runtime_.get(), detail::timeout_ns(timeout)) != ETIMEDOUT;
+    }
 
     // Whether the session has ended. It does not end by itself without a limit or a stop.
     [[nodiscard]] bool wait(Duration timeout = forever) { return ended(pb_rt_wait(runtime_.get(), detail::timeout_ns(timeout)), "pb_rt_wait"); }

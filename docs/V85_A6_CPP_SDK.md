@@ -45,6 +45,7 @@ wheels of the release workflow that is glibc 2.28.
 | `Session(config)` | One session. It can be moved, not copied |
 | `start()` / `try_start()` | Throws `SessionError` / returns the error number |
 | `read(buffer, timeout, wanted)` | A `Batch`: the filled part of the buffer and a `ReadState` |
+| `close(timeout)` | Cancel and wait, from any thread and at any moment; `false` at the timeout |
 | `stop()`, `cancel()`, `wait(timeout)` | End early; `wait` is `false` at the timeout |
 | `start_capture`, `stop_capture`, `cancel_capture`, `wait_capture` | Record part of a session |
 | `status`, `metrics`, `observe`, `capture_status`, `events` | Snapshots, the structures of the C ABI |
@@ -61,6 +62,11 @@ wheels of the release workflow that is glibc 2.28.
   allocated, because freeing it would be unsafe.
 - **Threads.** Every method may be called from any thread. Moving and destroying need that no other
   thread uses the session.
+- **Ending a session that other threads use.** Call `close()`, join those threads, then destroy the
+  session. `close()` may come before, during or after `start()`. After it, no call waits any more, so the
+  joins end. Destroying a session while another thread is still inside one of its functions is
+  undefined behaviour. In that case the library refuses to free the runtime while `start()` or
+  `start_capture()` runs, which leaves it allocated. That is a safeguard, not a supported way to end.
 - **Compatibility.** The header is compiled into your program. No C++ type crosses the library's
   boundary, so the compilers may differ. The constructor checks the ABI version.
 
