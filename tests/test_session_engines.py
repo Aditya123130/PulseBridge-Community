@@ -386,6 +386,46 @@ class NativeEngineTests(unittest.TestCase):
         self.assertRegex(out, r'^open \[2\]\nclosed\n$')
         self.assertLess(seconds, 5)
 
+    def test_samples_taken_before_an_interrupt_go_to_the_next_reader(self):
+        with Client(config(rate=100, warmup_rate=100), engine='native') as client:
+            runtime, reads = client._native._runtime, []
+            library = runtime._library
+
+            def read(*arguments):  # Ctrl-C arrives when the native call has just stored a sample.
+                reads.append(library.read(*arguments[:4], 1, *arguments[5:]))
+                raise KeyboardInterrupt
+            runtime._library = mock.Mock(wraps=library, read=read)
+            with self.assertRaises(KeyboardInterrupt):
+                client.read_samples(8, 5, min_count=8)
+            runtime._library = library
+            self.assertEqual(reads, [0])
+            self.assertEqual([client.read_sample(2).index for _ in range(12)], list(range(1, 13)))
+
+    def test_a_read_waits_for_its_minimum_although_a_sample_is_queued(self):
+        with Client(config(rate=10, warmup_rate=10), engine='native') as client:
+            deadline = time.monotonic() + 5
+            while not client.metrics().queued and time.monotonic() < deadline:
+                time.sleep(.001)
+            self.assertEqual(len(client.read_samples(4, 5, min_count=4)), 4)
+
+    def test_samples_left_by_a_session_that_ended_itself_are_discarded_by_close(self):
+        make = NativeSession._native_config
+
+        def leaving(session, *arguments):
+            result = make(session, *arguments)
+            result.synthetic.disconnect_after = 6
+            return result
+        with mock.patch.object(NativeSession, '_native_config', leaving):
+            client = Client(config(), engine='native').open()
+        deadline = time.monotonic() + 5
+        while client._native._runtime.status().state != binding.TERMINAL and time.monotonic() < deadline:
+            time.sleep(.005)
+        before = client.metrics()
+        client.close()
+        m = client.metrics()
+        self.assertGreater(before.queued, 0)
+        self.assertEqual((m.queued, m.discarded, m.accepted), (0, before.queued, before.queued))
+
     def test_exit_without_close(self):
         code, out, errors, seconds = self.run_child(
             "c = Client(ClientConfig(backend='simulator', profile='fast'), engine='native').open()\n"
@@ -480,7 +520,8 @@ class SerialEngineTests(unittest.TestCase):
 
     def test_a_lost_link_ends_the_native_session_with_its_cause(self):
         with self.Device('--hangup-after', 20) as device:
-            client = self.client(device, 'native').open()
+            # Paced, so that the capture has begun long before the device leaves.
+            client = self.client(device, 'native', rate=50, warmup_rate=50).open()
             capture = client.start_capture(self.path / 'lost')
             events, rows = client.events(), []
             with self.assertRaises(InvalidStateError):

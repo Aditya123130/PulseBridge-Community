@@ -550,4 +550,3 @@ class NativeSession:
 
     def capabilities(self):
         return self._library.capability_names()
-

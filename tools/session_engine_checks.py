@@ -24,9 +24,9 @@ BINDING, SESSION, CLIENT = '_runtime_native.py', 'native_session.py', 'session.p
 # name: (test class that must fail, file in pi/, original text, planted defect)
 DEFECTS = {
     'silent_fallback_to_python': ('NativeEngine', CLIENT,
-                                  '            self._native = NativeSession(self.config, sample_capacity, transport_factory)\n',
+                                  '            self._native = native_session.NativeSession(self.config, sample_capacity, transport_factory)\n',
                                   '            try:\n'
-                                  '                self._native = NativeSession(self.config, sample_capacity, transport_factory)\n'
+                                  '                self._native = native_session.NativeSession(self.config, sample_capacity, transport_factory)\n'
                                   '            except ConfigurationError:\n                pass\n'),
     'version_not_checked': ('NativeEngine', BINDING, ' or self.version != __version__:', ':'),
     'compat_accepted': ('NativeEngine', SESSION, "if config.profile == 'compat':", 'if False:'),
@@ -43,9 +43,9 @@ DEFECTS = {
                                  'dropped=status.dropped, discarded=status.discarded, refused=0'),
     'dropped_and_discarded_swapped': ('SampleContract', SESSION, 'status.samples, status.queued, status.dropped, m.requests',
                                       'status.samples, status.queued, status.discarded, m.requests'),
-    'closed_queue_not_discarded': ('SampleContract', SESSION, '            status.discarded += status.queued\n', ''),
+    'closed_queue_not_discarded': ('NativeEngine', SESSION, '            status.discarded += status.queued\n', ''),
     'partial_read_lost': ('SampleContract', BINDING, '                    got += taken\n', '                    got = taken\n'),
-    'minimum_ignored': ('SampleContract', BINDING, 'if got < least and error in (0, ETIMEDOUT) and timeout > 0:',
+    'minimum_ignored': ('NativeEngine', BINDING, 'if got < least and error in (0, ETIMEDOUT) and timeout > 0:',
                         'if got < 1 and error in (0, ETIMEDOUT) and timeout > 0:'),
     'close_keeps_session_running': ('LifecycleContract', SESSION, '            runtime.stop(True)\n', ''),
     'events_repeated': ('LifecycleContract', SESSION, '                self._seen = event.sequence\n', ''),
