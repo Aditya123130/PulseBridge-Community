@@ -65,9 +65,8 @@ class SampleBuffer:
             if capture is not None:
                 # Fixed internal bounded admission only: no IO, joins or user callbacks.
                 # Lock order is buffer -> capture; capture never acquires buffer.
-                from .capture import _snapshot_from_row
                 try:
-                    snapshot = _snapshot_from_row(row, source_kind, self._generation)
+                    snapshot = capture._snapshot(row, source_kind, self._generation)
                 except MemoryError:
                     snapshot = None
                 if snapshot is not None:

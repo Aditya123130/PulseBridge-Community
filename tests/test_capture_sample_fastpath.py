@@ -42,6 +42,31 @@ def general_size(body):
 
 
 class SampleFastPathTests(unittest.TestCase):
+    def test_the_limits_of_a_capturable_sample_are_exact(self):
+        good = dict(index=0, request=0, sequence=0, boot_id='', symbol='', source='', started=0, received=0,
+                    classified=0, nonce=0, kind='custom', movement=0, latency=0)
+        u64, u32 = (1 << 64) - 1, (1 << 32) - 1
+        times = dict(started=u64, received=u64, classified=u64)
+        accepted = [{}, dict(index=u64), dict(latency=u64), times, dict(received=1, classified=1), dict(classified=1),
+                    dict(movement=-(1 << 63)), dict(movement=(1 << 63) - 1), dict(kind='physical_usb'),
+                    dict(kind='software_fixture')]
+        refused = [dict(index=u64 + 1), dict(latency=u64 + 1), dict(classified=u64 + 1), dict(started=-1),
+                   dict(started=1), dict(received=1), dict(movement=-(1 << 63) - 1), dict(movement=1 << 63),
+                   dict(kind='other'), dict(kind=None)]
+        for name in ('request', 'sequence', 'nonce'):
+            accepted.append({name: u32})
+            refused.append({name: u32 + 1})
+        for name in ('boot_id', 'symbol', 'source'):
+            accepted += [{name: 'x' * 4096}, {name: '\u00e9' * 2048}]
+            refused += [{name: 'x' * 4097}, {name: '\u00e9' * 2049}, {name: '\ud800'}, {name: b'x'}]
+        for name in ('index', 'request', 'sequence', 'started', 'received', 'classified', 'nonce', 'movement', 'latency'):
+            refused += [{name: False}, {name: 0.0}, {name: None}]
+        for name in ('index', 'request', 'sequence', 'nonce', 'latency'):
+            refused.append({name: -1})
+        for expected, changes in [(True, c) for c in accepted] + [(False, c) for c in refused]:
+            with self.subTest(changes=changes):
+                self.assertIs(capture._capture_values_valid(tuple({**good, **changes}.values())), expected)
+
     def test_canonical_bytes_and_size_equal_the_general_path(self):
         rng = random.Random(840204)
         checked = 0

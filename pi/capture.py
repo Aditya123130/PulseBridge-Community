@@ -208,26 +208,30 @@ def _sample_payload_valid(payload):
     return _capture_values_valid(tuple(payload[key] for key in _CAPTURE_KEYS))
 
 
+_UINT32_MAX, _UINT64_MAX = (1 << 32) - 1, (1 << 64) - 1
+
+
 def _capture_values_valid(values):
+    """Written out, without loops: this runs for every captured sample."""
     (index, request, sequence, boot_id, symbol, source, started, received,
      classified, nonce, source_kind, movement, latency) = values
-    for value in (boot_id, symbol, source, source_kind):
-        if type(value) is not str or len(value) > 4096:
-            return False
-        try:
-            if not value.isascii() and len(value.encode('utf-8')) > 4096:
-                return False
-        except UnicodeError:
-            return False
-    for value in (index, latency, started, received, classified):
-        if type(value) is not int or not 0 <= value < 1 << 64:
-            return False
-    for value in (request, sequence, nonce):
-        if type(value) is not int or not 0 <= value < 1 << 32:
-            return False
-    return (type(movement) is int and -(1 << 63) <= movement < 1 << 63 and
+    return (type(boot_id) is type(symbol) is type(source) is type(source_kind) is str and
+            type(index) is type(request) is type(sequence) is type(started) is type(received) is
+            type(classified) is type(nonce) is type(movement) is type(latency) is int and
             source_kind in ('physical_usb', 'software_fixture', 'custom') and
-            started <= received <= classified)
+            0 <= started <= received <= classified <= _UINT64_MAX and
+            0 <= index <= _UINT64_MAX and 0 <= latency <= _UINT64_MAX and
+            0 <= request <= _UINT32_MAX and 0 <= sequence <= _UINT32_MAX and 0 <= nonce <= _UINT32_MAX and
+            -(1 << 63) <= movement < 1 << 63 and
+            _text_fits(boot_id) and _text_fits(symbol) and _text_fits(source))
+
+
+def _text_fits(text):
+    try:
+        return len(text) <= 4096 and (text.isascii() or len(text.encode('utf-8')) <= 4096)
+    except UnicodeError:
+        return False
+
 
 _ROW_VALUES = itemgetter(*_RAW_FIELDS)  # row[key] for each field, as one tuple
 
@@ -580,6 +584,10 @@ class CaptureHandle:
                                               'ewma_gap_ns': self._adaptive.ewma}
             counters['policy'] = WAKE_POLICIES[self._wake_mode]
             return counters
+
+    @staticmethod
+    def _snapshot(row, source_kind, generation):
+        return _snapshot_from_row(row, source_kind, generation)
 
     def _offer_sample(self, row, source_kind, generation):
         if type(row) is _SampleSnapshot:
