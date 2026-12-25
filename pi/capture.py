@@ -1,6 +1,8 @@
 """Generation-owned bounded capture. Only the writer performs file IO."""
 from collections import deque
+from functools import partial
 from json.encoder import encode_basestring_ascii as _json_string
+from ._interrupt import Monitor, Thread, start_thread
 from ._sample_snapshot import _SampleSnapshot, _CapturePayload, _RAW_FIELDS, _CAPTURE_KEYS
 import math
 from operator import itemgetter
@@ -262,14 +264,11 @@ _BUFFER_BYTES = 8192
 
 
 def _open_output(path):
-    """Explicit trusted-local path; never overwrite or follow a final symlink."""
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0)
-    fd = os.open(path, flags, 0o600)
-    try:
-        return os.fdopen(fd, 'wb', _BUFFER_BYTES)
-    except BaseException:
-        os.close(fd)
-        raise
+    """Create the file exclusively, for its owner only; exclusive creation follows no symlink.
+
+    One C call from the descriptor to the file object, so Ctrl-C cannot lose the descriptor.
+    """
+    return open(path, 'xb', _BUFFER_BYTES, opener=partial(os.open, mode=0o600))
 
 
 def _remove_unused_output(path, file):
@@ -301,7 +300,7 @@ class CaptureHandle:
     engine = 'python'
     engine_fallback: str | None = None
 
-    def __init__(self, path, *, session_id, generation, config=None):
+    def __init__(self, path, *, session_id, generation, config=None, _created=None):
         self.config = config if config is not None else CaptureConfig()
         if not isinstance(self.config, CaptureConfig):
             raise TypeError('config must be CaptureConfig')
@@ -318,7 +317,7 @@ class CaptureHandle:
                               if type(self.capture_id) is type(session_id) is str and type(generation) is int
                               else None)
         self.path = Path(path)
-        self._condition = threading.Condition()
+        self._condition = Monitor()
         self._queue = deque()
         self._offered = self._admitted = self._rejected = 0
         self._written = self._failed = self._discarded = 0
@@ -337,11 +336,16 @@ class CaptureHandle:
         self._init_progress()
         self._reserved = 0
         self._file = _open_output(self.path)
-        self._thread = threading.Thread(target=self._consume, name='pulsebridge-capture', daemon=True)
+        self._thread = Thread(target=self._consume, name='pulsebridge-capture', daemon=True)
         try:
             self._offer(generation, 'lifecycle', {'state': 'active'})
-            self._thread.start()
+            if _created is not None:
+                _created.append(self)
+            start_thread(self._thread)
         except BaseException:
+            if self._thread.ident is not None:  # Ctrl-C after the start: the writer owns the file.
+                self._request_stop(True)
+                raise
             # No writer exists, so nothing was written. Leaving the exclusively
             # created file would make every retry fail with FileExistsError.
             _remove_unused_output(self.path, self._file)
@@ -430,7 +434,7 @@ class CaptureHandle:
                     # One notify per wait: the writer re-reads the queue when it runs.
                     self._waiting = False
                     self._wake_counts['notifies'] += 1
-                    self._condition.notify()
+                    self._condition.notify_all()
                 return True
             self._rejected += 1
             self._fail_locked(code)
@@ -784,9 +788,17 @@ class CaptureHandle:
                 self._cancelled = self._cancelled or (cancel and not self._decided)
                 self._condition.notify_all()
 
+    def _join(self, timeout=None):
+        try:
+            self._thread.join(timeout)
+        except RuntimeError:
+            if self._thread.ident is not None:
+                raise
+            # Ctrl-C prevented the start, so there is nothing to wait for.
+
     def _poll(self, timeout):
         """Wait without declaring a shutdown failure; for owners that keep waiting."""
-        self._thread.join(timeout)
+        self._join(timeout)
         return self.status()
 
     def wait(self, *, timeout=None):
@@ -794,7 +806,7 @@ class CaptureHandle:
             _timeout(timeout)
         if threading.current_thread() is self._thread:
             raise RuntimeError('writer cannot join itself')
-        self._thread.join(timeout)
+        self._join(timeout)
         with self._condition:
             # A writer that marked itself terminated has finished and is only
             # returning, so the deadline did not cut it short. The native engine
@@ -803,5 +815,5 @@ class CaptureHandle:
             if not ended and self._shutdown is None:
                 self._shutdown = 'drain_timeout' if self._pending else 'cleanup_timeout'
         if ended:
-            self._thread.join()
+            self._join()
         return self.status()

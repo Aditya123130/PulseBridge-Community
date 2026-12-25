@@ -12,6 +12,7 @@ if TYPE_CHECKING:
     from .capture import CaptureHandle
     from .native_session import NativeSession
 
+from ._interrupt import Event, Guard, Monitor, start_thread
 from .adapters import Transport, SerialTransport, SimulatorTransport
 from .config import ClientConfig
 from .errors import ConfigurationError, ConnectionError, InvalidStateError, SampleTimeout, ShutdownError
@@ -33,16 +34,20 @@ class SampleBuffer:
             raise ValueError("sample capacity must be an integer in 1..65536")
         self._capacity = capacity
         self._rows = deque()
-        self._condition = threading.Condition()
+        self._condition = Monitor()
         self._closed = False
         self.dropped = 0
-        self.delivered = 0
         self.discarded = 0
         self.refused = 0  # Published after the buffer closed: in no other count.
         self._generation = generation
         self._observations = observations
         self._high_water = self._offered = 0
         self._capture: CaptureHandle | None = None
+
+    @property
+    def delivered(self) -> int:
+        """Samples taken by readers. Derived, so an interrupted read cannot unbalance the counts."""
+        return self._offered - self.dropped - self.discarded - len(self._rows)
 
     def publish(self, state, row, histories, source_kind):
         """Returns when the capture admitted the sample (T3), or None if none did."""
@@ -111,14 +116,10 @@ class SampleBuffer:
     def get(self, timeout: float):
         deadline = time.monotonic() + _duration(timeout)
         with self._condition:
-            while not self._rows:
-                if self._closed:
-                    return None
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise SampleTimeout("No sample before deadline")
-                self._condition.wait(remaining)
-            self.delivered += 1
+            if not self._condition.wait_for(lambda: self._rows or self._closed, deadline - time.monotonic()):
+                raise SampleTimeout("No sample before deadline")
+            if not self._rows:
+                return None
             row = self._rows.popleft()
             if self._observations is not None:
                 self._observations.increment("samples_delivered")
@@ -129,15 +130,11 @@ class SampleBuffer:
         """Up to most rows after waiting up to timeout for least; [] if none came by then."""
         deadline = time.monotonic() + timeout
         with self._condition:
-            while len(self._rows) < least and not self._closed:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    break
-                self._condition.wait(remaining)
+            self._condition.wait_for(lambda: len(self._rows) >= least or self._closed,
+                                     deadline - time.monotonic())
             rows = [self._rows.popleft() for _ in range(min(most, len(self._rows)))]
             if not rows and self._closed:
                 raise InvalidStateError("Session stream ended")
-            self.delivered += len(rows)
             if self._observations is not None and rows:
                 now = time.monotonic_ns()
                 self._observations.increment("samples_delivered", len(rows))
@@ -194,9 +191,10 @@ class Client:
             self._native = native_session.NativeSession(self.config, sample_capacity, transport_factory)
         self._capacity = sample_capacity
         self._factory = transport_factory
-        self._lock = threading.Lock()
-        self._close_gate = threading.Lock()
-        self._capture_gate = threading.Lock()
+        self._lock = Guard()
+        self._close_gate = Guard()
+        self._capture_gate = Guard()
+        self._created: list = []  # What the last start_capture created, even if interrupted.
         self._capture: CaptureHandle | None = None
         self._phase = "closed"
         self._generation = 0
@@ -204,8 +202,8 @@ class Client:
         self._state = None
         self._buffer = None
         self._directory = None
-        self._stop = threading.Event()
-        self._startup_done = threading.Event()
+        self._stop = Event()
+        self._startup_done = Event()
         self._startup_done.set()
         self._failure = None
         self._cleanup_errors = []
@@ -228,85 +226,92 @@ class Client:
         if self._native is not None:
             self._native.open(timeout)
             return self
-        with self._lock:
-            if self._phase != "closed" or self._alive():
-                raise InvalidStateError("Previous session generation is still active")
-            self._phase = "opening"
-            self._worker = None
-            self._state = None
-            self._buffer = None
-            self._generation += 1
-            self._observations.close()
-            self._observations = observations = ObservationStore(str(uuid.uuid4()), self._generation)
-            observations.event("session_starting", reason="opening")
-            self._failure = None
-            self._cleanup_errors = []
-            self._stop = stop = threading.Event()
-            self._startup_done = startup_done = threading.Event()
-            generation = self._generation
-        startup_error = None
+        begun = False
+        failure: BaseException | None = None
         try:
-            from .app import RunConfig
-            from .engine import State
-            from .transport import SerialWorker
-            directory = tempfile.TemporaryDirectory(prefix="pulsebridge-sdk-")
+            startup_done = Event()
+            try:
+                with self._lock:
+                    if self._phase != "closed" or self._alive():
+                        raise InvalidStateError("Previous session generation is still active")
+                    generation = self._generation + 1
+                    observations = ObservationStore(str(uuid.uuid4()), generation)
+                    observations.event("session_starting", reason="opening")
+                    stop, previous = Event(), self._observations
+                    # No call from here to the last assignment: Ctrl-C finds the old state or the new one.
+                    self._worker = self._state = self._buffer = self._failure = None
+                    self._cleanup_errors = []
+                    self._stop, self._startup_done = stop, startup_done
+                    self._observations, self._generation, self._phase = observations, generation, "opening"
+                    begun = True
+                    previous.close()
+                worker = self._start_worker(generation, observations, stop)
+            except BaseException as error:
+                failure = error
+                raise
+            finally:
+                # This event belongs to the initiating generation, never its successor.
+                startup_done._flag = True  # Not a call, so Ctrl-C cannot come first: close waits for it.
+                startup_done.set()
+            if not self._negotiated(worker, stop, time.monotonic() + timeout):
+                failure = worker.failure
+                raise ConnectionError("Connection negotiation failed or timed out") from failure
             with self._lock:
-                self._directory = directory
-            config = self.config
-            args = RunConfig(
-                port=config.port, profile=config.profile, baud=config.baud,
-                rate=config.rate, warmup_rate=config.warmup_rate,
-                threshold=config.threshold, timeout=config.timeout,
-                boot_wait=config.boot_wait, board_profile=config.board_profile,
-                protocol="3", history=None, device_seed=0, log="off",
-                quiet=True, target_us=9000, terminal="tape",
-                run_dir=Path(directory.name))
-            assert config.rate is not None
-            state = State(config.rate, config.threshold)
-            buffer = SampleBuffer(self._capacity, generation, observations)
-            worker = SerialWorker(state, args, stop)
-            worker.observations = observations
-            with self._lock:
-                self._state, self._buffer, self._worker = state, buffer, worker
-            worker.sample_buffer = buffer
-            worker.adapter_factory = self._factory or (
-                (lambda: SimulatorTransport(config.board_profile, config.timeout))
-                if config.backend == "simulator" else
-                (lambda: SerialTransport(config.port, config.timeout)))
-            if stop.is_set():
-                worker.close_outputs()
-                raise ConnectionError("Startup cancelled")
-            worker.start()
+                if (self._generation == generation and self._worker is worker
+                        and self._phase == "opening" and not stop.is_set()):
+                    self._phase = "open"
+                    observations.event("session_active", reason="negotiated")
+                    return self
+            raise ConnectionError("Startup cancelled")
         except BaseException as error:
-            startup_error = error
-            self._record_open_error(generation, error)
-            raise
-        finally:
-            # This event belongs to the initiating generation, never its successor.
-            startup_done.set()
-            if startup_error is not None:
+            if begun:
+                self._record_open_error(generation, failure if isinstance(error, Exception) else error)
                 try:
                     self._close_generation(generation)
                 except Exception as cleanup:
                     self._record_open_error(generation, cleanup, cleanup=True)
-        deadline = time.monotonic() + timeout
+            raise
+
+    @staticmethod
+    def _negotiated(worker, stop, deadline):
         while not worker.ready.wait(min(.02, max(0, deadline - time.monotonic()))):
             if not worker.is_alive() or stop.is_set() or time.monotonic() >= deadline:
-                error = worker.failure
-                self._record_open_error(generation, error)
-                try:
-                    self._close_generation(generation)
-                except Exception as cleanup:
-                    self._record_open_error(generation, cleanup, cleanup=True)
-                raise ConnectionError("Connection negotiation failed or timed out") from error
+                return False
+        return True
+
+    def _start_worker(self, generation, observations, stop):
+        from .app import RunConfig
+        from .engine import State
+        from .transport import SerialWorker
+        directory = tempfile.TemporaryDirectory(prefix="pulsebridge-sdk-")
         with self._lock:
-            if (self._generation == generation and self._worker is worker
-                    and self._phase == "opening" and not stop.is_set()):
-                self._phase = "open"
-                observations.event("session_active", reason="negotiated")
-                return self
-        self._close_generation(generation)
-        raise ConnectionError("Startup cancelled")
+            self._directory = directory
+        config = self.config
+        args = RunConfig(
+            port=config.port, profile=config.profile, baud=config.baud,
+            rate=config.rate, warmup_rate=config.warmup_rate,
+            threshold=config.threshold, timeout=config.timeout,
+            boot_wait=config.boot_wait, board_profile=config.board_profile,
+            protocol="3", history=None, device_seed=0, log="off",
+            quiet=True, target_us=9000, terminal="tape",
+            run_dir=Path(directory.name))
+        assert config.rate is not None
+        state = State(config.rate, config.threshold)
+        buffer = SampleBuffer(self._capacity, generation, observations)
+        worker = SerialWorker(state, args, stop)
+        worker.observations = observations
+        with self._lock:
+            self._state, self._buffer, self._worker = state, buffer, worker
+        worker.sample_buffer = buffer
+        worker.adapter_factory = self._factory or (
+            (lambda: SimulatorTransport(config.board_profile, config.timeout))
+            if config.backend == "simulator" else
+            (lambda: SerialTransport(config.port, config.timeout)))
+        if stop.is_set():
+            worker.close_outputs()
+            raise ConnectionError("Startup cancelled")
+        start_thread(worker)
+        return worker
 
     def _record_open_error(self, generation, error, *, cleanup=False):
         text = str(error) if cleanup else None
@@ -346,22 +351,26 @@ class Client:
             worker = self._worker
         if worker is not None and threading.current_thread() in (worker, worker.output_thread):
             raise ShutdownError("Owner thread requested cancellation; external close required")
-        if not self._close_gate.acquire(timeout=max(0, deadline - time.monotonic())):
-            raise ShutdownError("Another close is still in progress")
+        # Each gate is taken inside the try that releases it: Ctrl-C can follow the acquire at once.
         try:
+            if not self._close_gate.acquire(timeout=max(0, deadline - time.monotonic())):
+                raise ShutdownError("Another close is still in progress")
             with self._lock:
                 if generation != self._generation or self._phase == "closed":
                     return
-            if not self._capture_gate.acquire(timeout=max(0, deadline - time.monotonic())):
-                raise ShutdownError("Capture startup is still in progress")
             try:
-                capture = self._capture
+                if not self._capture_gate.acquire(timeout=max(0, deadline - time.monotonic())):
+                    raise ShutdownError("Capture startup is still in progress")
+                capture = self._created[-1] if self._created else self._capture
                 if capture is not None:
                     result = capture.stop(timeout=max(0, deadline - time.monotonic()), cancel=True)
                     if result.writer_alive:
                         raise ShutdownError("Capture writer remains active; restart prohibited")
             finally:
-                self._capture_gate.release()
+                try:
+                    self._capture_gate.release()
+                except RuntimeError:
+                    pass  # Not acquired.
             if not self._startup_done.wait(max(0, deadline - time.monotonic())):
                 raise ShutdownError("Startup extension has not returned")
             worker = self._worker
@@ -407,7 +416,10 @@ class Client:
                 self._observations.event("session_stopped", reason="closed")
                 self._observations.close()
         finally:
-            self._close_gate.release()
+            try:
+                self._close_gate.release()
+            except RuntimeError:
+                pass  # Not acquired.
 
     def __enter__(self) -> "Client":
         return self.open()
@@ -615,29 +627,44 @@ class Client:
         if self._native is not None:
             return self._native.start_capture(path, config, engine)
         from .capture_selection import open_capture
-        with self._capture_gate:
-            with self._lock:
-                if self._phase != "open":
-                    raise InvalidStateError("Capture requires an open session")
-                if self._capture is not None and self._capture.status().writer_alive:
+        created: list = []
+        try:
+            with self._capture_gate:
+                with self._lock:
+                    if self._phase != "open":
+                        raise InvalidStateError("Capture requires an open session")
+                    abandoned = self._created[-1] if self._created else self._capture
+                    if abandoned is self._capture:
+                        abandoned = None
+                    if abandoned is None and self._capture is not None and self._capture.status().writer_alive:
+                        raise InvalidStateError("Previous capture writer remains active")
+                    generation = self._generation
+                    session_id = self._observations._session_id
+                    buffer = self._buffer
+                if abandoned is not None and abandoned.stop(timeout=1, cancel=True).writer_alive:
                     raise InvalidStateError("Previous capture writer remains active")
-                generation = self._generation
-                session_id = self._observations._session_id
-                buffer = self._buffer
-            capture = open_capture(path, session_id=session_id, generation=generation, config=config, engine=engine)
-            with self._lock:
-                stale = self._phase != "open" or self._generation != generation
-                # Retain ownership even if close overtook filesystem startup.
-                # A timed-out cleanup must still prohibit restart.
-                self._capture = capture
-                if not stale:
-                    assert buffer is not None
-                    with buffer._condition:
-                        buffer._capture = capture
-            if stale:
-                capture.stop(cancel=True)
-                raise InvalidStateError("Session stopped during capture startup")
-            return capture
+                self._created = created
+                capture = open_capture(path, session_id=session_id, generation=generation, config=config,
+                                       engine=engine, created=created)
+                with self._lock:
+                    stale = self._phase != "open" or self._generation != generation
+                    # Retain ownership even if close overtook filesystem startup.
+                    # A timed-out cleanup must still prohibit restart.
+                    self._capture = capture
+                    if not stale:
+                        assert buffer is not None
+                        with buffer._condition:
+                            buffer._capture = capture
+                if stale:
+                    capture.stop(cancel=True)
+                    raise InvalidStateError("Session stopped during capture startup")
+                return capture
+        except BaseException:
+            # Ctrl-C can arrive when the writer already runs. Without its handle nobody
+            # could stop it, so it ends here.
+            if created:
+                created[-1]._request_stop(True)
+            raise
 
     def events(self, *, capacity: int = 256) -> EventSubscription:
         """Subscribe to bounded recent history and future events of this generation.

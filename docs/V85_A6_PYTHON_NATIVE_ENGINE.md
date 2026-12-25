@@ -77,10 +77,18 @@ builds it. The pure Python package has none, and `engine="native"` is refused th
 - A read first takes what is queued without giving up the GIL.
 - Nothing calls from the runtime into Python.
 - Ctrl-C during `start_capture` cancels the capture that was starting. Its file stays, incomplete.
-- Python can deliver Ctrl-C between taking a lock and the code that releases it. The lock then stays
-  taken and a later call on that client can wait forever. This holds for both engines and for older
-  releases. It took hundreds of interrupts in a row to hit it. After Ctrl-C, end the process or do
-  not count on the same client.
+- After Ctrl-C the same client can be used again, or closed, with both engines. No lock stays taken:
+  the locks of a session (`pi/_interrupt.py`) close the moments in which Python delivers a signal
+  between taking a lock and the code that releases it. Earlier versions could then wait forever.
+  After Ctrl-C, call `close()` or leave the `with` block, as after any other error. Limits:
+  - Ctrl-C can arrive just before your program stores the handle that `start_capture` returned.
+    `close()` still ends that capture, and so does the next `start_capture`.
+  - Rows that an interrupted read had already taken can be lost. They count as delivered.
+  - Another signal within microseconds, while the first is still being handled, can skip a cleanup
+    step. The next call on the client, or `close()`, makes up for it.
+  - Python 3.10 itself fails (`SystemError`) when several signals arrive that close together. There
+    this is qualified for single interrupts only.
+  - Locks inside Python's own library, for example while a module is first imported, are not covered.
 - Any thread may use the client. The runtime is freed with the last reference to it, never during a call.
 - A child after `fork` gets `InvalidStateError` and must open its own client.
 - At interpreter exit an open session gets one second to finish its capture, then it is cancelled.

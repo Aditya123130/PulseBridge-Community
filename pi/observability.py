@@ -7,6 +7,7 @@ import threading
 import time
 from types import MappingProxyType
 
+from ._interrupt import Monitor
 from .errors import InvalidStateError, PulseBridgeError
 from .sdk_models import Metrics
 
@@ -223,10 +224,10 @@ class EventSubscription:
         with self._store._condition:
             if self._cancelled:
                 return
+            self._store._subscriptions.discard(self)  # First: an interrupted close can be repeated.
             self._cancelled = True
             self._discarded += len(self._pending)
             self._pending.clear()
-            self._store._subscriptions.discard(self)
             self._store._condition.notify_all()
 
     def status(self) -> EventSubscriptionStatus:
@@ -372,9 +373,7 @@ class ObservationStore:
         self._origin_ns = clock()
         self._latest_ns = self._origin_ns
         self._closed_ns: int | None = None
-        # The hot recording paths take the lock directly; Condition.__enter__ is a Python frame.
-        self._lock = threading.Lock()
-        self._condition = threading.Condition(self._lock)
+        self._lock = self._condition = Monitor()
         self._counters: dict[str, int] = dict.fromkeys(_COUNTER_NAMES + _SAMPLE_COUNTERS, 0)
         self._overflowed: set[str] = set()
         self._timings = {name: _Timing() for name in _TIMING_NAMES}
@@ -442,12 +441,13 @@ class ObservationStore:
         with self._condition:
             if self._closed_ns is not None or self._event_seq == _UINT64_MAX:
                 return
-            self._event_seq += 1
+            sequence = self._event_seq + 1
             logical_ns = min(self._advance(timestamp_ns) - self._origin_ns, _UINT64_MAX)
             event = StructuredEvent(
-                _SCHEMA, self._session_id, self._generation, self._event_seq, logical_ns,
+                _SCHEMA, self._session_id, self._generation, sequence, logical_ns,
                 kind, component, severity, reason, details,
             )
+            self._event_seq = sequence  # Only now: an interrupted call leaves no gap.
             self._event_history.append(event)
             if self._subscriptions:
                 for subscription in self._subscriptions:
@@ -457,16 +457,22 @@ class ObservationStore:
     def subscribe(self, capacity: int = 256, create: Callable | None = None) -> EventSubscription:
         if type(capacity) is not int or not 1 <= capacity <= _MAX_EVENT_CAPACITY:
             raise ValueError("event capacity must be an integer from 1 to 4096")
-        with self._condition:
-            if self._closed_ns is not None:
-                raise InvalidStateError("observation store is closed")
-            if len(self._subscriptions) == _MAX_SUBSCRIPTIONS:
-                raise InvalidStateError("observation subscription limit reached")
-            subscription = (create or EventSubscription)(self, capacity)
-            for event in self._event_history:
-                subscription._offer(event)
-            self._subscriptions.add(subscription)
-            return subscription
+        subscription = None
+        try:
+            with self._condition:
+                if self._closed_ns is not None:
+                    raise InvalidStateError("observation store is closed")
+                if len(self._subscriptions) == _MAX_SUBSCRIPTIONS:
+                    raise InvalidStateError("observation subscription limit reached")
+                subscription = (create or EventSubscription)(self, capacity)
+                for event in self._event_history:
+                    subscription._offer(event)
+                self._subscriptions.add(subscription)
+                return subscription
+        except BaseException:
+            if subscription is not None:  # Interrupted: nobody has it, so nobody could close it.
+                subscription.close()
+            raise
 
     def close(self) -> None:
         timestamp_ns = self._clock()
@@ -477,6 +483,9 @@ class ObservationStore:
             self._subscriptions.clear()
             self._event_history.clear()
             self._condition.notify_all()
+
+    def _buckets(self, first, last):
+        return [counts.copy() for index, counts in self._rate_buckets if first <= index <= last]
 
     def snapshot(
         self, *, lifecycle: str, source_kind: str, metrics: Metrics, queue: QueueObservation,
@@ -502,10 +511,7 @@ class ObservationStore:
             event_sequence_exhausted = self._event_seq == _UINT64_MAX
             current_bucket = (end_ns - self._origin_ns) // _RATE_BUCKET_NS
             first_bucket = max(0, current_bucket - _RATE_BUCKET_COUNT + 1)
-            bucket_copies = [
-                counts.copy() for index, counts in self._rate_buckets
-                if first_bucket <= index <= current_bucket
-            ]
+            bucket_copies = self._buckets(first_bucket, current_bucket)
 
         idle = self._generation == 0
         window_ns = 0 if idle else end_ns - self._origin_ns

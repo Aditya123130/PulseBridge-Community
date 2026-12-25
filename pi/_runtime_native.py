@@ -17,6 +17,7 @@ import threading
 import time
 import weakref
 
+from ._interrupt import Guard
 from ._capture_native import EngineUnavailable, _Progress, _StageStats, _Status, _WakeStats, _whole
 from .errors import InvalidStateError
 from .protocol import SYMBOLS
@@ -232,7 +233,7 @@ class Runtime:
         self._library, self._handle, self._process = library, c_void_p(), os.getpid()
         self.generation = config.generation
         self._stored: list[Sample] = []  # Read, but their reader was interrupted.
-        self._stored_lock = threading.Lock()
+        self._stored_lock = Guard()
         error = library.create(ctypes.byref(config), ctypes.sizeof(config), ctypes.byref(self._handle))
         if error:
             raise OSError(error, os.strerror(error))
@@ -309,10 +310,16 @@ class Runtime:
         """1 to most samples after waiting up to timeout for least; [] if none came, None if none will."""
         handle, library = self._own(), self._library
         if self._stored:
-            with self._stored_lock:
-                kept, self._stored = self._stored[:most], self._stored[most:]
-            if kept:
-                return kept
+            kept: list[Sample] = []
+            try:
+                with self._stored_lock:
+                    kept, self._stored = self._stored[:most], self._stored[most:]
+                if kept:
+                    return kept
+            except BaseException:
+                with self._stored_lock:
+                    self._stored = kept + self._stored
+                raise
         buffer, count, got = ctypes.create_string_buffer(_ROW.size * most), c_uint32(), 0
         address, pointer = ctypes.addressof(buffer), ctypes.byref(count)
         try:
@@ -322,8 +329,8 @@ class Runtime:
             got, count.value = count.value, 0
             if got < least and error in (0, ETIMEDOUT) and timeout > 0:
                 deadline = time.monotonic() + timeout
+                left = timeout
                 while True:
-                    left = deadline - time.monotonic()
                     if left <= 0:
                         break
                     error = library.read(handle, address + got * _ROW.size, _ROW.size, most - got, least - got,
@@ -332,6 +339,7 @@ class Runtime:
                     got += taken
                     if got >= least or error not in (0, ETIMEDOUT, EINTR):
                         break
+                    left = deadline - time.monotonic()  # Last, so that try covers the loop's jump.
             if got:
                 return self._samples(buffer, got)
         except BaseException:
@@ -362,8 +370,10 @@ class Runtime:
         if handle is None or handle.value is None or os.getpid() != self._process:
             return
         library = self._library
-        library.request_stop(handle, 0)
-        if library.wait(handle, 1_000_000_000) == ETIMEDOUT:
-            library.request_stop(handle, 1)
-            library.wait(handle, 200_000_000)
-        library.destroy(handle)
+        try:
+            library.request_stop(handle, 0)
+            if library.wait(handle, 1_000_000_000) == ETIMEDOUT:
+                library.request_stop(handle, 1)
+                library.wait(handle, 200_000_000)
+        finally:
+            library.destroy(handle)  # Refuses while the session runs.

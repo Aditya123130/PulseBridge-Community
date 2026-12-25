@@ -5,6 +5,7 @@ module only starts and stops it, copies samples and snapshots out of it, and giv
 names of the Python engine. A value the runtime does not measure is named in "availability"
 or is None; it is never a zero. docs/V85_A6_PYTHON_NATIVE_ENGINE.md has the field mapping.
 """
+from _thread import start_new_thread
 import ctypes
 from errno import EPERM
 import os
@@ -14,6 +15,7 @@ import time
 from types import MappingProxyType
 import uuid
 
+from ._interrupt import Event, Guard
 from ._capture_native import NativeCaptureHandle, _ERRORS
 from . import _runtime_native as native
 from .capture_models import PROGRESS_VERSION, WAKE_POLICIES, CaptureConfig, CaptureError
@@ -101,7 +103,7 @@ class RuntimeCapture(NativeCaptureHandle):
         self.config = c = self.config.for_engine('native')
         if c.max_file_bytes < 32768 + c.max_record_bytes:
             raise ValueError('file budget must include one record and control reserve')
-        self._runtime, self._lock, self._final = runtime, threading.Lock(), None
+        self._runtime, self._lock, self._final = runtime, Guard(), None
         self._late = None  # drain_timeout or cleanup_timeout
         self.capture_id, self.session_id = str(uuid.uuid4()), session_id
         self.generation, self.path = runtime.generation, Path(path)
@@ -210,12 +212,13 @@ class NativeSession:
         if library is None:
             raise ConfigurationError('native session engine is unavailable: ' + str(reason))
         self._library, self._config, self._capacity = library, config, capacity
-        self._lock, self._capture_gate, self._pull_lock = threading.Lock(), threading.Lock(), threading.Lock()
+        self._lock, self._capture_gate, self._pull_lock = Guard(), Guard(), Guard()
         self._phase, self._generation = 'closed', 0
         self._runtime: native.Runtime | None = None
         self._capture: RuntimeCapture | None = None
         self._failure: BaseException | None = None
         self._seen = 0  # Events of the runtime that the store has.
+        self._claimed = b''  # Id of the last capture that start_capture returned.
         self._source = 'software_fixture' if config.backend == 'simulator' else _source_kind(None)
         self._observations = ObservationStore(str(uuid.uuid4()), 0)
 
@@ -246,60 +249,68 @@ class NativeSession:
 
     def open(self, timeout):
         deadline = time.monotonic() + timeout
-        with self._lock:
-            if self._phase != 'closed':
-                raise InvalidStateError('Previous session generation is still active')
-            self._phase = 'opening'
-            self._generation += 1
-            generation = self._generation
-            self._runtime = self._capture = self._failure = None
-            self._seen = 0
-            self._observations.close()
-            self._observations = ObservationStore(str(uuid.uuid4()), generation)
-            self._observations.event('session_starting', reason='opening')
-            session_id = self._observations._session_id
+        store = runtime = cause = None
+        cancelled = False
         result: list[int] = []
         try:
-            runtime = native.Runtime(self._library, self._native_config(session_id, generation))
+            with self._lock:
+                if self._phase != 'closed':
+                    raise InvalidStateError('Previous session generation is still active')
+                generation = self._generation + 1
+                starting = ObservationStore(str(uuid.uuid4()), generation)
+                starting.event('session_starting', reason='opening')
+                previous = self._observations, self._runtime  # Freed later, outside the assignments.
+                # No call from here to the last assignment: Ctrl-C finds the old state or the new one.
+                store = self._observations = starting
+                self._phase, self._generation, self._seen, self._claimed = 'opening', generation, 0, b''
+                self._runtime = self._capture = self._failure = None
+                previous[0].close()
+            runtime = native.Runtime(self._library, self._native_config(store._session_id, generation))
             with self._lock:
                 if self._phase != 'opening' or self._generation != generation:
                     raise ConnectionError('Startup cancelled')
                 self._runtime = runtime
             # The handshake takes seconds. In a thread of its own, neither Ctrl-C nor the
             # deadline has to wait for it.
-            done = threading.Event()
+            done = Event()
 
             def start():
                 try:
                     result.append(runtime.start())
                 finally:
                     done.set()
-            threading.Thread(target=start, name='pulsebridge-native-start', daemon=True).start()
-            while not done.wait(min(native._SLICE, max(0, deadline - time.monotonic()))):
-                if time.monotonic() >= deadline:
-                    break
+            start_new_thread(start, ())  # Not Thread.start, see start_thread.
+            self._wait_for_start(done, deadline)
+            if result == [0]:
+                with self._lock:
+                    if self._generation == generation and self._phase == 'opening':
+                        self._phase = 'open'
+                        self._pull()
+                        self._observations.event('session_active', reason='negotiated')
+                        return
+                cancelled = True
+            else:
+                cancelled = self._phase != 'opening'
+                cause = self._runtime_failure(runtime)
         except BaseException as error:
+            if store is None or self._observations is not store:
+                raise  # This call changed nothing.
             self._fail(generation, error)
             self._abandon(generation)
             if isinstance(error, (OSError, ValueError)):
                 raise ConnectionError('Connection negotiation failed or timed out') from error
             raise
-        if result == [0]:
-            with self._lock:
-                if self._generation == generation and self._phase == 'opening':
-                    self._phase = 'open'
-                    self._pull()
-                    self._observations.event('session_active', reason='negotiated')
-                    return
-            self._abandon(generation)
-            raise ConnectionError('Startup cancelled')
-        cancelled = self._phase != 'opening'
-        cause = self._runtime_failure(runtime)
         self._fail(generation, cause)
         self._abandon(generation)
         if cancelled and cause is None:
             raise ConnectionError('Startup cancelled')
         raise ConnectionError('Connection negotiation failed or timed out') from cause
+
+    @staticmethod
+    def _wait_for_start(done, deadline):
+        while not done.wait(min(native._SLICE, max(0, deadline - time.monotonic()))):
+            if time.monotonic() >= deadline:
+                break
 
     def _fail(self, generation, error):
         with self._lock:
@@ -407,20 +418,23 @@ class NativeSession:
         if runtime is None:
             return
         with self._pull_lock:
-            for event in runtime.events(self._seen):
-                if store is not self._observations:
-                    return
-                self._seen = event.sequence
-                known = _EVENTS.get(event.code)
-                if known is not None:
-                    kind, component, severity, reason = known
-                    store.event(kind, component=component, severity=severity, reason=reason, at_ns=event.time_ns)
-                elif event.code == 14 and event.detail == native.FAILED:
-                    if runtime.status().reason in _LINK_REASONS:
-                        store.event('transport_failure', component='transport', severity='warning',
-                                    reason='io_error', at_ns=event.time_ns)
-                    store.event('worker_failure', component='transport', severity='error', reason='fatal',
-                                at_ns=event.time_ns)
+            self._copy_events(runtime, store)
+
+    def _copy_events(self, runtime, store):
+        for event in runtime.events(self._seen):
+            if store is not self._observations:
+                return
+            self._seen = event.sequence
+            known = _EVENTS.get(event.code)
+            if known is not None:
+                kind, component, severity, reason = known
+                store.event(kind, component=component, severity=severity, reason=reason, at_ns=event.time_ns)
+            elif event.code == 14 and event.detail == native.FAILED:
+                if runtime.status().reason in _LINK_REASONS:
+                    store.event('transport_failure', component='transport', severity='warning',
+                                reason='io_error', at_ns=event.time_ns)
+                store.event('worker_failure', component='transport', severity='error', reason='fatal',
+                            at_ns=event.time_ns)
 
     def _pull_now(self):
         with self._lock:
@@ -546,33 +560,42 @@ class NativeSession:
         _check(engine)
         if engine == 'python':
             raise CaptureError('a native session writes its own captures; use engine "auto" or "native"')
-        with self._capture_gate:
-            with self._lock:
-                runtime, previous = self._runtime, self._capture
-                if self._phase != 'open' or runtime is None:
-                    raise InvalidStateError('Capture requires an open session')
-                session_id = self._observations._session_id
-            if previous is not None:
-                if previous.status().writer_alive:
-                    raise InvalidStateError('Previous capture writer remains active')
-                previous._keep()
-            newest = runtime.status().capture_id
-            try:
+        runtime = newest = None
+        try:
+            with self._capture_gate:
+                with self._lock:
+                    session, previous = self._runtime, self._capture
+                    if self._phase != 'open' or session is None:
+                        raise InvalidStateError('Capture requires an open session')
+                    session_id = self._observations._session_id
+                if previous is not None:
+                    if previous.status().writer_alive:
+                        raise InvalidStateError('Previous capture writer remains active')
+                    previous._keep()
+                newest = session.status().capture_id
+                if newest != self._claimed:  # Ctrl-C ended an earlier call and its cleanup.
+                    self._end_capture(session)
+                runtime = session
                 capture = RuntimeCapture(runtime, path, session_id=session_id, config=config)
+                claimed = runtime.status().capture_id
                 with self._lock:
                     if self._runtime is runtime:
-                        self._capture = capture
+                        self._capture, self._claimed = capture, claimed
                     stale = self._phase != 'open' or self._runtime is not runtime
                 if stale:
                     raise InvalidStateError('Session stopped during capture startup')
                 return capture
-            except BaseException:
-                # Ctrl-C can arrive when the writer already runs. Without its handle nobody
-                # could stop it, so it ends here.
-                if runtime.status().capture_id != newest:
-                    runtime.capture_stop(True)
-                    runtime.capture_wait(time.monotonic() + _CAPTURE_CANCEL_SECONDS)
-                raise
+        except BaseException:
+            # Ctrl-C can arrive when the writer already runs. Without its handle nobody
+            # could stop it, so it ends here.
+            if runtime is not None and runtime.status().capture_id != newest:
+                self._end_capture(runtime)
+            raise
+
+    @staticmethod
+    def _end_capture(runtime):
+        runtime.capture_stop(True)
+        runtime.capture_wait(time.monotonic() + _CAPTURE_CANCEL_SECONDS)
 
     def capabilities(self):
         return self._library.capability_names()
