@@ -429,7 +429,7 @@ class ObservationStore:
 
     def event(
         self, kind: str, *, component: str = "session", severity: str = "info",
-        reason: str = "", details: tuple[tuple[str, int], ...] = (),
+        reason: str = "", details: tuple[tuple[str, int], ...] = (), at_ns: int | None = None,
     ) -> None:
         for field, allowed in (
             (kind, _EVENT_KINDS), (component, _EVENT_COMPONENTS),
@@ -438,7 +438,7 @@ class ObservationStore:
             if type(field) is not str or field not in allowed:
                 raise ValueError("unknown observation event label")
         details = _event_details(details)
-        timestamp_ns = self._clock()
+        timestamp_ns = self._clock() if at_ns is None else at_ns
         with self._condition:
             if self._closed_ns is not None or self._event_seq == _UINT64_MAX:
                 return
@@ -454,7 +454,7 @@ class ObservationStore:
                     subscription._offer(event)
                 self._condition.notify_all()
 
-    def subscribe(self, capacity: int = 256) -> EventSubscription:
+    def subscribe(self, capacity: int = 256, create: Callable | None = None) -> EventSubscription:
         if type(capacity) is not int or not 1 <= capacity <= _MAX_EVENT_CAPACITY:
             raise ValueError("event capacity must be an integer from 1 to 4096")
         with self._condition:
@@ -462,7 +462,7 @@ class ObservationStore:
                 raise InvalidStateError("observation store is closed")
             if len(self._subscriptions) == _MAX_SUBSCRIPTIONS:
                 raise InvalidStateError("observation subscription limit reached")
-            subscription = EventSubscription(self, capacity)
+            subscription = (create or EventSubscription)(self, capacity)
             for event in self._event_history:
                 subscription._offer(event)
             self._subscriptions.add(subscription)

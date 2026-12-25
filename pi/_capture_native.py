@@ -276,6 +276,16 @@ class NativeCaptureHandle(CaptureHandle):
             raise RuntimeError('native capture engine refused a progress snapshot')
         return progress
 
+    def _native_wake(self):
+        stats = _WakeStats()
+        self._library.wake_stats(self._engine, ctypes.byref(stats), ctypes.sizeof(stats))
+        return stats
+
+    def _native_stages(self):
+        stats = _StageStats()
+        self._library.stage_stats(self._engine, ctypes.byref(stats), ctypes.sizeof(stats))
+        return stats
+
     def progress(self):
         """One coherent snapshot of the engine, as CaptureHandle.progress."""
         p = self._native_progress()
@@ -288,16 +298,14 @@ class NativeCaptureHandle(CaptureHandle):
 
     def wake_counters(self):
         """Writer wake policy counters, as CaptureHandle.wake_counters."""
-        stats = _WakeStats()
-        self._library.wake_stats(self._engine, ctypes.byref(stats), ctypes.sizeof(stats))
+        stats = self._native_wake()
         counters: dict[str, int | str] = {name: getattr(stats, name) for name in _WAKE_STATS}
         counters['policy'] = self.config.resolved_wake()[0]
         return counters
 
     def stage_timing(self):
         """Capture stage timing since start, as CaptureHandle.stage_timing."""
-        stats = _StageStats()
-        self._library.stage_stats(self._engine, ctypes.byref(stats), ctypes.sizeof(stats))
+        stats = self._native_stages()
         raw = {name: getattr(stats, name) for name in ('enabled', 'clock_resolution_ns', 'dropped', 'synced', 'sync_ns')}
         least = self._native_progress()  # Taken later, so no stage counted above lacks its minimum.
         for name in STAGE_NAMES:

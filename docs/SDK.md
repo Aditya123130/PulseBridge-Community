@@ -47,11 +47,14 @@ for device in Client.devices():
 
 | Interface | Contract |
 |---|---|
-| `Client(config=None, transport_factory=None, sample_capacity=256)` | Own one acquisition generation and a bounded accepted-sample queue. Capacity is 1..65536. |
+| `Client(config=None, transport_factory=None, sample_capacity=256, engine="python")` | Own one acquisition generation and a bounded accepted-sample queue. Capacity is 1..65536. `engine="native"` runs the session in the [C++20 runtime](V85_A6_PYTHON_NATIVE_ENGINE.md); it is never chosen automatically. |
+| `session_engines()` | Which session engines work here, and why the native one does not. |
+| `engine` | The engine of this client. |
 | `open(timeout=5)` | Start resources and wait for verified Protocol 3 negotiation; return this client; negotiation failures raise SDK ConnectionError and local startup failures preserve their original exception. |
 | `close(timeout=5)` | Request cancellation and bound synchronization waits for owned workers; idempotent after completed cleanup. Filesystem cleanup is synchronous. |
 | `with Client(...) as client` | Open on entry, close on exit. Preserve a body exception if cleanup also fails. |
 | `read_sample(timeout=1)` | Retrieve the next queued accepted observation, or raise `SampleTimeout`; requires an open session. |
+| `read_samples(max_count=64, timeout=1, *, min_count=1)` | Retrieve up to `max_count` queued observations, waiting for `min_count` of them until the timeout; fewer at the timeout, `SampleTimeout` for none. |
 | `samples(timeout=1)` | Yield accepted observations until closed; a sample timeout is visible to the caller. |
 | `status` | Detached immutable lifecycle state, generation, connection indication, fatal text and cleanup error texts. |
 | `failure` | Original fatal exception object when one has been recorded; cleanup errors are separate. |

@@ -10,10 +10,11 @@ from typing import Callable, Iterator, TYPE_CHECKING
 
 if TYPE_CHECKING:
     from .capture import CaptureHandle
+    from .native_session import NativeSession
 
 from .adapters import Transport, SerialTransport, SimulatorTransport
 from .config import ClientConfig
-from .errors import ConnectionError, InvalidStateError, SampleTimeout, ShutdownError
+from .errors import ConfigurationError, ConnectionError, InvalidStateError, SampleTimeout, ShutdownError
 from ._sample_snapshot import _SampleSnapshot, _QueuedSample
 from .sdk_models import Sample, DeviceInfo, SessionStatus, Metrics, DiagnosticResult
 from .observability import ObservationStore, QueueObservation, ObservabilitySnapshot, EventSubscription
@@ -124,6 +125,28 @@ class SampleBuffer:
                 self._observations.timing("queue_residence", time.monotonic_ns() - row["_queued_ns"])
             return row
 
+    def get_many(self, most, least, timeout):
+        """Up to most rows after waiting up to timeout for least; [] if none came by then."""
+        deadline = time.monotonic() + timeout
+        with self._condition:
+            while len(self._rows) < least and not self._closed:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                self._condition.wait(remaining)
+            rows = [self._rows.popleft() for _ in range(min(most, len(self._rows)))]
+            if not rows and self._closed:
+                raise InvalidStateError("Session stream ended")
+            self.delivered += len(rows)
+            if self._observations is not None and rows:
+                now = time.monotonic_ns()
+                self._observations.increment("samples_delivered", len(rows))
+                for row in rows:
+                    self._observations.timing("queue_residence", now - row["_queued_ns"])
+            if self._rows:
+                self._condition.notify()  # This reader may have taken the wake-up of another.
+            return rows
+
     def observation(self, state):
         """Coherent sample dispositions; the separate transport snapshot may lag."""
         with self._condition:
@@ -150,14 +173,25 @@ class Client:
     open returns after verified negotiation. close waits at most its timeout.
     Extensions are trusted local code and must honor the Transport contract.
     A worker or output consumer still alive prevents a new generation.
+
+    engine is "python" (the default) or "native": the C++20 runtime then runs the whole
+    session. It is chosen once, for every session of this client. ConfigurationError says
+    why a configuration or this machine cannot use "native"; there is no fallback. This is
+    not the native parser ("data plane") or the capture engine, which have their own choice.
     """
     def __init__(self, config: ClientConfig | None = None, *,
                  transport_factory: Callable[[], Transport] | None = None,
-                 sample_capacity: int = 256):
+                 sample_capacity: int = 256, engine: str = "python"):
         self.config = config if config is not None else ClientConfig()
         if not isinstance(self.config, ClientConfig):
             raise TypeError("config must be ClientConfig")
         SampleBuffer(sample_capacity)
+        if type(engine) is not str or engine not in ("python", "native"):
+            raise ConfigurationError("engine must be python or native")
+        self._native: NativeSession | None = None
+        if engine == "native":
+            from . import native_session  # Loaded only when it is asked for.
+            self._native = native_session.NativeSession(self.config, sample_capacity, transport_factory)
         self._capacity = sample_capacity
         self._factory = transport_factory
         self._lock = threading.Lock()
@@ -177,6 +211,11 @@ class Client:
         self._cleanup_errors = []
         self._observations = ObservationStore(str(uuid.uuid4()), 0)
 
+    @property
+    def engine(self) -> str:
+        """The engine that runs the sessions of this client: "python" or "native"."""
+        return "python" if self._native is None else "native"
+
     def _alive(self):
         worker = self._worker
         return (self._capture is not None and self._capture.status().writer_alive) or (worker is not None and (
@@ -186,6 +225,9 @@ class Client:
 
     def open(self, timeout: float = 5) -> "Client":
         _duration(timeout)
+        if self._native is not None:
+            self._native.open(timeout)
+            return self
         with self._lock:
             if self._phase != "closed" or self._alive():
                 raise InvalidStateError("Previous session generation is still active")
@@ -278,6 +320,9 @@ class Client:
 
     def close(self, timeout: float = 5) -> None:
         _duration(timeout)
+        if self._native is not None:
+            self._native.close(timeout)
+            return
         with self._lock:
             generation = self._generation
         self._close_generation(generation, timeout)
@@ -378,12 +423,16 @@ class Client:
 
     @property
     def failure(self) -> BaseException | None:
+        if self._native is not None:
+            return self._native.failure
         with self._lock:
             failure, worker = self._failure, self._worker
         return failure or (worker.failure if worker else None)
 
     @property
     def status(self) -> SessionStatus:
+        if self._native is not None:
+            return self._native.status(tuple(self._cleanup_errors))
         with self._lock:
             phase, generation, worker = self._phase, self._generation, self._worker
             failure, cleanup_errors = self._failure, tuple(self._cleanup_errors)
@@ -394,6 +443,11 @@ class Client:
 
     def read_sample(self, timeout: float = 1) -> Sample:
         _duration(timeout)
+        if self._native is not None:
+            rows = self._native.read(1, 1, timeout)
+            if not rows:
+                raise SampleTimeout("No sample before deadline")
+            return rows[0]
         with self._lock:
             if self._phase != "open":
                 raise InvalidStateError("Session is not open")
@@ -404,14 +458,44 @@ class Client:
             raise InvalidStateError("Session stream ended")
         return Sample.from_row(row, row["_source_kind"], row["_generation"])
 
+    def read_samples(self, max_count: int = 64, timeout: float = 1, *, min_count: int = 1) -> list[Sample]:
+        """1 to max_count samples in order, waiting up to timeout for min_count of them.
+
+        At the deadline it returns the samples that came, or raises SampleTimeout if none did.
+        If the session ends first it returns the rest, then raises InvalidStateError. A larger
+        min_count costs latency: the first sample waits for the last one. timeout 0 never waits.
+        """
+        if type(max_count) is not int or not 1 <= max_count <= 65536:
+            raise ValueError("max_count must be an integer in 1..65536")
+        if type(min_count) is not int or not 1 <= min_count <= max_count or min_count > self._capacity:
+            raise ValueError("min_count must be an integer in 1..max_count, at most the sample capacity")
+        if type(timeout) not in (int, float) or not math.isfinite(timeout) or timeout < 0:
+            raise ValueError("timeout must be nonnegative and finite")
+        if self._native is not None:
+            samples = self._native.read(min(max_count, self._capacity), min_count, timeout)
+        else:
+            with self._lock:
+                if self._phase != "open":
+                    raise InvalidStateError("Session is not open")
+                buffer = self._buffer
+            assert buffer is not None
+            samples = [Sample.from_row(row, row["_source_kind"], row["_generation"])
+                       for row in buffer.get_many(max_count, min_count, timeout)]
+        if not samples:
+            raise SampleTimeout("No sample before deadline")
+        return samples
+
     def samples(self, timeout: float = 1) -> Iterator[Sample]:
-        while self.status.state == "open":
+        # A native read checks the state itself; asking for it costs as much as the read.
+        while self._native is not None or self.status.state == "open":
             try:
                 yield self.read_sample(timeout)
             except InvalidStateError:
                 return
 
     def metrics(self) -> Metrics:
+        if self._native is not None:
+            return self._native.metrics()
         with self._lock:
             state, buffer = self._state, self._buffer
         if state is None or buffer is None:
@@ -424,6 +508,8 @@ class Client:
         A concurrent restart may return the captured old generation, never a mixture
         of its counters and a replacement's sample state. No observer callbacks run.
         """
+        if self._native is not None:
+            return self._native.observability()
         with self._lock:
             observations, phase = self._observations, self._phase
             state, buffer, worker = self._state, self._buffer, self._worker
@@ -472,6 +558,8 @@ class Client:
         a later one may include a sample that an earlier one does not. session_id, generation,
         epoch and snapshot_ns tell an old snapshot from a current one.
         """
+        if self._native is not None:
+            return self._native.snapshot()
         from .runtime_observation import SNAPSHOT_VERSION
         with self._lock:
             state, buffer, worker = self._state, self._buffer, self._worker
@@ -521,8 +609,11 @@ class Client:
         engine is "auto", "python" or "native". "auto" uses the native engine when
         it is installed and compatible, else the Python one; the handle's engine and
         engine_fallback say which and why. "native" raises CaptureError instead of
-        falling back. Both write the same format with the same accounting.
+        falling back. Both write the same format with the same accounting. A client with
+        engine="native" writes its captures in the session runtime and refuses "python".
         """
+        if self._native is not None:
+            return self._native.start_capture(path, config, engine)
         from .capture_selection import open_capture
         with self._capture_gate:
             with self._lock:
@@ -554,6 +645,8 @@ class Client:
         Pull delivery never invokes user code in acquisition. Close the returned
         subscription to release its bounded slot; restart does not reattach it.
         """
+        if self._native is not None:
+            return self._native.events(capacity)
         with self._lock:
             observations = self._observations
         return observations.subscribe(capacity)
@@ -567,6 +660,11 @@ class Client:
 
     def capabilities(self) -> DiagnosticResult:
         from .protocol import PROFILES
+        if self._native is not None:
+            return DiagnosticResult(True, {"protocol_version": 3,
+                                          "profiles": tuple(name for name in PROFILES if name != "compat"),
+                                          "backend": self.config.backend, "payload_source": "SYNTHETIC",
+                                          "engine": self.engine, "native_capabilities": self._native.capabilities()})
         return DiagnosticResult(True, {"protocol_version": 3,
                                       "profiles": tuple(PROFILES),
                                       "backend": self.config.backend,
