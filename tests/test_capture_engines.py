@@ -1358,6 +1358,7 @@ class SelectionTests(unittest.TestCase):
             deadline = time.monotonic() + 60
             while 'pending' not in error.getvalue() and not ended.is_set() and time.monotonic() < deadline:
                 time.sleep(.02)
+            ended.wait(1)  # A CLI that gives up soon after its message would leave an incomplete file.
             drain(target)
         slow = threading.Thread(target=drain_once_reported)
         with self.packaged(fixture.library_path()), patch.object(native, '_open_output', lambda _: file), \

@@ -25,7 +25,8 @@ BINDING, SESSION, CLIENT = '_runtime_native.py', 'native_session.py', 'session.p
 CONVERSION = '''            if got:
                 return self._samples(buffer, got)
         except BaseException:
-            # Ctrl-C, or no memory for the objects: samples already taken go to the next reader.
+            # Ctrl-C: samples already taken go to the next reader. A second Ctrl-C right here, or
+            # a lasting lack of memory, still loses them.
             got += count.value
             if got:
                 with self._stored_lock:

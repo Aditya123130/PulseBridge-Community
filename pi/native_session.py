@@ -82,7 +82,8 @@ def _check_config(config, transport_factory):
     if config.rate and config.rate * _LONGEST_INTERVAL < 1:
         raise ConfigurationError('the native engine needs at least one request an hour; a lower rate needs '
                                  'engine="python"')
-    if config.backend == 'serial' and config.port != 'auto' and not config.port.startswith('/dev/'):
+    if config.backend == 'serial' and config.port != 'auto' and (
+            not 5 < len(os.fsencode(config.port)) < 4096 or not config.port.startswith('/dev/') or '\0' in config.port):
         raise ConfigurationError('the native engine opens only serial ports below /dev/')
 
 

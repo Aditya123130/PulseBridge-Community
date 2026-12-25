@@ -77,6 +77,10 @@ builds it. The pure Python package has none, and `engine="native"` is refused th
 - A read first takes what is queued without giving up the GIL.
 - Nothing calls from the runtime into Python.
 - Ctrl-C during `start_capture` cancels the capture that was starting. Its file stays, incomplete.
+- Python can deliver Ctrl-C between taking a lock and the code that releases it. The lock then stays
+  taken and a later call on that client can wait forever. This holds for both engines and for older
+  releases. It took hundreds of interrupts in a row to hit it. After Ctrl-C, end the process or do
+  not count on the same client.
 - Any thread may use the client. The runtime is freed with the last reference to it, never during a call.
 - A child after `fork` gets `InvalidStateError` and must open its own client.
 - At interpreter exit an open session gets one second to finish its capture, then it is cancelled.

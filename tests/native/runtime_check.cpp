@@ -641,7 +641,7 @@ void concurrent_hosts(int rounds) {
         config.synthetic.reply_delay_ns = random() % 3 * 5'000;
         auto* runtime = create(config);
         std::atomic<bool> go{false}, over{false};
-        std::atomic<int> started{0};
+        std::atomic<int> started{0}, dropped{0};  // dropped: captures that the host itself cancelled.
         std::vector<std::thread> hosts;
         const auto host = [&](auto body) {
             hosts.emplace_back([&go, body] {
@@ -688,6 +688,7 @@ void concurrent_hosts(int rounds) {
                     if (rc != 0) continue;
                     const int stopped = pb_rt_capture_stop(runtime, i);
                     CHECK(stopped == 0 && pb_rt_capture_wait(runtime, kLong) == 0);
+                    dropped += i;
                     ::unlink(live.c_str());
                 }
                 ::unlink(live.c_str());
@@ -717,7 +718,7 @@ void concurrent_hosts(int rounds) {
         CHECK(s.state == PB_RT_TERMINAL && s.outcome != PB_RT_FAILED && s.delivered == received);
         CHECK(started <= 1);
         // A session is complete although the host cancelled only its last capture.
-        CHECK(s.outcome != PB_RT_COMPLETE || s.capture_state == PB_RT_CAPTURE_CANCELLED || s.capture_written == s.capture_offered);
+        CHECK(s.outcome != PB_RT_COMPLETE || (s.capture_state == PB_RT_CAPTURE_CANCELLED && dropped > 0) || s.capture_written == s.capture_offered);
         CHECK(s.capture_pending == 0 && s.capture_offered == s.capture_admitted + s.capture_rejected);
         CHECK(s.capture_admitted == s.capture_written + s.capture_failed + s.capture_discarded);
         ++outcomes[s.outcome];

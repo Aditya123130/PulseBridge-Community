@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from pi import CaptureReader, __version__
 from tests.runtime_native_fixture import ROOT, builder, c_compiler
@@ -68,17 +69,24 @@ class InstalledSDKTests(unittest.TestCase):
         done = subprocess.run([self.sdk / 'bin/pulsebridge-runtime', 'version', '--json'], env={}, capture_output=True, text=True)
         self.assertEqual(json.loads(done.stdout)['software_version'], __version__)
 
-    @unittest.skipUnless(shutil.which('pkg-config'), 'pkg-config is not installed')
     def test_a_new_build_leaves_running_programs_alone(self):
         """Written over in place, a library that is in use would crash its programs."""
-        source, output = self.directory / 'new', self.directory / 'installed'
-        source.write_text('new')
-        output.write_text('old')
-        with output.open() as used:
-            builder()._replace(source, output)
-            self.assertEqual((used.read(), output.read_text()), ('old', 'new'))
-        self.assertEqual(list(self.directory.glob('.installed*')), [])
+        module, sdk, version = builder(), self.directory / 'rebuilt', iter(('old', 'new'))
 
+        def build(scratch, **_):  # Stands in for the compiler.
+            text, files = next(version), [Path(scratch) / name for name in (module.RUNTIME, module.PROGRAM)]
+            for file in files:
+                file.write_text(text)
+            return files
+        with patch.object(module, 'build_runtime', build):
+            installed = module.build_sdk(sdk)[:2]
+            with installed[0].open() as library, installed[1].open() as program:
+                module.build_sdk(sdk)
+                self.assertEqual([library.read(), program.read()], ['old', 'old'])
+        self.assertEqual([path.read_text() for path in installed], ['new', 'new'])
+        self.assertEqual(list(sdk.rglob('.*')), [])
+
+    @unittest.skipUnless(shutil.which('pkg-config'), 'pkg-config is not installed')
     def test_pkg_config_finds_the_moved_sdk(self):
         environment = dict(os.environ, PKG_CONFIG_PATH=str(self.sdk / 'lib/pkgconfig'))
         flags = subprocess.run(['pkg-config', '--cflags', '--libs', 'pulsebridge-runtime'], env=environment,

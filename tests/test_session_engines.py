@@ -318,6 +318,9 @@ class NativeEngineTests(unittest.TestCase):
             ({}, dict(transport_factory=lambda: self.fail('opened')), 'custom transport'),
             (dict(rate=1e-4, warmup_rate=1e-4), {}, 'an hour'),
             (dict(backend='serial', port='replay.log', boot_wait=0), {}, 'below /dev/'),
+            (dict(backend='serial', port='/dev/', boot_wait=0), {}, 'below /dev/'),
+            (dict(backend='serial', port='/dev/' + 'x' * 4091, boot_wait=0), {}, 'below /dev/'),
+            (dict(backend='serial', port='/dev/tty\0', boot_wait=0), {}, 'below /dev/'),
         )
         for values, options, text in cases:
             with self.subTest(text), self.assertRaisesRegex(ConfigurationError, text):
@@ -642,6 +645,7 @@ class SerialEngineTests(unittest.TestCase):
             with self.assertRaises(InvalidStateError):
                 client.start_capture(self.path / 'late')
             self.assertFalse((self.path / 'late').exists())
+            self.assertTrue(capture.stop(timeout=30).complete)  # Close would cancel a writer that is not done yet.
             client.close()
             kinds = []
             with contextlib.suppress(EventTimeout, InvalidStateError):

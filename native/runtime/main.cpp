@@ -559,16 +559,20 @@ Check check_session(const char* name, const pulsebridge::Config& config, std::ui
 Check check_capture() {
     const char* parent = std::getenv("TMPDIR");
     std::string directory = std::string(parent != nullptr && *parent != 0 ? parent : "/tmp") + "/pulsebridge-doctor-XXXXXX";
-    if (::mkdtemp(directory.data()) == nullptr) return {"capture", false, std::string("temporary directory: ") + std::strerror(errno)};
-    const std::string file = directory + "/capture.jsonl";
     // A signal ends the program after the files are gone. The check itself is short.
     sigset_t held, before;
     ::sigemptyset(&held);
     for (const int signal : {SIGINT, SIGTERM, SIGHUP}) ::sigaddset(&held, signal);
     ::pthread_sigmask(SIG_BLOCK, &held, &before);
-    auto result = check_session("capture", pulsebridge::Config().max_events(100).queue(100).capture(pulsebridge::Capture(file)), 100);
-    ::unlink(file.c_str());
-    ::rmdir(directory.c_str());
+    Check result{"capture", false, ""};
+    if (::mkdtemp(directory.data()) == nullptr) {
+        result.detail = std::string("temporary directory: ") + std::strerror(errno);
+    } else {
+        const std::string file = directory + "/capture.jsonl";
+        result = check_session("capture", pulsebridge::Config().max_events(100).queue(100).capture(pulsebridge::Capture(file)), 100);
+        ::unlink(file.c_str());
+        ::rmdir(directory.c_str());
+    }
     ::pthread_sigmask(SIG_SETMASK, &before, nullptr);
     return result;
 }
