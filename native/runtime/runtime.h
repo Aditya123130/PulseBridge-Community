@@ -76,7 +76,7 @@ private:
     std::condition_variable changed_;   // state_ or start_result_
     std::uint32_t state_ = PB_RT_CREATED, outcome_ = PB_RT_NONE, reason_ = PB_RT_REASON_NONE;
     int os_error_ = 0;
-    bool starting_ = false, stop_requested_ = false, cancel_requested_ = false;
+    bool starting_ = false, start_returning_ = false, stop_requested_ = false, cancel_requested_ = false;
     bool capture_ended_ = false, capture_starting_ = false, capture_cancelled_ = false;
     std::optional<int> start_result_;
     Reader* readers_ = nullptr;  // Oldest first.

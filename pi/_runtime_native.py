@@ -332,15 +332,15 @@ class Runtime:
                     got += taken
                     if got >= least or error not in (0, ETIMEDOUT, EINTR):
                         break
+            if got:
+                return self._samples(buffer, got)
         except BaseException:
-            # Ctrl-C during the wait: samples already taken go to the next reader.
+            # Ctrl-C, or no memory for the objects: samples already taken go to the next reader.
             got += count.value
             if got:
                 with self._stored_lock:
                     self._stored += self._samples(buffer, got)
             raise
-        if got:
-            return self._samples(buffer, got)
         if error in (ENODATA, EPERM):
             while _exiting and threading.current_thread().daemon:
                 # The end of the process ended the session. An exception here would be printed

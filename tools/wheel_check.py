@@ -49,13 +49,14 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 LIBRARY = 'libpulsebridge_capture.so'
 DATAPLANE = 'libpulsebridge_dataplane.so'
+RUNTIME = 'libpulsebridge_runtime.so'
 # Every native library a platform wheel carries: its header, the Python module that
 # names its ABI version, and the function that reports it.
 LIBRARIES = {
     LIBRARY: dict(header='native/pb_capture.h', abi_source='pi/_capture_native.py', abi_function='pb_abi_version'),
     DATAPLANE: dict(header='native/pb_dataplane.h', abi_source='pi/_dataplane_native.py',
                     abi_function='pb_dp_abi_version'),
-    'libpulsebridge_runtime.so': dict(header='native/pb_runtime.h', abi_source='pi/_runtime_native.py',
+    RUNTIME: dict(header='native/pb_runtime.h', abi_source='pi/_runtime_native.py',
                                       abi_function='pb_rt_abi_version'),
 }
 PROGRAM = 'pulsebridge-runtime'
@@ -93,7 +94,8 @@ def library_facts(path):
     machine = found.group(1).strip() if found else 'unknown'
     facts: dict[str, Any] = dict(sha256=hashlib.sha256(path.read_bytes()).hexdigest(), size=path.stat().st_size, needed=needed,
                 glibc_max='.'.join(map(str, max(versions))) if versions else None, machine=machine,
-                soname='(SONAME)' in dynamic, exported=exported)
+                soname=next(iter(re.findall(r'\(SONAME\)\s+Library soname: \[([^\]]+)\]', dynamic)), None),
+                runpath=re.findall(r'\((?:RPATH|RUNPATH)\).*\[([^\]]*)\]', dynamic), exported=exported)
     return facts
 
 
@@ -131,6 +133,8 @@ def inspect(wheel, allow_linux_tag):
         report['native_libraries'] = {}
         for name, contract in LIBRARIES.items():
             failures += check_library(archive, name, contract, platform_tag, allow_linux_tag, report)
+        if (soname := report['native_libraries'][RUNTIME]['soname']) != RUNTIME:
+            failures.append(f'the runtime library names itself {soname}: programs would record the path they were linked with')
         failures += check_program(archive, platform_tag, allow_linux_tag, report)
         headers = {n.removeprefix('pulsebridge/include/') for n in names if n.startswith('pulsebridge/include/')}
         if headers != set(HEADERS):
@@ -153,6 +157,8 @@ def portability(facts, platform_tag, allow_linux_tag):
                             f'the library needs {facts["glibc_max"]}')
     elif not (platform_tag.startswith('linux_') and allow_linux_tag):
         failures.append(f'tag {platform_tag} names no portable glibc floor')
+    if facts['runpath']:
+        failures.append(f'searches for libraries in {facts["runpath"]}')
     if extra := sorted(set(facts['needed']) - SYSTEM_LIBRARIES):
         failures.append(f'needs libraries outside the C library: {extra}')
     return failures, arch is not None and arch.group(1) == platform.machine()

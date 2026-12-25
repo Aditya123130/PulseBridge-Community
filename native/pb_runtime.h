@@ -328,7 +328,8 @@ enum {
     PB_RT_EVENT_CANCEL_REQUESTED = 7,
     PB_RT_EVENT_FIRST_TIMEOUT = 8,  /* later ones are only counted */
     PB_RT_EVENT_FIRST_DROP = 9,     /* the host queue was full; later ones are only counted */
-    PB_RT_EVENT_CAPTURE_ENDED = 10, /* the capture failed while running, or pb_rt_capture_stop; detail: its error code or 0 */
+    PB_RT_EVENT_CAPTURE_ENDED = 10, /* the capture failed while running, or pb_rt_capture_stop; detail: its error code or 0.
+                                        After a stop the writer still drains: pb_rt_capture_status has the result */
     PB_RT_EVENT_STOPPING = 11,      /* detail: PB_RT_REASON_* */
     PB_RT_EVENT_LINK_CLOSED = 12,   /* also after an open or handshake that failed */
     PB_RT_EVENT_FINALIZING = 13,
@@ -428,7 +429,8 @@ int pb_rt_capture_status(pb_runtime *runtime, pb_status *out, size_t size) PB_RT
 int pb_rt_events(pb_runtime *runtime, uint64_t after, pb_rt_event *out, size_t size,
                  uint32_t capacity, uint32_t *count) PB_RT_NOEXCEPT;
 
-/* Frees a runtime that is created or terminal. EBUSY otherwise: stop it and wait. */
+/* Frees a runtime that is created or terminal. EBUSY otherwise, and until every start has
+ * returned: stop it and wait. */
 int pb_rt_destroy(pb_runtime *runtime) PB_RT_NOEXCEPT;
 
 /* The public name of a code, or NULL. The text is static. Capture errors have the

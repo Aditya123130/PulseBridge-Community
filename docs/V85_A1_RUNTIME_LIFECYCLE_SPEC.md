@@ -48,7 +48,7 @@ A runtime only moves forward. It runs one session; a new session needs a new run
 | `status`, `metrics`, `events`, `observe`, `capture_status` | 0 | 0 | 0 | 0 | 0 |
 | `destroy` | 0 | `EBUSY` | `EBUSY` | `EBUSY` | 0 |
 
-`destroy` is also `EBUSY` while a `capture_start` is in progress.
+`destroy` is also `EBUSY` until every call of `start` and `capture_start` has returned.
 
 An error changes no state, except `EIO` and `ECANCELED` from `start`, which leave the runtime
 terminal. A `wait` or `read` timeout only reports the timeout.

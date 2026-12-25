@@ -106,7 +106,7 @@ class SampleBuffer:
                         detached["_queued_ns"] = time.monotonic_ns()
                 self._rows.append(detached)
                 self._high_water = max(self._high_water, len(self._rows))
-                self._condition.notify()
+                self._condition.notify_all()  # One reader may wait for more rows than another.
 
     def get(self, timeout: float):
         deadline = time.monotonic() + _duration(timeout)
@@ -144,7 +144,7 @@ class SampleBuffer:
                 for row in rows:
                     self._observations.timing("queue_residence", now - row["_queued_ns"])
             if self._rows:
-                self._condition.notify()  # This reader may have taken the wake-up of another.
+                self._condition.notify_all()
             return rows
 
     def observation(self, state):
@@ -190,7 +190,7 @@ class Client:
             raise ConfigurationError("engine must be python or native")
         self._native: NativeSession | None = None
         if engine == "native":
-            from . import native_session  # Loaded only when it is asked for.
+            from . import native_session
             self._native = native_session.NativeSession(self.config, sample_capacity, transport_factory)
         self._capacity = sample_capacity
         self._factory = transport_factory

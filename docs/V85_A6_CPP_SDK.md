@@ -53,6 +53,8 @@ wheels of the release workflow that is glibc 2.28.
 
 - **Errors.** A wrong call or configuration throws `std::system_error` with the error number of the C
   ABI. `SessionError` adds the reason. A timeout and the end of a session are results, not errors.
+- `pulsebridge::forever` is the only timeout without a limit, and the default. A negative timeout, such
+  as `deadline - now` after the deadline, returns at once. A negative time in a `Config` is `EINVAL`.
 - **A failure during a session** ends the reads. `status()` then says why.
 - **Lifetime.** `batch.samples` refers to your buffer, not to the session. Samples are copied.
 - **Destructor.** It cancels and waits. If a disk still blocks after five seconds it leaves the runtime

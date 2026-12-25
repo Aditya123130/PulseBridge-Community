@@ -132,3 +132,4 @@ cc -std=c11 -Inative host.c build/runtime/libpulsebridge_runtime.so -Wl,-rpath,b
 ## Limits
 
 No reconnect, no replay input, no capture verification, one session per runtime, Linux only.
+The A6 additions have not run on ARM64 yet, and no person outside the project has reviewed them.

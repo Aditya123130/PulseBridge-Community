@@ -16,7 +16,9 @@ from pi import (CaptureConfig, CaptureError, CaptureReader, Client, ClientConfig
                 EventTimeout, InvalidStateError, Sample, SampleTimeout, session_engines)
 from pi import _runtime_native as binding
 from pi._capture_native import EngineUnavailable
-from pi.native_session import NativeSession
+from pi.native_session import NativeSession, RuntimeCapture
+from pi.observability import EventSubscription
+from pi.session import SampleBuffer
 
 ROOT = Path(__file__).resolve().parents[1]
 NATIVE = session_engines()['native']
@@ -69,7 +71,7 @@ class SampleContractTests(unittest.TestCase):
 
     @each_engine
     def test_bulk_read_limits(self, engine):
-        with Client(config(rate=200, warmup_rate=200), engine=engine, sample_capacity=8) as client:
+        with Client(config(rate=20, warmup_rate=20), engine=engine, sample_capacity=8) as client:
             for bad in (dict(max_count=0), dict(max_count=1.0), dict(max_count=True), dict(max_count=65537),
                         dict(max_count=2, min_count=3), dict(max_count=20, min_count=9), dict(min_count=0),
                         dict(timeout=-1), dict(timeout=float('nan')), dict(timeout=float('inf'))):
@@ -82,7 +84,7 @@ class SampleContractTests(unittest.TestCase):
                 except SampleTimeout:
                     break
             begin = time.monotonic()
-            partial = client.read_samples(8, .02, min_count=8)  # 200 a second: about 4 in 20 ms.
+            partial = client.read_samples(8, .2, min_count=8)  # 20 a second: about 4, and 8 need 400 ms.
             self.assertLess(time.monotonic() - begin, 1)
             self.assertTrue(1 <= len(partial) < 8, len(partial))
 
@@ -126,6 +128,29 @@ class SampleContractTests(unittest.TestCase):
         everything = sorted(seen + rest)
         self.assertGreaterEqual(len(seen), 400)
         self.assertEqual(everything, list(range(1, len(everything) + 1)))
+
+
+class SampleBufferTests(unittest.TestCase):
+    def test_a_row_reaches_the_reader_it_is_enough_for(self):
+        """The reader that waits for more was first in line for the wake-up."""
+        buffer, got = SampleBuffer(8), []
+
+        def wait_for(count):
+            deadline = time.monotonic() + 5
+            while len(buffer._condition._waiters) < count and time.monotonic() < deadline:
+                time.sleep(.001)
+        readers = [threading.Thread(target=lambda: got.append(('many', len(buffer.get_many(8, 3, 20))))),
+                   threading.Thread(target=lambda: got.append(('one', buffer.get(20)['index'])))]
+        for number, reader in enumerate(readers, 1):
+            reader.start()
+            wait_for(number)
+        buffer.push({'index': 1})
+        readers[1].join(5)
+        self.assertEqual(got, [('one', 1)])
+        for index in (2, 3, 4):
+            buffer.push({'index': index})
+        readers[0].join(5)
+        self.assertEqual(got, [('one', 1), ('many', 3)])
 
 
 class LifecycleContractTests(unittest.TestCase):
@@ -194,6 +219,22 @@ class LifecycleContractTests(unittest.TestCase):
                 break
         self.assertEqual([k for k, in kinds], ['session_starting', 'transport_opening', 'transport_opened',
                                                'session_active', 'session_stopping', 'session_stopped'])
+
+    @each_engine
+    def test_events_before_the_stop_come_before_it(self, engine):
+        client = Client(config(), engine=engine, sample_capacity=2).open()
+        events, seen = client.events(), []
+        deadline = time.monotonic() + 5
+        while not client.metrics().dropped and time.monotonic() < deadline:
+            time.sleep(.005)
+        client.close()
+        with contextlib.suppress(EventTimeout, InvalidStateError):
+            while True:
+                seen.append(events.get(0))
+        kinds = [event.kind for event in seen]
+        self.assertLess(kinds.index('queue_overflow'), kinds.index('session_stopping'))
+        times = [event.logical_ns for event in seen]
+        self.assertEqual(times, sorted(times))
 
 
 class CaptureContractTests(unittest.TestCase):
@@ -275,6 +316,8 @@ class NativeEngineTests(unittest.TestCase):
             (dict(rate=100, warmup_rate=50), {}, 'one rate'),
             (dict(backend='serial', port='/dev/null', boot_wait=3), {}, 'boot_wait'),
             ({}, dict(transport_factory=lambda: self.fail('opened')), 'custom transport'),
+            (dict(rate=1e-4, warmup_rate=1e-4), {}, 'an hour'),
+            (dict(backend='serial', port='replay.log', boot_wait=0), {}, 'below /dev/'),
         )
         for values, options, text in cases:
             with self.subTest(text), self.assertRaisesRegex(ConfigurationError, text):
@@ -400,6 +443,66 @@ class NativeEngineTests(unittest.TestCase):
             runtime._library = library
             self.assertEqual(reads, [0])
             self.assertEqual([client.read_sample(2).index for _ in range(12)], list(range(1, 13)))
+
+    def test_samples_interrupted_while_they_become_objects_go_to_the_next_reader(self):
+        with Client(config(rate=100, warmup_rate=100), engine='native') as client:
+            runtime, calls = client._native._runtime, []
+
+            def build(*arguments, real=binding._build_samples):
+                calls.append(1)
+                if len(calls) == 1:
+                    raise KeyboardInterrupt
+                return real(*arguments)
+            with mock.patch.object(binding, '_build_samples', build), self.assertRaises(KeyboardInterrupt):
+                client.read_samples(8, 5, min_count=8)
+            self.assertEqual(len(runtime._stored), 8)
+            self.assertEqual([client.read_sample(2).index for _ in range(12)], list(range(1, 13)))
+
+    def test_ctrl_c_while_a_capture_starts_leaves_none_running(self):
+        def interrupted_call(runtime, capture, start=binding.Runtime.capture_start):
+            assert start(runtime, capture) == 0
+            raise KeyboardInterrupt
+
+        def interrupted_return(handle, *arguments, make=RuntimeCapture.__init__, **options):
+            make(handle, *arguments, **options)
+            raise KeyboardInterrupt
+        with tempfile.TemporaryDirectory() as directory, Client(config(), engine='native') as client:
+            first = client.start_capture(Path(directory) / 'first')
+            first.stop()
+            for owner, name, call in ((binding.Runtime, 'capture_start', interrupted_call),
+                                      (RuntimeCapture, '__init__', interrupted_return)):
+                with self.subTest(name):
+                    with mock.patch.object(owner, name, call), self.assertRaises(KeyboardInterrupt):
+                        client.start_capture(Path(directory) / name)
+                    self.assertFalse(client._native._runtime.capture_status().writer_alive)
+                    after = client.start_capture(Path(directory) / (name + '-after'))
+                    self.assertEqual((after.stop().state, first.status().state), ('complete', 'complete'))
+
+    def test_two_event_consumers_never_time_out_early(self):
+        with Client(config(), engine='native') as client:
+            events, calls = client.events(), []
+
+            def get(subscription, timeout, real=EventSubscription.get):
+                calls.append(timeout)
+                if len(calls) == 1:  # The other consumer took the event in between.
+                    raise EventTimeout('taken')
+                return real(subscription, timeout)
+            with mock.patch.object(EventSubscription, 'get', get):
+                self.assertEqual(events.get().kind, 'session_starting')
+            self.assertEqual(len(calls), 2)
+
+    def test_the_queue_is_never_above_its_high_water(self):
+        def slow(runtime, observe=binding.Runtime.observe):
+            result = observe(runtime)
+            time.sleep(.05)  # Time for the queue to grow.
+            return result
+        with Client(config(), engine='native', sample_capacity=65536) as client:
+            time.sleep(.05)
+            with mock.patch.object(binding.Runtime, 'observe', slow):
+                queue, values = client._runtime_snapshot()['queue'], client.observability().queue
+        self.assertGreater(queue['queued'], 0)
+        self.assertLessEqual(queue['queued'], queue['high_water'])
+        self.assertLessEqual(values.occupancy, values.high_water)
 
     def test_a_read_waits_for_its_minimum_although_a_sample_is_queued(self):
         with Client(config(rate=10, warmup_rate=10), engine='native') as client:

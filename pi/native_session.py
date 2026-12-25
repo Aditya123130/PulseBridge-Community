@@ -18,7 +18,7 @@ from ._capture_native import NativeCaptureHandle, _ERRORS
 from . import _runtime_native as native
 from .capture_models import PROGRESS_VERSION, WAKE_POLICIES, CaptureConfig, CaptureError
 from .errors import ConfigurationError, ConnectionError, InvalidStateError, ShutdownError
-from .observability import (_AVAILABILITY, _RATE_COUNTERS, _SCHEMA, EventSubscription, ObservabilitySnapshot,
+from .observability import (_AVAILABILITY, _RATE_COUNTERS, _SCHEMA, EventSubscription, EventTimeout, ObservabilitySnapshot,
                             ObservationStore, QueueObservation, SampleMetricsObservation, TimingObservation,
                             _health_evidence, _rates)
 from .protocol import RECOVERY_SECONDS
@@ -28,6 +28,7 @@ from .sdk_models import Metrics, SessionStatus
 # A Protocol 3 request and its reply on the wire, 10 bits per byte: how long the software device
 # takes to answer, so that a simulated session has the pace of its profile, not of the processor.
 _EXCHANGE_BYTES = 64
+_CAPTURE_CANCEL_SECONDS = 5  # As long as a session has to end.
 _EVENT_WAIT = .05  # How often a waiting subscriber looks for events of the runtime.
 
 # Runtime event: kind, component, severity and reason in the words of the Python engine. Events
@@ -62,6 +63,9 @@ def session_engines():
                 native_capabilities=() if library is None else library.capability_names())
 
 
+_LONGEST_INTERVAL = 3600  # Seconds between two requests; the limit of the runtime.
+
+
 def _check_config(config, transport_factory):
     """Refuse what the runtime cannot do exactly as asked. Nothing has been opened yet."""
     if transport_factory is not None:
@@ -75,6 +79,11 @@ def _check_config(config, transport_factory):
     if config.backend == 'serial' and config.boot_wait > RECOVERY_SECONDS:
         raise ConfigurationError(f'the native engine waits {RECOVERY_SECONDS} s before the handshake; a longer '
                                  'boot_wait needs engine="python"')
+    if config.rate and config.rate * _LONGEST_INTERVAL < 1:
+        raise ConfigurationError('the native engine needs at least one request an hour; a lower rate needs '
+                                 'engine="python"')
+    if config.backend == 'serial' and config.port != 'auto' and not config.port.startswith('/dev/'):
+        raise ConfigurationError('the native engine opens only serial ports below /dev/')
 
 
 class RuntimeCapture(NativeCaptureHandle):
@@ -178,8 +187,13 @@ class _Subscription(EventSubscription):
             with self._store._condition:
                 self._store._condition.wait_for(self._readable, min(left, _EVENT_WAIT))
                 ready = self._readable()
-            if ready or (deadline is not None and time.monotonic() >= deadline):
-                return super().get(0)
+            late = deadline is not None and time.monotonic() >= deadline
+            if ready or late:
+                try:
+                    return super().get(0)
+                except EventTimeout:  # Another consumer was faster.
+                    if late:
+                        raise
 
     def status(self):
         self._pull()
@@ -309,6 +323,7 @@ class NativeSession:
                 return
             if self._phase != 'closing':
                 self._phase = 'closing'
+                self._pull()  # What happened before the stop comes before it.
                 self._observations.event('session_stopping', reason='cancelled')
             runtime = self._runtime
         if runtime is not None:
@@ -368,7 +383,8 @@ class NativeSession:
     # Observations
 
     def _counts(self, runtime, phase):
-        """(status, metrics). Requests are read later, so they are never fewer than the samples."""
+        """(status, metrics). Requests are read later, so they are never fewer than the samples. An
+        observation is read after both, so its high water is never below the queue."""
         status = runtime.status()
         if phase == 'closed':  # Samples left by a session that ended before close cannot be read.
             status.discarded += status.queued
@@ -428,8 +444,8 @@ class NativeSession:
                                   queue=QueueObservation(self._capacity, 0, 0, 0, 0, 0, 0),
                                   health_evidence=dict(connected=False, worker_alive=False, last_activity_age_ns=None,
                                                        link='UNKNOWN', timeouts=0))
-        observation = runtime.observe()
         status, m, metrics = self._counts(runtime, phase)
+        observation = runtime.observe()
         failure = self.failure
         running = status.state == native.RUNNING
         lost = status.reason in _LINK_REASONS
@@ -478,6 +494,7 @@ class NativeSession:
                 'Counters and sample metrics are read one after the other; requests are never fewer than samples.',
                 'Lifetime rates cover the complete generation, including the handshake.',
                 'Timing durations describe host boundaries.',
+                'bytes_rx and bytes_tx count requests and their replies, not the handshake.',
                 'The native engine does not reconnect: a lost link ends the session.'))
 
     def snapshot(self):
@@ -491,8 +508,8 @@ class NativeSession:
                             connected=False, last_sample_age_ns=None, last_error=None, data_plane='native',
                             queue=None, epochs=None, timing=None, partial_bytes=None, capture=None)
         if runtime is not None:
-            o = runtime.observe()
             status, m, _ = self._counts(runtime, phase)
+            o = runtime.observe()
             result['connected'] = phase == 'open' and status.state == native.RUNNING
             result['last_error'] = None if failure is None else str(failure)
             result['queue'] = dict(
@@ -538,15 +555,23 @@ class NativeSession:
                 if previous.status().writer_alive:
                     raise InvalidStateError('Previous capture writer remains active')
                 previous._keep()
-            capture = RuntimeCapture(runtime, path, session_id=session_id, config=config)
-            with self._lock:
-                if self._runtime is runtime:
-                    self._capture = capture
-                stale = self._phase != 'open' or self._runtime is not runtime
-            if stale:
-                capture.stop(cancel=True)
-                raise InvalidStateError('Session stopped during capture startup')
-            return capture
+            newest = runtime.status().capture_id
+            try:
+                capture = RuntimeCapture(runtime, path, session_id=session_id, config=config)
+                with self._lock:
+                    if self._runtime is runtime:
+                        self._capture = capture
+                    stale = self._phase != 'open' or self._runtime is not runtime
+                if stale:
+                    raise InvalidStateError('Session stopped during capture startup')
+                return capture
+            except BaseException:
+                # Ctrl-C can arrive when the writer already runs. Without its handle nobody
+                # could stop it, so it ends here.
+                if runtime.status().capture_id != newest:
+                    runtime.capture_stop(True)
+                    runtime.capture_wait(time.monotonic() + _CAPTURE_CANCEL_SECONDS)
+                raise
 
     def capabilities(self):
         return self._library.capability_names()

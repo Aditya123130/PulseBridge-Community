@@ -69,6 +69,16 @@ class InstalledSDKTests(unittest.TestCase):
         self.assertEqual(json.loads(done.stdout)['software_version'], __version__)
 
     @unittest.skipUnless(shutil.which('pkg-config'), 'pkg-config is not installed')
+    def test_a_new_build_leaves_running_programs_alone(self):
+        """Written over in place, a library that is in use would crash its programs."""
+        source, output = self.directory / 'new', self.directory / 'installed'
+        source.write_text('new')
+        output.write_text('old')
+        with output.open() as used:
+            builder()._replace(source, output)
+            self.assertEqual((used.read(), output.read_text()), ('old', 'new'))
+        self.assertEqual(list(self.directory.glob('.installed*')), [])
+
     def test_pkg_config_finds_the_moved_sdk(self):
         environment = dict(os.environ, PKG_CONFIG_PATH=str(self.sdk / 'lib/pkgconfig'))
         flags = subprocess.run(['pkg-config', '--cflags', '--libs', 'pulsebridge-runtime'], env=environment,

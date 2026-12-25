@@ -137,6 +137,36 @@ void stop_during_start() {
     }
 }
 
+// The session has ended, but the host that started it has not run since: a signal holds it inside
+// pb_rt_start. Until it returns the runtime is not free to go.
+std::atomic<bool> starter_held{false}, starter_free{false};
+void hold(int) {
+    starter_held = true;
+    while (!starter_free) ::usleep(100);
+}
+void destroy_while_start_returns() {
+    starter_held = starter_free = false;
+    struct sigaction action{}, before{};
+    action.sa_handler = hold;
+    CHECK(::sigaction(SIGUSR1, &action, &before) == 0);
+    auto config = defaults();
+    config.synthetic.reply_delay_ns = 3600'000'000'000ull;
+    config.response_timeout_ns = 3600'000'000'000ull;
+    auto* runtime = create(config);
+    int result = 0;
+    std::thread starter([&] { result = pb_rt_start(runtime); });
+    until([&] { return has_event(runtime, PB_RT_EVENT_LINK_OPEN); });
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));  // Now it waits for the result.
+    CHECK(::pthread_kill(starter.native_handle(), SIGUSR1) == 0);
+    until([&] { return starter_held.load(); });
+    CHECK(pb_rt_request_stop(runtime, 1) == 0 && pb_rt_wait(runtime, -1) == 0);
+    CHECK(pb_rt_destroy(runtime) == EBUSY);
+    starter_free = true;
+    starter.join();
+    CHECK(result == ECANCELED && pb_rt_destroy(runtime) == 0);
+    CHECK(::sigaction(SIGUSR1, &before, nullptr) == 0);
+}
+
 // The stop comes when the capture engine already runs, but the session does not: the
 // acquisition thread is held right after it created the writer. The unused file must go.
 void stop_wins_after_capture_start() {
@@ -727,6 +757,7 @@ int main(int argc, char** argv) {
     balanced("start failures", start_failures);
     balanced("allocation failures", allocation_failures);
     balanced("stop during start", stop_during_start);
+    balanced("destroy while start returns", destroy_while_start_returns);
     balanced("stop wins after the capture started", stop_wins_after_capture_start);
     balanced("stop interrupts waits", stop_interrupts_waits);
     balanced("stop closes admission", stop_closes_admission);

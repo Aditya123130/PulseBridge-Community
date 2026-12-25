@@ -106,6 +106,7 @@ std::vector<std::uint64_t> read_schedule(const char* path) {
     char line[64];
     while (std::fgets(line, sizeof line, file.get()) != nullptr) {
         std::string_view text(line);
+        if (text.size() + 1 == sizeof line && text.back() != '\n') usage("--schedule: line too long");
         while (!text.empty() && (text.back() == '\n' || text.back() == '\r')) text.remove_suffix(1);
         if (offsets.size() == PB_RT_MAX_SCHEDULE) usage("--schedule: too many lines");
         offsets.push_back(number("--schedule", text));
@@ -136,6 +137,7 @@ Command command_of(std::string_view name) {
 }
 
 void select_port(pb_rt_config& config, const char* port) {
+    if (config.serial.port_length != 0) usage("the port is given twice");
     config.transport = PB_RT_TRANSPORT_SERIAL;
     config.serial.port = port;
     config.serial.port_length = static_cast<std::uint32_t>(std::strlen(port));
@@ -143,6 +145,7 @@ void select_port(pb_rt_config& config, const char* port) {
 
 void select_capture(pb_rt_config& config, const char* path) {
     if (*path == 0) usage("capture: empty path");
+    if (config.capture.path_length != 0) usage("the capture file is given twice");
     config.capture.path = path;
     config.capture.path_length = static_cast<std::uint32_t>(std::strlen(path));
 }
@@ -158,6 +161,7 @@ int apply_command(Options& options, int argc, char** argv) {
     options.config.workload = {PB_RT_WORKLOAD_PERIODIC, 0, 100'000'000, 0, 0, nullptr, 0};
     if (command == Command::demo) return 2;
     const bool connect = command == Command::connect;
+    if (argc > 2 && std::string_view(argv[2]) == "--help") return 2;
     if (argc < 3 || argv[2][0] == '-') usage(connect ? "connect: missing PORT" : "capture: missing FILE");
     if (connect) select_port(options.config, argv[2]);
     else select_capture(options.config, argv[2]);
@@ -557,9 +561,15 @@ Check check_capture() {
     std::string directory = std::string(parent != nullptr && *parent != 0 ? parent : "/tmp") + "/pulsebridge-doctor-XXXXXX";
     if (::mkdtemp(directory.data()) == nullptr) return {"capture", false, std::string("temporary directory: ") + std::strerror(errno)};
     const std::string file = directory + "/capture.jsonl";
+    // A signal ends the program after the files are gone. The check itself is short.
+    sigset_t held, before;
+    ::sigemptyset(&held);
+    for (const int signal : {SIGINT, SIGTERM, SIGHUP}) ::sigaddset(&held, signal);
+    ::pthread_sigmask(SIG_BLOCK, &held, &before);
     auto result = check_session("capture", pulsebridge::Config().max_events(100).queue(100).capture(pulsebridge::Capture(file)), 100);
     ::unlink(file.c_str());
     ::rmdir(directory.c_str());
+    ::pthread_sigmask(SIG_SETMASK, &before, nullptr);
     return result;
 }
 

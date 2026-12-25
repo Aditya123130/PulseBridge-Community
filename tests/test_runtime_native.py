@@ -344,7 +344,7 @@ class LifecycleTests(RuntimeCase):
         work.mkdir()
         done = subprocess.run([program, work, '60'], capture_output=True, text=True, timeout=300)
         self.assertEqual((done.returncode, done.stderr), (0, ''), done.stdout)
-        self.assertEqual(done.stdout.count('\nok '), 19, done.stdout)
+        self.assertEqual(done.stdout.count('\nok '), 20, done.stdout)
 
     @unittest.skipIf(PREBUILT, 'tools/runtime_checks.py runs this program in the sanitizer builds')
     def test_runtime_threads_do_not_allocate_while_capturing(self):
@@ -643,13 +643,15 @@ class ProgramTests(RuntimeCase):
         empty, wrong = self.directory / 'empty', self.directory / 'wrong'
         empty.write_text('')
         wrong.write_text('1\ntwo\n')
+        long = self.directory / 'long'
+        long.write_text('0' * 63 + '1\n')
         for arguments in (['--unknown', '1'], ['--events'], ['--events', '-1'], ['--events', '1x'], ['--events', ''],
                           ['--workload', 'x'], ['--wake', 'x'], ['--threshold', 'nan'], ['--threshold', '2x'],
                           ['--wake', 'batch:0'], ['--wake', 'batch:65537'], ['--wake', 'batch:x'],
                           ['--wake', 'batch:4:'], ['--wake', 'batch:4:0'], ['--wake', 'colocated:4:2x'],
                           ['--ready-n', '4294967298'], ['--duration-ms', str(1 << 63)], ['--queue', '0'],
                           ['--session-id', 'x'], ['--session-id', 'z' * 36], ['--capture-id', 'x'], ['--capture', ''],
-                          ['--schedule', empty], ['--schedule', wrong], ['--schedule', self.directory / 'missing']):
+                          ['--schedule', long], ['--schedule', empty], ['--schedule', wrong], ['--schedule', self.directory / 'missing']):
             with self.subTest(arguments=arguments):
                 code, lines, errors = self.run_program(*arguments)
                 self.assertEqual((code, lines), (2, []))
@@ -664,6 +666,8 @@ class ProgramTests(RuntimeCase):
         commands = re.findall(r'if \(name == "(\w+)"\) return Command::', source)
         self.assertEqual(commands, re.findall(r'^  ([a-z]+)(?: [A-Z]+)?  +\S', done.stdout.split('\ndemo,')[0], re.M))
         self.assertEqual(options, set(re.findall(r'(?<!\w)--[a-z][\w-]*', done.stdout)))
+        for command in commands:
+            self.assertEqual(self.run_command(command, '--help'), (0, done.stdout.splitlines(), ''))
         done = subprocess.run([self.program, '--version'], capture_output=True, text=True, timeout=60)
         self.assertRegex(done.stdout, r'^pulsebridge-runtime \S+ \(ABI 1\)\n$')
 
@@ -738,7 +742,9 @@ class ProgramTests(RuntimeCase):
     def test_usage_errors_of_commands(self):
         for arguments in (['nope'], [''], ['connect'], ['connect', '--json'], ['capture'], ['capture', ''],
                           ['demo', '--port', '/dev/x'], ['version', '--events', '1'], ['doctor', '--events', '1'],
-                          ['connect', 'relative'], ['connect', '/dev/x', '--seed', '1'], ['demo', 'demo']):
+                          ['connect', 'relative'], ['connect', '/dev/x', '--seed', '1'], ['demo', 'demo'],
+                          ['connect', '/dev/x', '--port', '/dev/y'], ['capture', 'one', '--capture', 'two'],
+                          ['demo', '--capture', 'one', '--capture', 'two']):
             with self.subTest(arguments=arguments):
                 code, lines, errors = self.run_command(*arguments)
                 self.assertEqual((code, lines), (2, []))
@@ -909,7 +915,7 @@ class LifecycleModelTests(unittest.TestCase):
                      'if (joined || capture_->status().pending == 0) {',
                      'if (!ran) start_result_ = outcome == PB_RT_CANCELLED ? ECANCELED : EIO;',
                      'if (created != nullptr) created->abandon();\n        return {};',
-                     'return (unstarted() || state_ == PB_RT_TERMINAL) && !capture_starting_;',
+                     'return (unstarted() || state_ == PB_RT_TERMINAL) && !start_returning_ && !capture_starting_;',
                      'if (state_ != PB_RT_RUNNING) return EPERM;',
                      'if (capture_starting_ || capture_->status().writer_alive != 0) return EBUSY;',
                      'if (late) created->abandon();',

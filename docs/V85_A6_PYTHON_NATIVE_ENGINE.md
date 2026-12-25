@@ -48,7 +48,8 @@ builds it. The pure Python package has none, and `engine="native"` is refused th
 
 | | `python` | `native` |
 |---|---|---|
-| Linux x86-64, ARM64 | Yes | Yes, with the native wheel |
+| Linux x86-64 | Yes | Yes, with the native wheel |
+| Linux ARM64 | Yes | Intended; not tested yet |
 | Windows, macOS | Yes | No |
 | Protocol 3, profiles `demo`, `fast`, `turbo` | Yes | Yes |
 | Profile `compat` (text), custom transports | Yes | No |
@@ -75,6 +76,7 @@ builds it. The pure Python package has none, and `engine="native"` is refused th
   which returns them at once. They already count as delivered.
 - A read first takes what is queued without giving up the GIL.
 - Nothing calls from the runtime into Python.
+- Ctrl-C during `start_capture` cancels the capture that was starting. Its file stays, incomplete.
 - Any thread may use the client. The runtime is freed with the last reference to it, never during a call.
 - A child after `fork` gets `InvalidStateError` and must open its own client.
 - At interpreter exit an open session gets one second to finish its capture, then it is cancelled.
@@ -96,7 +98,8 @@ A larger `min_count` makes the first sample wait for the last.
 | `metrics().requests` | `requests` | Same |
 | `metrics().errors` | Timeouts, format, CRC, overflow, stale, duplicate and out-of-order replies, and a failed session | Same classes |
 | `metrics().reconnects` | 0 | True: the engine never reconnects |
-| `counters`: `bytes_rx`, `bytes_tx`, `requests`, `timeouts`, `stale_replies`, `sequence_gaps` | Same names | |
+| `counters`: `requests`, `timeouts`, `stale_replies`, `sequence_gaps` | Same names | |
+| `counters`: `bytes_rx`, `bytes_tx` | Same names | Requests and replies only; the Python engine also counts the handshake |
 | `counters.frames_valid` | `responses` | |
 | `counters.decode_failures`, `integrity_failures` | `format_errors`, `crc_errors` | |
 | `counters.duplicate_frames` | `duplicate_replies` | |
@@ -105,7 +108,7 @@ A larger `min_count` makes the first sample wait for the last.
 | `counters.frames_tx` | — | Unavailable |
 | `rates` | Counters over the session's time | Same definition |
 | `rolling_rates` | — | Unavailable |
-| `timings.request_classification` | `exchange` histogram | Lifetime count, sum and maximum; no recent percentiles |
+| `timings.request_classification` | `exchange` histogram | Lifetime count, sum and maximum. There is no recent window: `window_ns` is `None`, so its `count` and `sum_ns` of 0 mean nothing |
 | `timings.read`, `parser`, `queue_residence` | — | Unavailable |
 | `queue.*` | Status and observation | Same |
 | `health` | Session state | `degraded` and `reconnecting` do not occur |

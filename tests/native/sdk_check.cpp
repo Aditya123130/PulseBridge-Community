@@ -79,10 +79,30 @@ static void a_batch_is_partial_at_the_timeout() {
     CHECK(next == 51);
 }
 
+// A deadline that has passed gives a negative time. It must not become "no limit".
+static void a_negative_timeout_does_not_wait(const std::string& directory) {
+    Session session(Config().every(1h).capture(pulsebridge::Capture(directory + "/negative.jsonl")));
+    session.start();
+    std::vector<Sample> buffer(4);
+    (void)session.read(buffer, 1s);  // The first sample is due at once.
+    const auto begin = std::chrono::steady_clock::now();
+    std::jthread rescue([&](std::stop_token done) {
+        for (int i = 0; i < 100 && !done.stop_requested(); ++i) std::this_thread::sleep_for(20ms);
+        if (!done.stop_requested()) session.cancel();
+    });
+    for (const pulsebridge::Duration timeout : {-1ns, pulsebridge::Duration(-5ms)}) {
+        CHECK(session.read(buffer, timeout).state == ReadState::timeout);
+        CHECK(!session.wait(timeout) && !session.wait_capture(timeout));
+    }
+    CHECK(std::chrono::steady_clock::now() - begin < 1s);
+}
+
 static void errors() {
     CHECK(error_of([] { const Session s(Config().queue(0)); }) == EINVAL);
     CHECK(error_of([] { const Session s(Config().every(-1ns)); }) == EINVAL);
-    CHECK(error_of([] { const Session s(Config().max_duration(-1ns).response_timeout(-1ns)); }) == EINVAL);
+    CHECK(error_of([] { Config().max_duration(-1ns); }) == EINVAL);
+    CHECK(error_of([] { Config().response_timeout(-1ns); }) == EINVAL);
+    CHECK(error_of([] { Config().software_device(0, -1ns); }) == EINVAL);
     CHECK(error_of([] { const Session s(Config().serial("relative")); }) == EINVAL);
     CHECK(error_of([] { const Session s(Config().serial("/dev/x", 9600)); }) == ENOTSUP);
     auto refused = Config();
@@ -213,6 +233,7 @@ int main(int argc, char** argv) {
     const std::string directory = argv[1];
     results_of_a_read();
     a_batch_is_partial_at_the_timeout();
+    a_negative_timeout_does_not_wait(directory);
     errors();
     the_destructor_ends_the_session();
     a_move_keeps_one_owner();

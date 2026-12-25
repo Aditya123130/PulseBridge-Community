@@ -72,6 +72,7 @@ def _compile(directory, name, sources, extra, sanitize, source, link=None):
     try:
         subprocess.run([*compiler(), *FLAGS, *extra, *WARNINGS, *sources, *link,
                         '-o', str(partial.resolve())], cwd=source, check=True)
+        partial.chmod(0o755)  # Whatever the umask, others can run what a wheel or an SDK contains.
         os.replace(partial, output)  # A running process keeps its old library.
     finally:
         partial.unlink(missing_ok=True)
@@ -122,7 +123,7 @@ def runtime_flags(sanitize=None):
 
 def link_runtime(directory, objects, main, *, sanitize=None, source=HERE):
     """Link the library from objects and the program from objects and main; return both paths."""
-    library = [flag.replace('exports.map', 'runtime/exports.map') for flag in LINK]
+    library = [flag.replace('exports.map', 'runtime/exports.map') for flag in LINK] + [f'-Wl,-soname,{RUNTIME}']
     program = [flag for flag in LINK if flag != '-shared' and 'exports.map' not in flag] + ['-pie']
     objects = [str(path) for path in objects]
     return (_compile(directory, RUNTIME, objects, [], sanitize, source, library),
@@ -136,6 +137,16 @@ def build_runtime(directory, *, sanitize=None, source=HERE):
     with tempfile.TemporaryDirectory(prefix='pulsebridge-runtime-') as scratch:
         *objects, main = compile_objects(scratch, [*RUNTIME_SOURCES, 'runtime/main.cpp'], runtime_flags(sanitize), source)
         return link_runtime(directory, objects, main, sanitize=sanitize, source=source)
+
+
+def _replace(source, output):
+    """Copy a file into place under a new inode. A running process keeps the old one."""
+    scratch = output.with_name(f'.{output.name}.{os.getpid()}')
+    try:
+        shutil.copy(source, scratch)
+        os.replace(scratch, output)
+    finally:
+        scratch.unlink(missing_ok=True)
 
 
 def install_headers(directory):
@@ -159,7 +170,7 @@ def build_sdk(directory, *, sanitize=None):
         outputs = [directory / 'lib' / RUNTIME, directory / 'bin' / PROGRAM]
         for source, output in zip(built, outputs):
             output.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy(source, output)
+            _replace(source, output)
     package, licence = directory / 'lib/pkgconfig/pulsebridge-runtime.pc', directory / 'share/licenses/pulsebridge/LICENSE'
     for path in (package, licence):
         path.parent.mkdir(parents=True, exist_ok=True)

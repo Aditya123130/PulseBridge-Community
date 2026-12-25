@@ -48,7 +48,8 @@ using CaptureStatus = pb_status;
 using Event = pb_rt_event;
 using Duration = std::chrono::nanoseconds;
 
-inline constexpr Duration forever{-1};
+// As a timeout: no limit. A negative timeout, such as one from a deadline that passed, does not wait.
+inline constexpr Duration forever = Duration::max();
 
 // The public name of a code, such as name(PB_RT_NAME_SYMBOL, sample.symbol).
 [[nodiscard]] inline std::string_view name(std::uint32_t kind, std::uint32_t code) noexcept {
@@ -76,9 +77,23 @@ inline void check(int error, const char* what) {
     if (error != 0) throw std::system_error(error, std::generic_category(), what);
 }
 
-// Durations of the ABI are unsigned. A negative one becomes a value the runtime refuses.
-constexpr std::uint64_t unsigned_ns(Duration d) noexcept {
-    return d.count() < 0 ? std::numeric_limits<std::uint64_t>::max() : static_cast<std::uint64_t>(d.count());
+// A duration of a configuration. The runtime does not refuse every large value, so a negative
+// one must not become one.
+inline std::uint64_t unsigned_ns(Duration d) {
+    if (d.count() < 0) throw std::system_error(EINVAL, std::generic_category(), "negative duration");
+    return static_cast<std::uint64_t>(d.count());
+}
+
+// In the ABI every negative timeout means no limit.
+constexpr std::int64_t timeout_ns(Duration d) noexcept { return d == forever ? -1 : d.count() < 0 ? 0 : d.count(); }
+
+// Before any other call: the sizes of the structures belong to the ABI version.
+inline pb_rt_config defaults() {
+    if (pb_rt_abi_version() != PB_RT_ABI_VERSION)
+        throw std::system_error(ENOTSUP, std::generic_category(), "libpulsebridge_runtime has another ABI version");
+    pb_rt_config config;
+    check(pb_rt_config_init(&config, sizeof config), "pb_rt_config_init");
+    return config;
 }
 
 inline std::uint32_t length(const std::string& text) {
@@ -90,11 +105,7 @@ inline std::uint32_t length(const std::string& text) {
 
 // One capture file. Limits that are not named here are set through native.
 struct Capture {
-    explicit Capture(std::string file) : path(std::move(file)) {
-        pb_rt_config defaults;
-        detail::check(pb_rt_config_init(&defaults, sizeof defaults), "pb_rt_config_init");
-        native = defaults.capture;
-    }
+    explicit Capture(std::string file) : path(std::move(file)), native(detail::defaults().capture) {}
     Capture& immediate() noexcept { return native.wake_policy = PB_WAKE_IMMEDIATE, *this; }
     Capture& batch(std::uint32_t records) noexcept {
         return native.wake_policy = PB_WAKE_BATCH, native.wake_max_batch = records, *this;
@@ -102,7 +113,7 @@ struct Capture {
     Capture& fsync(bool on = true) noexcept { return native.fsync = on, *this; }
 
     std::string path;  // A new file. An existing one is never replaced.
-    pb_rt_capture native{};
+    pb_rt_capture native;
 
     // Valid while this object is alive and unchanged.
     [[nodiscard]] pb_rt_capture view() const {
@@ -117,7 +128,7 @@ struct Capture {
 // fixture and are never measurements. Settings without a function are set through native.
 class Config {
 public:
-    Config() { detail::check(pb_rt_config_init(&native, sizeof native), "pb_rt_config_init"); }
+    Config() : native(detail::defaults()) {}
 
     Config& serial(std::string port, std::uint32_t baud = 460800, std::uint32_t board_profile = 0) {
         port_ = std::move(port);
@@ -126,27 +137,28 @@ public:
         native.serial.board_profile = board_profile;
         return *this;
     }
-    Config& software_device(std::uint32_t seed = 0, Duration reply_delay = {}) noexcept {
-        native.transport = PB_RT_TRANSPORT_SYNTHETIC;
-        native.synthetic.seed = seed;
+    Config& software_device(std::uint32_t seed = 0, Duration reply_delay = {}) {
         native.synthetic.reply_delay_ns = detail::unsigned_ns(reply_delay);
+        native.synthetic.seed = seed;
+        native.transport = PB_RT_TRANSPORT_SYNTHETIC;
         return *this;
     }
-    Config& every(Duration interval) noexcept {  // One request per interval.
+    Config& every(Duration interval) {  // One request per interval.
+        const auto interval_ns = detail::unsigned_ns(interval);
         native.workload = {};
         native.workload.kind = PB_RT_WORKLOAD_PERIODIC;
-        native.workload.interval_ns = detail::unsigned_ns(interval);
+        native.workload.interval_ns = interval_ns;
         return *this;
     }
     Config& max_events(std::uint64_t count) noexcept { return native.max_events = count, *this; }
-    Config& max_duration(Duration limit) noexcept { return native.max_duration_ns = detail::unsigned_ns(limit), *this; }
-    Config& response_timeout(Duration limit) noexcept {
+    Config& max_duration(Duration limit) { return native.max_duration_ns = detail::unsigned_ns(limit), *this; }
+    Config& response_timeout(Duration limit) {
         return native.response_timeout_ns = detail::unsigned_ns(limit), *this;
     }
     Config& queue(std::uint32_t samples) noexcept { return native.sample_capacity = samples, *this; }
     Config& capture(Capture value) { return capture_ = std::move(value), *this; }  // From the first sample on.
 
-    pb_rt_config native{};
+    pb_rt_config native;
 
     // Valid while this object is alive and unchanged.
     [[nodiscard]] pb_rt_config view() const {
@@ -180,8 +192,6 @@ class Session {
 public:
     // Checks the config and reserves memory. Opens nothing.
     explicit Session(const Config& config) {
-        if (pb_rt_abi_version() != PB_RT_ABI_VERSION)
-            throw std::system_error(ENOTSUP, std::generic_category(), "libpulsebridge_runtime has another ABI version");
         const pb_rt_config view = config.view();
         pb_runtime* runtime = nullptr;
         detail::check(pb_rt_create(&view, sizeof view, &runtime), "invalid session configuration");
@@ -208,7 +218,7 @@ public:
         std::uint32_t count = 0;
         const int error = pb_rt_read_batch(runtime_.get(), buffer.data(), sizeof(Sample),
                                            static_cast<std::uint32_t>(buffer.size() < limit ? buffer.size() : limit),
-                                           wanted, timeout.count(), &count);
+                                           wanted, detail::timeout_ns(timeout), &count);
         if (error == ETIMEDOUT) return {{}, ReadState::timeout};
         if (error == ENODATA) return {{}, ReadState::ended};
         detail::check(error, "pb_rt_read_batch");
@@ -221,7 +231,7 @@ public:
     void cancel() noexcept { pb_rt_request_stop(runtime_.get(), 1); }
 
     // Whether the session has ended. It does not end by itself without a limit or a stop.
-    [[nodiscard]] bool wait(Duration timeout = forever) { return ended(pb_rt_wait(runtime_.get(), timeout.count()), "pb_rt_wait"); }
+    [[nodiscard]] bool wait(Duration timeout = forever) { return ended(pb_rt_wait(runtime_.get(), detail::timeout_ns(timeout)), "pb_rt_wait"); }
 
     // One capture at a time, while the session runs. Acquisition never waits for the disk.
     void start_capture(const Capture& capture) {
@@ -232,7 +242,7 @@ public:
     void cancel_capture() { detail::check(pb_rt_capture_stop(runtime_.get(), 1), "pb_rt_capture_stop"); }
     // Whether the writer has ended and the file is closed.
     [[nodiscard]] bool wait_capture(Duration timeout = forever) {
-        return ended(pb_rt_capture_wait(runtime_.get(), timeout.count()), "pb_rt_capture_wait");
+        return ended(pb_rt_capture_wait(runtime_.get(), detail::timeout_ns(timeout)), "pb_rt_capture_wait");
     }
 
     [[nodiscard]] Status status() const { return copy<Status>(pb_rt_status, "pb_rt_status"); }

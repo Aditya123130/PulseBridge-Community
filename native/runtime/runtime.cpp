@@ -64,14 +64,14 @@ Runtime::~Runtime() {
 
 bool Runtime::idle() noexcept {
     const Lock lock(mutex_);
-    return (unstarted() || state_ == PB_RT_TERMINAL) && !capture_starting_;
+    return (unstarted() || state_ == PB_RT_TERMINAL) && !start_returning_ && !capture_starting_;
 }
 
 int Runtime::start() noexcept {
     const auto begin = now_ns();
     Lock lock(mutex_);
     if (!unstarted()) return EPERM;
-    starting_ = true;
+    starting_ = start_returning_ = true;  // The second keeps destroy away until this call is done.
     int error = 0;
     try {
         const BlockedSignals blocked;
@@ -89,6 +89,7 @@ int Runtime::start() noexcept {
     }
     changed_.wait(lock, [this] { return start_result_.has_value(); });
     metrics_.start_ns = now_ns() - begin;
+    start_returning_ = false;
     return *start_result_;
 }
 
