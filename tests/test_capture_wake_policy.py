@@ -426,7 +426,14 @@ class WakeContract:
         handle = self.make(wake_policy='batch', wake_batch_records=1000, wake_budget_s=5, flush_interval_s=5,
                            max_pending_records=32)
         self.assertEqual(self.wait_written(handle, 1, HELD_LIFECYCLE_WAIT_S), 1)
-        for index in range(16):
+        self.assertTrue(self.offer(handle, 0))
+        # Only a writer that sleeps on a held record needs the wake-up. One that is still on
+        # its way there would see the pressure by itself.
+        deadline = time.monotonic() + 2.5
+        while not handle.wake_counters()['held_waits'] and time.monotonic() < deadline:
+            time.sleep(.0005)
+        self.assertGreater(handle.wake_counters()['held_waits'], 0)
+        for index in range(1, 16):
             self.assertTrue(self.offer(handle, index))
         self.assertEqual(self.wait_written(handle, 17, 2.5), 17)
         s = handle.stop(timeout=10)

@@ -219,6 +219,7 @@ class NativeSession:
         self._failure: BaseException | None = None
         self._seen = 0  # Events of the runtime that the store has.
         self._claimed = b''  # Id of the last capture that start_capture returned.
+        self._abandoned = b''  # Id of a capture that it had claimed and then did not return.
         self._source = 'software_fixture' if config.backend == 'simulator' else _source_kind(None)
         self._observations = ObservationStore(str(uuid.uuid4()), 0)
 
@@ -560,7 +561,7 @@ class NativeSession:
         _check(engine)
         if engine == 'python':
             raise CaptureError('a native session writes its own captures; use engine "auto" or "native"')
-        runtime = newest = None
+        runtime = newest = claimed = None
         try:
             with self._capture_gate:
                 with self._lock:
@@ -568,13 +569,13 @@ class NativeSession:
                     if self._phase != 'open' or session is None:
                         raise InvalidStateError('Capture requires an open session')
                     session_id = self._observations._session_id
+                newest = session.status().capture_id
+                if newest != self._claimed or newest and newest == self._abandoned:
+                    self._end_capture(session)  # Ctrl-C ended an earlier call and its cleanup.
                 if previous is not None:
                     if previous.status().writer_alive:
                         raise InvalidStateError('Previous capture writer remains active')
                     previous._keep()
-                newest = session.status().capture_id
-                if newest != self._claimed:  # Ctrl-C ended an earlier call and its cleanup.
-                    self._end_capture(session)
                 runtime = session
                 capture = RuntimeCapture(runtime, path, session_id=session_id, config=config)
                 claimed = runtime.status().capture_id
@@ -587,7 +588,10 @@ class NativeSession:
                 return capture
         except BaseException:
             # Ctrl-C can arrive when the writer already runs. Without its handle nobody
-            # could stop it, so it ends here.
+            # could stop it, so it ends here, or in the next call if Ctrl-C comes again.
+            # Nothing may come before this assignment, which no signal interrupts.
+            if claimed is not None:
+                self._abandoned = claimed
             if runtime is not None and runtime.status().capture_id != newest:
                 self._end_capture(runtime)
             raise

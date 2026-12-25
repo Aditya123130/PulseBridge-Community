@@ -46,7 +46,12 @@ static long threads() {
     return std::distance(begin(tasks), end(tasks));
 }
 
-static const long idle_threads = threads();  // Before any session.
+// Before any session. ThreadSanitizer starts a thread of its own with the first one of the program.
+static const long idle_threads = [] {
+    std::thread([] {}).join();
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));  // /proc may list a joined thread briefly.
+    return threads();
+}();
 
 // A joined thread can still be listed for a moment while the kernel removes it. A leaked one stays.
 static bool no_thread_is_left() {

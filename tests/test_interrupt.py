@@ -14,7 +14,7 @@ import unittest
 from unittest import mock
 
 from pi import CaptureError, CaptureReader, ClientConfig, capture, capture_selection, session, session_engines
-from pi import _interrupt, native_session
+from pi import _interrupt, errors, native_session
 from pi._interrupt import Event, Guard, Monitor, Thread, start_thread
 from pi.errors import SampleTimeout
 from pi.observability import ObservationStore
@@ -447,6 +447,39 @@ class InterruptedCallTests(unittest.TestCase):
             with cleanup, start, self.assertRaises(KeyboardInterrupt):
                 client.start_capture(self.path / (engine + 'a'), engine=engine)
             handle = client.start_capture(self.path / (engine + 'b'), engine=engine)
+            self.assertTrue(client.read_samples(1, 5))
+            self.assertTrue(handle.stop().complete)
+            self.usable(client)
+
+    def test_the_next_capture_ends_one_that_was_lost_on_its_way_to_the_caller(self):
+        """One interrupt when the work is done, before the caller has the handle; one in the cleanup."""
+        class Gate(Guard):
+            interrupted = False
+
+            def __exit__(self, *failure):
+                self.release()
+                if not self.interrupted:
+                    self.interrupted = True
+                    raise KeyboardInterrupt
+        for engine in ENGINES:
+            client = self.client(engine)
+            client.open()
+            if engine == 'python':
+                owner = client
+                cleanup = mock.patch.object(capture.CaptureHandle, '_request_stop', side_effect=KeyboardInterrupt)
+            else:
+                owner = client._native
+                cleanup = mock.patch.object(native_session.NativeSession, '_end_capture', side_effect=KeyboardInterrupt)
+            owner._capture_gate = Gate()
+            with cleanup, self.assertRaises(KeyboardInterrupt):
+                client.start_capture(self.path / (engine + 'lost'), engine=engine)
+            lost = owner._capture
+            self.assertTrue(lost.status().writer_alive)
+            handle = client.start_capture(self.path / (engine + 'next'), engine=engine)
+            self.assertEqual((lost.status().writer_alive, lost.status().state), (False, 'cancelled'))
+            # A capture that the caller has is refused a second one, and goes on.
+            with self.assertRaises(errors.InvalidStateError):
+                client.start_capture(self.path / (engine + 'third'), engine=engine)
             self.assertTrue(client.read_samples(1, 5))
             self.assertTrue(handle.stop().complete)
             self.usable(client)

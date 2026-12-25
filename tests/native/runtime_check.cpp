@@ -5,6 +5,9 @@
 //
 //   runtime_check DIRECTORY [ROUNDS]
 #include "check_support.h"
+
+#include <fstream>
+
 #include "runtime/observability.h"
 #include "runtime/sample_queue.h"
 
@@ -557,34 +560,62 @@ void stop_wakes_readers_before_the_disk() {
     CHECK(pb_rt_wait(runtime, kLong) == 0 && pb_rt_destroy(runtime) == 0);
 }
 
-// A reader that never gets enough does not keep the samples from a later, smaller reader.
-void small_reader_behind_a_large_one() {
+// Whether a thread sleeps in the kernel, 20 times in a row: a lock is held for much less.
+bool sleeping(pid_t thread) {
+    for (int i = 0; i < 20; ++i) {
+        std::ifstream file("/proc/self/task/" + std::to_string(thread) + "/stat");
+        std::string line;
+        std::getline(file, line);
+        const auto name_end = line.rfind(')');
+        if (name_end == std::string::npos || line.compare(name_end, 3, ") S") != 0) return false;
+        std::this_thread::sleep_for(std::chrono::microseconds(100));
+    }
+    return true;
+}
+
+// One sample, once both readers sleep; false if it came earlier, which proves nothing.
+bool one_sample_for_the_small_reader(std::uint64_t due_ns) {
     auto config = defaults();
-    config.workload.kind = PB_RT_WORKLOAD_PERIODIC;
-    config.workload.interval_ns = 5'000'000;
-    config.sample_capacity = 65536;
+    std::array<std::uint64_t, 2> schedule{due_ns, 3600'000'000'000ull};  // The second never comes.
+    config.workload.kind = PB_RT_WORKLOAD_SCHEDULE;
+    config.workload.schedule_ns = schedule.data();
+    config.workload.schedule_length = schedule.size();
+    config.sample_capacity = 8;
     auto* runtime = create(config);
     CHECK(pb_rt_start(runtime) == 0);
-    std::atomic<int> reads{0};
-    std::thread large([runtime] {
-        std::vector<pb_rt_sample> own(65536);  // More than the check can last: only the stop ends it.
+    std::atomic<pid_t> large_id{0}, small_id{0};
+    std::atomic<bool> done{false};
+    std::thread large([&] {
+        std::array<pb_rt_sample, 8> own;
         std::uint32_t count = 0;
-        const int rc = pb_rt_read_batch(runtime, own.data(), sizeof own[0], 65536, 65536, -1, &count);
-        CHECK((rc == ENODATA && count == 0) || (rc == 0 && count < 65536));
+        large_id = ::gettid();
+        CHECK(pb_rt_read_batch(runtime, own.data(), sizeof own[0], 8, 8, -1, &count) == ENODATA && count == 0);
     });
-    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    until([&] { return large_id != 0 && sleeping(large_id); });  // The large one is the first in line.
     std::thread small([&] {
-        for (int i = 0; i < 20; ++i, ++reads) {
-            pb_rt_sample own;
-            std::uint32_t count = 0;
-            CHECK(pb_rt_read_batch(runtime, &own, sizeof own, 1, 1, -1, &count) == 0 && count == 1);
-        }
+        pb_rt_sample own;
+        std::uint32_t count = 0;
+        small_id = ::gettid();
+        CHECK(pb_rt_read_batch(runtime, &own, sizeof own, 1, 1, -1, &count) == 0 && count == 1);
+        done = true;
     });
-    until([&] { return reads == 20; });
+    until([&] { return done || (small_id != 0 && sleeping(small_id)); });
+    const bool in_time = status_of(runtime).samples == 0;
+    until([&] { return done.load(); });
     small.join();
     CHECK(pb_rt_request_stop(runtime, 0) == 0);
     large.join();
     CHECK(pb_rt_wait(runtime, kLong) == 0 && pb_rt_destroy(runtime) == 0);
+    return in_time;
+}
+
+// A reader that never gets enough does not keep the samples from a later, smaller reader.
+void small_reader_behind_a_large_one() {
+    std::uint64_t due_ns = 50'000'000;
+    while (!one_sample_for_the_small_reader(due_ns)) {
+        due_ns *= 4;
+        CHECK(due_ns < 20'000'000'000ull);
+    }
 }
 
 // Readers with different minima share one stream. A reader that waits for more than there

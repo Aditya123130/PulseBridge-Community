@@ -194,6 +194,7 @@ class Client:
         self._close_gate = Guard()
         self._capture_gate = Guard()
         self._created: list = []  # What the last start_capture created, even if interrupted.
+        self._abandoned = None  # A capture that start_capture had finished and then did not return.
         self._capture: CaptureHandle | None = None
         self._phase = "closed"
         self._generation = 0
@@ -633,7 +634,7 @@ class Client:
                     if self._phase != "open":
                         raise InvalidStateError("Capture requires an open session")
                     abandoned = self._created[-1] if self._created else self._capture
-                    if abandoned is self._capture:
+                    if abandoned is self._capture and abandoned is not self._abandoned:
                         abandoned = None
                     if abandoned is None and self._capture is not None and self._capture.status().writer_alive:
                         raise InvalidStateError("Previous capture writer remains active")
@@ -660,8 +661,10 @@ class Client:
                 return capture
         except BaseException:
             # Ctrl-C can arrive when the writer already runs. Without its handle nobody
-            # could stop it, so it ends here.
+            # could stop it, so it ends here, or in the next call if Ctrl-C comes again.
+            # Nothing may come before this assignment, which no signal interrupts.
             if created:
+                self._abandoned = created[-1]
                 created[-1]._request_stop(True)
             raise
 
