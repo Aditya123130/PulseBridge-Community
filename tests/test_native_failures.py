@@ -174,15 +174,16 @@ class RuntimeTests(unittest.TestCase):
         before = native_threads()
         calls = Calls(self.library, late=('wait',))
         runtime._library = calls
-        runtime.__del__()
+        try:
+            runtime.__del__()
+        finally:  # Freed, or refused while the threads ran. A failure below must not free it a second time.
+            runtime._handle.value = client._native._runtime = None
         self.assertEqual(calls.log, [('request_stop', 0), ('wait',), ('request_stop', 1), ('wait',), ('destroy',)])
         # The real library frees the session only once its threads are gone.
         deadline = time.monotonic() + 5
         while native_threads() >= before and time.monotonic() < deadline:
             time.sleep(.01)
         self.assertLess(native_threads(), before)
-        runtime._handle.value = None  # Freed above, or refused while the threads ran.
-        client._native._runtime = None
 
 
 @unittest.skipUnless(NATIVE, 'native runtime not built')
