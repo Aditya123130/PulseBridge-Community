@@ -14,7 +14,10 @@
           - the library needs anything but the C library and the dynamic loader;
           - the library exports anything but the functions declared in native/pb_capture.h;
           - on a matching machine, the library does not report the ABI version that
-            pi/_capture_native.py expects.
+            pi/_capture_native.py expects;
+          - the program pulsebridge-runtime is not executable, breaks the same rules, or does
+            not report the version of the package;
+          - the C and C++ headers differ from those in native/.
         A plain linux_* tag names no glibc floor, so it is not portable and is refused
         unless --allow-linux-tag is given, which is for local development builds only.
 
@@ -22,6 +25,7 @@
         Run outside the source checkout, in the environment the wheel was installed into.
         Checks that the package comes from site-packages and that "auto" selects the given
         engine, then records a short simulator capture with that engine and verifies it.
+        The native session engine and the program must work, or be refused in a pure package.
 
 Needs readelf (binutils) for inspect. Results are JSON; the exit status is 0 only when
 every check passed.
@@ -51,7 +55,11 @@ LIBRARIES = {
     LIBRARY: dict(header='native/pb_capture.h', abi_source='pi/_capture_native.py', abi_function='pb_abi_version'),
     DATAPLANE: dict(header='native/pb_dataplane.h', abi_source='pi/_dataplane_native.py',
                     abi_function='pb_dp_abi_version'),
+    'libpulsebridge_runtime.so': dict(header='native/pb_runtime.h', abi_source='pi/_runtime_native.py',
+                                      abi_function='pb_rt_abi_version'),
 }
+PROGRAM = 'pulsebridge-runtime'
+HEADERS = ('pb_capture.h', 'pb_runtime.h', 'pulsebridge.hpp')
 # What manylinux allows a wheel to need from the system, minus what this library never uses.
 SYSTEM_LIBRARIES = {'libc.so.6', 'libpthread.so.0', 'libm.so.6', 'libdl.so.2', 'librt.so.1',
                     'ld-linux-x86-64.so.2', 'ld-linux-aarch64.so.1'}
@@ -113,8 +121,9 @@ def inspect(wheel, allow_linux_tag):
             failures.append(f'expected one tag, found {tags}')
         platform_tag = tags[0].split('-')[-1] if tags else ''
         if platform_tag == 'any':
-            if libraries:
-                failures.append(f'a pure wheel carries native code: {libraries}')
+            extra = [n for n in names if n == f'pulsebridge/{PROGRAM}' or n.startswith('pulsebridge/include/')]
+            if libraries or extra:
+                failures.append(f'a pure wheel carries native code: {libraries + extra}')
             return report, failures
         required = sorted(f'pulsebridge/{name}' for name in LIBRARIES)
         if sorted(libraries) != required:
@@ -122,7 +131,51 @@ def inspect(wheel, allow_linux_tag):
         report['native_libraries'] = {}
         for name, contract in LIBRARIES.items():
             failures += check_library(archive, name, contract, platform_tag, allow_linux_tag, report)
+        failures += check_program(archive, platform_tag, allow_linux_tag, report)
+        headers = {n.removeprefix('pulsebridge/include/') for n in names if n.startswith('pulsebridge/include/')}
+        if headers != set(HEADERS):
+            failures.append(f'headers {sorted(headers)}, expected {sorted(HEADERS)}')
+        failures += [f'{name} differs from native/{name}' for name in sorted(headers & set(HEADERS))
+                     if archive.read(f'pulsebridge/include/{name}') != (ROOT / 'native' / name).read_bytes()]
     return report, failures
+
+
+def portability(facts, platform_tag, allow_linux_tag):
+    """What the platform tag promises about one ELF file."""
+    failures: list[str] = []
+    arch = re.search(r'(x86_64|aarch64)$', platform_tag)
+    if arch is None or facts['machine'] != MACHINES[arch.group(1)]:
+        failures.append(f'tag {platform_tag} does not match the library machine {facts["machine"]}')
+    floor = re.match(r'manylinux_(\d+)_(\d+)_', platform_tag)
+    if floor:
+        if facts['glibc_max'] and tuple(map(int, facts['glibc_max'].split('.'))) > tuple(map(int, floor.groups())):
+            failures.append(f'tag {platform_tag} promises glibc {".".join(floor.groups())}, '
+                            f'the library needs {facts["glibc_max"]}')
+    elif not (platform_tag.startswith('linux_') and allow_linux_tag):
+        failures.append(f'tag {platform_tag} names no portable glibc floor')
+    if extra := sorted(set(facts['needed']) - SYSTEM_LIBRARIES):
+        failures.append(f'needs libraries outside the C library: {extra}')
+    return failures, arch is not None and arch.group(1) == platform.machine()
+
+
+def check_program(archive, platform_tag, allow_linux_tag, report):
+    name = f'pulsebridge/{PROGRAM}'
+    if name not in archive.namelist():
+        return [f'a platform wheel must carry {name}']
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp, PROGRAM)
+        path.write_bytes(archive.read(name))
+        facts = report['program'] = library_facts(path)
+        failures, runs_here = portability(facts, platform_tag, allow_linux_tag)
+        if archive.getinfo(name).external_attr >> 16 & 0o111 != 0o111:
+            failures.append('is not executable')
+        if runs_here:
+            path.chmod(0o755)
+            shown = subprocess.run([str(path), 'version', '--json'], capture_output=True, text=True, timeout=30, env={})
+            facts['version'] = json.loads(shown.stdout) if shown.returncode == 0 else None
+            if facts['version'] is None or facts['version']['software_version'] != report['version']:
+                failures.append(f'reports {facts["version"]}, expected version {report["version"]}')
+    return [f'{PROGRAM}: {failure}' for failure in failures]
 
 
 def check_library(archive, name, contract, platform_tag, allow_linux_tag, report):
@@ -135,24 +188,14 @@ def check_library(archive, name, contract, platform_tag, allow_linux_tag, report
             facts = report['native_libraries'][name] = library_facts(path)
             if name == LIBRARY:
                 report['library'] = facts  # the V8.4 report field
-            arch = re.search(r'(x86_64|aarch64)$', platform_tag)
-            if arch is None or facts['machine'] != MACHINES[arch.group(1)]:
-                failures.append(f'tag {platform_tag} does not match the library machine {facts["machine"]}')
-            floor = re.match(r'manylinux_(\d+)_(\d+)_', platform_tag)
-            if floor:
-                if facts['glibc_max'] and tuple(map(int, facts['glibc_max'].split('.'))) > tuple(map(int, floor.groups())):
-                    failures.append(f'tag {platform_tag} promises glibc {".".join(floor.groups())}, '
-                                    f'the library needs {facts["glibc_max"]}')
-            elif not (platform_tag.startswith('linux_') and allow_linux_tag):
-                failures.append(f'tag {platform_tag} names no portable glibc floor')
-            if extra := sorted(set(facts['needed']) - SYSTEM_LIBRARIES):
-                failures.append(f'needs libraries outside the C library: {extra}')
+            found, runs_here = portability(facts, platform_tag, allow_linux_tag)
+            failures += found
             expected = expected_exports(contract['header'])
             if facts['exported'] != expected:
                 failures.append(f'exports {facts["exported"]}, expected {expected}')
             if contract['abi_function'] not in facts['exported']:
                 failures.append(f'does not export {contract["abi_function"]}, so its ABI version is unknown')
-            elif arch and arch.group(1) == platform.machine():
+            elif runs_here:
                 wanted = int(source_value(contract['abi_source'], r'^ABI_VERSION = (\d+)$'))
                 facts['abi_version'] = abi_version(path, contract['abi_function'])
                 if facts['abi_version'] != wanted:
@@ -200,7 +243,37 @@ def installed(engine):
             failures.append(f'capture {name} did not complete: {data}')
     if 'verify' in report and not report['verify'].get('integrity_verified'):
         failures.append('the capture file failed its integrity check')
-    return report, failures
+    return report, failures + session_runtime(engine, report)
+
+
+def session_runtime(engine, report):
+    """The native session engine and the program: both work, or both are refused."""
+    from pulsebridge import Client, ClientConfig, ConfigurationError  # pyright: ignore[reportMissingImports]
+    from pulsebridge import native_sdk  # pyright: ignore[reportMissingImports]
+    config, failures = ClientConfig(backend='simulator', profile='fast'), []
+    with Client(config) as client:  # The default is Python in both packages.
+        report['default_session_engine'] = client.engine
+    if client.engine != 'python':
+        failures.append(f'the default session engine is {client.engine}, expected python')
+    try:
+        with Client(config, engine='native') as client:
+            samples = client.read_samples(100, 10, min_count=100)
+        report['native_session_samples'] = len(samples)
+    except ConfigurationError as error:
+        report['native_session_refused'] = str(error)
+    if ('native_session_samples' in report) != (engine == 'native'):
+        failures.append(f'engine="native": {report.get("native_session_refused", "accepted by a pure package")}')
+    try:
+        program = native_sdk.paths()['program']
+        done = subprocess.run([str(program), 'demo', '--events', '3', '--json'], capture_output=True, text=True, timeout=60, env={})
+        report['program_samples'] = done.stdout.count('"kind":"sample"')
+        if done.returncode or report['program_samples'] != 3:
+            failures.append(f'{PROGRAM} failed ({done.returncode}): {done.stderr[-2000:]}')
+    except native_sdk.EngineUnavailable as error:
+        report['program_refused'] = str(error)
+    if ('program_samples' in report) != (engine == 'native'):
+        failures.append(f'{PROGRAM}: {report.get("program_refused", "present in a pure package")}')
+    return failures
 
 
 def main():

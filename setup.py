@@ -2,7 +2,8 @@
 
 By default this produces the pure Python package and needs no compiler. With
 PULSEBRIDGE_BUILD_NATIVE=1 it also compiles the native libraries (the capture
-engine and the data plane) into a platform wheel. A requested native build that
+engine, the data plane and the session runtime with its program and headers) into a
+platform wheel. A requested native build that
 fails stops the build, so a wheel never silently lacks what was asked for.
 """
 import importlib.util
@@ -30,7 +31,7 @@ if choice == '1':
             spec = importlib.util.spec_from_file_location('pulsebridge_native_build', path)
             module = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(module)
-            module.build(Path(self.build_lib) / 'pulsebridge')
+            module.build_package(Path(self.build_lib) / 'pulsebridge')
 
     class NativeWheel(bdist_wheel):
         def get_tag(self):

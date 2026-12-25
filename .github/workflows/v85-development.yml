@@ -87,7 +87,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        check: [tests, defects, serial-defects, sanitizers]
+        check: [tests, defects, serial-defects, sdk-defects, sanitizers, engines]
         target:
           - {compiler: g++, machine: x86_64, runner: ubuntu-24.04}
           - {compiler: clang++, machine: x86_64, runner: ubuntu-24.04}
@@ -110,8 +110,15 @@ jobs:
           test "$(uname -m)" = '${{ matrix.target.machine }}'
           { git rev-parse HEAD; uname -a; "$CXX" --version; } | tee "$OUT/environment.txt"
       - name: Planted defects or sanitizers, each with its controls
-        if: matrix.check != 'tests'
+        if: matrix.check != 'tests' && matrix.check != 'engines'
         run: python tools/runtime_checks.py --only '${{ matrix.check }}' --out "$OUT" 2>&1 | tee "$OUT/${{ matrix.check }}.log"
+      - name: The Python client on both session engines, and the installed C++ SDK
+        if: matrix.check == 'engines'
+        run: |
+          python native/build.py --package 2>&1 | tee "$OUT/build.log"
+          python -c 'import pi, sys; print(pi.session_engines()); sys.exit(not pi.session_engines()["native"])'
+          python -m unittest -v tests.test_session_engines tests.test_cpp_sdk 2>&1 | tee "$OUT/engines.log"
+          python tools/session_engine_checks.py --out "$OUT/engine-defects" 2>&1 | tee "$OUT/engine-defects.log"
       - name: Strict build of the library, the program and the C consumer
         if: matrix.check == 'tests'
         run: |

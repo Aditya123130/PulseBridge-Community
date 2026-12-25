@@ -68,9 +68,16 @@ class CapturePackagingTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn('-py3-none-linux_', files[0].name)
             with zipfile.ZipFile(files[0]) as archive:
-                # The V8.5 native runtime is built separately; no package contains it in stage A1.
-                self.assertEqual([n for n in archive.namelist() if 'runtime' in n and not n.endswith('.py')], [])
-                contents.append(archive.read(LIBRARY) + archive.read('pulsebridge/libpulsebridge_dataplane.so'))
+                # Everything native, and nothing else besides the Python files and Studio's page.
+                native = sorted(n for n in archive.namelist() if not n.endswith('.py') and 'static/' not in n
+                                and '.dist-info/' not in n)
+                self.assertEqual(native, sorted(f'pulsebridge/{n}' for n in (
+                    'libpulsebridge_capture.so', 'libpulsebridge_dataplane.so', 'libpulsebridge_runtime.so',
+                    'pulsebridge-runtime', 'include/pb_capture.h', 'include/pb_runtime.h', 'include/pulsebridge.hpp')))
+                contents.append([archive.read(n) for n in native])
+                for data in contents[-1]:  # Nothing tells where it was built.
+                    self.assertNotIn(str(self.directory).encode(), data)
+                    self.assertNotIn(str(Path.home()).encode(), data)
                 self.assertIn('Root-Is-Purelib: false', archive.read(
                     next(n for n in archive.namelist() if n.endswith('/WHEEL'))).decode())
         self.assertEqual(*contents)
@@ -83,11 +90,30 @@ class CapturePackagingTests(unittest.TestCase):
                          set(re.findall(r'(pb_\w+)\([^;]*\) PB_NOEXCEPT;', header)))
         report = self.install_and_report(files[0], 'native-installed')
         self.assertEqual((report['auto'], report['native_unavailable']), ('native', None))
+        checked = subprocess.run([sys.executable, str(ROOT / 'tools/wheel_check.py'), 'inspect', '--allow-linux-tag', str(files[0])],
+                                 capture_output=True, text=True)
+        self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+        self.use_the_installed_sdk(self.directory / 'native-installed')
         # A pure wheel built afterwards in the same tree must still be pure.
         result, files = self.build('wheel', 'pure-after-native')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         with zipfile.ZipFile(files[0]) as archive:
             self.assertNotIn(LIBRARY, archive.namelist())
+
+    def use_the_installed_sdk(self, target):
+        """A C++ program built with nothing but the files of the wheel."""
+        environment = {key: value for key, value in os.environ.items() if key != 'PYTHONPATH'}
+        shown = subprocess.run([sys.executable, '-m', 'pulsebridge.native_sdk'], cwd=target, env=environment, check=True,
+                               capture_output=True, text=True).stdout
+        paths = {name: Path(path) for name, path in json.loads(shown).items()}
+        self.assertTrue(all(path.is_relative_to(target) for path in paths.values()), paths)
+        program = self.directory / 'software_device'
+        subprocess.run([*fixture.builder().compiler(), '-std=c++20', str(ROOT / 'examples/cpp/software_device.cpp'),
+                        f'-I{paths["include"]}', str(paths['library']), f'-Wl,-rpath,{paths["library"].parent}', '-o', str(program)],
+                       check=True)
+        self.assertEqual(len(subprocess.run([program], env={}, check=True, capture_output=True, text=True).stdout.splitlines()), 10)
+        doctor = subprocess.run([paths['program'], 'doctor'], env={}, capture_output=True, text=True)
+        self.assertEqual(doctor.returncode, 0, doctor.stdout)
 
     def test_requested_native_build_never_degrades_silently(self):
         fixture.builder()

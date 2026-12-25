@@ -32,7 +32,7 @@ pulsebridge = ["static/*.html", "static/*.js", "static/*.css"]
 
 [tool.setuptools.exclude-package-data]
 # A development build in pi/ must not enter the pure Python wheel.
-pulsebridge = ["*.so"]
+pulsebridge = ["*.so", "pulsebridge-runtime", "include/*"]
 
 [tool.cibuildwheel]
 # Portable native wheels (K-01), built by .github/workflows/software-qualification.yml.
