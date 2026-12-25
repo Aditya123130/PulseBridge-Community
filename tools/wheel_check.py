@@ -1,12 +1,20 @@
 #!/usr/bin/env python3
 """Check a built wheel, or the installed package, before it can become a release artifact.
 
-    inspect WHEEL [--allow-linux-tag] [--out FILE]
-        Reads the wheel without installing it and records its identity: name, version,
+    inspect FILE [--allow-linux-tag] [--out FILE]
+        Reads a wheel or a source archive (.tar.gz) without installing it. First its members:
+        only plain files and the directories that hold them, no link or device, no path that
+        leaves the target directory, no two members for one path. If that fails, nothing in
+        the archive is read or run. A source archive must hold the files of this checkout,
+        unchanged, with everything a build needs and nothing that was built.
+        For a wheel it records its identity: name, version,
         tags, and for a platform wheel the native library's sha256, required shared
         libraries, highest glibc symbol version, ELF machine and exported symbols.
         It fails when:
-          - the version differs from pi/version.py;
+          - the name, the version, the file name or the start command is not the expected one;
+          - a file of the package is missing, differs from pi/, or does not belong there;
+          - a file that is not a program or a library is executable;
+          - RECORD does not name every file with its size and sha256;
           - a pure wheel carries a native library, or a platform wheel does not carry
             exactly one;
           - the platform tag's architecture differs from the library's;
@@ -31,17 +39,23 @@ Needs readelf (binutils) for inspect. Results are JSON; the exit status is 0 onl
 every check passed.
 """
 import argparse
+import base64
+import configparser
+import csv
 import ctypes
 import email.parser
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
 import platform
 import re
 import shutil
+import stat
 import subprocess
 import sys
+import tarfile
 import tempfile
 from typing import Any
 import zipfile
@@ -61,6 +75,10 @@ LIBRARIES = {
 }
 PROGRAM = 'pulsebridge-runtime'
 HEADERS = ('pb_capture.h', 'pb_runtime.h', 'pulsebridge.hpp')
+NAME = 'pulsebridge-community'
+NATIVE = {f'pulsebridge/{name}' for name in (*LIBRARIES, PROGRAM)}
+# What the build backend adds to the source archive.
+GENERATED = re.compile(r'PKG-INFO|setup\.cfg|pulsebridge_community\.egg-info/[\w.-]+')
 # What manylinux allows a wheel to need from the system, minus what this library never uses.
 SYSTEM_LIBRARIES = {'libc.so.6', 'libpthread.so.0', 'libm.so.6', 'libdl.so.2', 'librt.so.1',
                     'ld-linux-x86-64.so.2', 'ld-linux-aarch64.so.1'}
@@ -76,6 +94,121 @@ def source_value(path, pattern):
 
 def expected_exports(header='native/pb_capture.h'):
     return sorted(set(re.findall(r'\b(pb_\w+)\s*\(', (ROOT / header).read_text())))
+
+
+def unsafe_members(members):
+    """Why an archive must not be unpacked. members: (path, is a directory, is a plain file or directory)."""
+    failures: list[str] = []
+    kinds: dict[str, bool] = {}
+    for path, directory, plain in members:
+        if not plain:
+            failures.append(f'{path!r} is a link or a special file')
+        parts = (path[:-1] if directory and path.endswith('/') else path).split('/')
+        if any(part in ('', '.', '..') for part in parts) or re.search(r'[\\:\x00-\x1f\x7f]', path):
+            failures.append(f'{path!r} is not a plain relative path')
+            continue
+        # Without case: two such files are one on some systems.
+        key = '/'.join(parts).casefold()
+        if key in kinds:
+            failures.append(f'{path!r} is there twice')
+            continue
+        kinds[key] = directory
+    parents = {key.rsplit('/', end)[0] for key in kinds for end in range(1, key.count('/') + 1)}
+    failures += [f'{key!r} is a file and a directory' for key in sorted(parents) if kinds.get(key) is False]
+    # A directory without a file has no purpose in these archives.
+    used = {key.rsplit('/', end)[0] for key, directory in kinds.items() if not directory for end in range(1, key.count('/') + 1)}
+    return failures + [f'the directory {key!r} is empty' for key in sorted(kinds) if kinds[key] and key not in used]
+
+
+def wheel_members(archive):
+    for item in archive.infolist():
+        directory = item.is_dir()
+        kind = stat.S_IFMT(item.external_attr >> 16)  # 0: the tool that wrote it recorded no type.
+        plain = kind in ((0, stat.S_IFDIR) if directory else (0, stat.S_IFREG)) and not item.flag_bits & 1
+        # The PKWARE Unix field (13) names the target of a link after its 12 bytes of times and owners.
+        extra = item.extra
+        while len(extra) >= 4:
+            size = int.from_bytes(extra[2:4], 'little')
+            plain = plain and not (extra[:2] == b'\x0d\x00' and size > 12)
+            extra = extra[4 + size:]
+        yield item.orig_filename, directory, plain and not (directory and item.file_size)
+
+
+def package_files():
+    """Every file of the pure package, by its path in the wheel."""
+    return {f'pulsebridge/{path.relative_to(ROOT / "pi").as_posix()}': path for pattern in
+            ('*.py', 'static/*.html', 'static/*.js', 'static/*.css') for path in (ROOT / 'pi').glob(pattern)}
+
+
+def check_contents(archive, wheel, report):
+    """The files, their modes and the metadata of a wheel whose members are safe."""
+    failures: list[str] = []
+    files = {item.filename: item for item in archive.infolist() if not item.is_dir()}
+    info, sources = f'pulsebridge_community-{report["version"]}.dist-info/', package_files()
+    metadata = {info + name for name in ('METADATA', 'WHEEL', 'RECORD', 'entry_points.txt', 'top_level.txt', 'licenses/LICENSE')}
+    sources[info + 'licenses/LICENSE'] = ROOT / 'LICENSE'
+    expected = sources.keys() | metadata
+    headers = {f'pulsebridge/include/{name}' for name in HEADERS}
+    if missing := sorted(expected - files.keys()):
+        failures.append(f'files are missing: {missing}')
+    if extra := sorted(files.keys() - expected - NATIVE - headers):
+        failures.append(f'files do not belong in the package: {extra}')
+    if changed := sorted(name for name in sources.keys() & files.keys() if archive.read(name) != sources[name].read_bytes()):
+        failures.append(f'files differ from the source: {changed}')
+    if programs := sorted(name for name, item in files.items() if item.external_attr >> 16 & 0o111 and name not in NATIVE):
+        failures.append(f'files must not be executable: {programs}')
+    if report['name'] != NAME or not wheel.name.startswith(info.removesuffix('.dist-info/') + '-'):
+        failures.append(f'the wheel {wheel.name} names itself {report["name"]} {report["version"]}')
+    if metadata <= files.keys():
+        commands = configparser.ConfigParser()
+        commands.read_string(archive.read(info + 'entry_points.txt').decode())
+        if {name: dict(commands[name]) for name in commands.sections()} != {'console_scripts': {'pulsebridge': 'pulsebridge.cli:main'}}:
+            failures.append('entry_points.txt does not define exactly the pulsebridge command')
+        if archive.read(info + 'top_level.txt').decode().split() != ['pulsebridge']:
+            failures.append('top_level.txt does not name exactly pulsebridge')
+        rows = sorted(tuple(row) for row in csv.reader(io.StringIO(archive.read(info + 'RECORD').decode())) if row)
+        if rows != sorted(record_row(name, None if name == info + 'RECORD' else archive.read(name)) for name in files):
+            failures.append('RECORD does not name every file with its size and sha256')
+    return failures
+
+
+def record_row(name, data):
+    if data is None:
+        return name, '', ''
+    digest = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b'=').decode()
+    return name, f'sha256={digest}', str(len(data))
+
+
+def inspect_source(path):
+    version = source_value('pi/version.py', r'^__version__ = "([^"]+)"$')
+    root = f'pulsebridge_community-{version}'
+    report: dict[str, Any] = dict(source_archive=path.name, sha256=hashlib.sha256(path.read_bytes()).hexdigest(), version=version)
+    with tarfile.open(path, 'r:gz') as archive:
+        items = archive.getmembers()
+        # A sparse file is one that says other sizes than it has.
+        if failures := unsafe_members((i.name, i.isdir(), i.isdir() or i.isreg() and not i.issparse()) for i in items):
+            return report, failures
+        if path.name != f'{root}.tar.gz' or {i.name.split('/')[0] for i in items} != {root}:
+            return report, [f'expected {root}.tar.gz with everything in {root}/']
+        files = {i.name.removeprefix(root + '/'): i for i in items if i.isreg()}
+        report['files'] = len(files)
+        read = {name: reader.read() for name, item in files.items() if (reader := archive.extractfile(item)) is not None}
+    metadata = email.parser.Parser().parsestr(read.get('PKG-INFO', b'').decode())
+    if (metadata['Name'], metadata['Version']) != (NAME, version):
+        failures.append(f'PKG-INFO names {metadata["Name"]} {metadata["Version"]}, expected {NAME} {version}')
+    needed = {source.relative_to(ROOT).as_posix() for source in package_files().values()} | {'pyproject.toml', 'setup.py', 'LICENSE', 'README.md'}
+    needed |= {source.relative_to(ROOT).as_posix() for source in (ROOT / 'native').rglob('*')
+               if source.suffix in ('.cpp', '.h', '.hpp', '.map', '.py')}
+    if missing := sorted(needed - files.keys()):
+        failures.append(f'files are missing: {missing}')
+    own = sorted(name for name in files if not GENERATED.fullmatch(name))
+    if extra := [name for name in own if not (ROOT / name).is_file() or read[name][:4] == b'\x7fELF']:
+        failures.append(f'files do not belong in the source archive: {extra}')
+    if changed := [name for name in own if (ROOT / name).is_file() and read[name] != (ROOT / name).read_bytes()]:
+        failures.append(f'files differ from the source: {changed}')
+    if programs := sorted(name for name, item in files.items() if item.mode & 0o111 and not os.access(ROOT / name, os.X_OK)):
+        failures.append(f'files must not be executable: {programs}')
+    return report, failures
 
 
 def readelf(*args):
@@ -109,8 +242,13 @@ def inspect(wheel, allow_linux_tag):
     failures: list[str] = []
     report: dict[str, Any] = dict(wheel=wheel.name, sha256=hashlib.sha256(wheel.read_bytes()).hexdigest())
     with zipfile.ZipFile(wheel) as archive:
-        names = archive.namelist()
-        info = next(n for n in names if n.endswith('.dist-info/WHEEL'))
+        if failures := unsafe_members(wheel_members(archive)):
+            return report, failures
+        names = [item.filename for item in archive.infolist() if not item.is_dir()]
+        found = [n for n in names if n.endswith('.dist-info/WHEEL')]
+        if len(found) != 1 or found[0].replace('/WHEEL', '/METADATA') not in names:
+            return report, [f'expected one .dist-info with WHEEL and METADATA, found {found}']
+        info = found[0]
         meta = email.parser.Parser().parsestr(archive.read(info).decode())
         metadata = email.parser.Parser().parsestr(archive.read(info.replace('/WHEEL', '/METADATA')).decode())
         tags, libraries = meta.get_all('Tag') or [], [n for n in names if n.endswith('.so')]
@@ -121,6 +259,9 @@ def inspect(wheel, allow_linux_tag):
             failures.append(f'version {metadata["Version"]} differs from pi/version.py {expected}')
         if len(tags) != 1:
             failures.append(f'expected one tag, found {tags}')
+        if tags and not wheel.name.endswith(f'-{tags[0]}.whl'):
+            failures.append(f'the wheel {wheel.name} has the tag {tags[0]}')
+        failures += check_contents(archive, wheel, report)
         platform_tag = tags[0].split('-')[-1] if tags else ''
         if platform_tag == 'any':
             extra = [n for n in names if n == f'pulsebridge/{PROGRAM}' or n.startswith('pulsebridge/include/')]
@@ -286,14 +427,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest='command', required=True)
     one = commands.add_parser('inspect')
-    one.add_argument('wheel', type=Path)
+    one.add_argument('file', type=Path)
     one.add_argument('--allow-linux-tag', action='store_true', help='accept a non-portable linux_* tag (development only)')
     two = commands.add_parser('installed')
     two.add_argument('--engine', choices=('native', 'python'), required=True)
     for command in (one, two):
         command.add_argument('--out', type=Path, help='also write the JSON result here')
     args = parser.parse_args()
-    report, failures = inspect(args.wheel, args.allow_linux_tag) if args.command == 'inspect' else installed(args.engine)
+    if args.command == 'installed':
+        report, failures = installed(args.engine)
+    else:
+        report, failures = inspect_source(args.file) if args.file.name.endswith('.tar.gz') else inspect(args.file, args.allow_linux_tag)
     result = dict(report, command=args.command, passed=not failures, failures=failures)
     text = json.dumps(result, indent=2, sort_keys=True)
     if args.out:
