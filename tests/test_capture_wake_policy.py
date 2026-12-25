@@ -348,7 +348,8 @@ class WakeContract:
     def test_a_partial_batch_is_written_within_the_budget(self):
         """A single record at low rate must not wait for a batch that never fills."""
         # A writer that runs later than the budget has nothing to hold: the budget outlasts a busy machine.
-        handle = self.make(wake_policy='batch', wake_batch_records=1000, wake_budget_s=.1, flush_interval_s=.1)
+        # The flush interval is much longer: its timer must not stand in for a wake-up that was missed.
+        handle = self.make(wake_policy='batch', wake_batch_records=1000, wake_budget_s=.1, flush_interval_s=.5)
         self.assertEqual(self.wait_written(handle, 1, 5), 1)  # The lifecycle record.
         for index in range(5):
             started = time.monotonic()
