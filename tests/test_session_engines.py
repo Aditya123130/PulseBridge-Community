@@ -22,6 +22,9 @@ from pi.session import SampleBuffer
 
 ROOT = Path(__file__).resolve().parents[1]
 NATIVE = session_engines()['native']
+if not NATIVE and os.environ.get('PB_TEST_REQUIRE_NATIVE') == '1':
+    raise RuntimeError('This run must test the native session engine, but it is not installed: '
+                       f'{session_engines()["native_unavailable"]}; run python native/build.py --package')
 ENGINES = ('python', 'native') if NATIVE else ('python',)
 
 

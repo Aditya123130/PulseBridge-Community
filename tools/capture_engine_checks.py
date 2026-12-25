@@ -38,6 +38,8 @@ JOBS = 1  # --jobs: planted defects tested side by side
 DEFECTS = (
     ('interrupted write treated as failure', ENGINE, 'ok = count < 0 && errno == EINTR;', 'ok = false;', PROGRAM),
     ('short write treated as complete', ENGINE, 'done += static_cast<std::size_t>(count);', 'done = buffer_.size();', PROGRAM),
+    ('text limit counts characters', PYTHON, "len(text.encode('utf-8')) <= 4096", 'True',
+     'test_capture_sample_fastpath.SampleFastPathTests.test_the_limits_of_a_capturable_sample_are_exact'),
     ('system error not kept', ENGINE, 'if (error == 0) error = code;', '(void)code;', PROGRAM),
     ('failed fsync reported as synced', ENGINE, 'if (!output_.sync()) return PB_SYNC_FAILED;', '(void)output_.sync();', PROGRAM),
     ('descriptor closed on failed start', ENGINE, '            output_.release();\n', '', PROGRAM),

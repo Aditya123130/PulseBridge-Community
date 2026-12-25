@@ -93,6 +93,8 @@ jobs:
           - {compiler: g++, machine: x86_64, runner: ubuntu-24.04}
           - {compiler: clang++, machine: x86_64, runner: ubuntu-24.04}
           - {compiler: g++, machine: aarch64, runner: ubuntu-24.04-arm}
+        include:  # C++ lines and branches reached, reported apart from the Python coverage.
+          - {check: coverage, target: {compiler: g++, machine: x86_64, runner: ubuntu-24.04}}
     env:
       CXX: ${{ matrix.target.compiler }}
       PB_TEST_REQUIRE_NATIVE: '1'
@@ -198,7 +200,7 @@ jobs:
           retention-days: 14
 
   suite:
-    name: Suite on Python ${{ matrix.python }} with the native data plane installed
+    name: Suite on Python ${{ matrix.python }} with the native engines installed
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
@@ -216,12 +218,11 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - run: python -m pip install '.[test]'
-      - run: python native/build.py
-      - name: auto selects both native engines
+      - run: python native/build.py --package
+      - name: Every native engine is loaded and is the default here
         run: |
           mkdir -p "$OUT"
-          python -c "import pi; e=pi.capture_engines(); print(e); assert e['auto'] == 'native'" | tee "$OUT/engines.txt"
-          python -c "from pi import dataplane_selection as d; r=d.select('auto','3'); print(r); assert r[1] is None" | tee "$OUT/data-plane.txt"
+          python tools/engine_check.py native | tee "$OUT/engines.txt"
       - name: Complete suite under coverage
         run: python -m coverage run --branch --source=pi -m unittest discover -s tests -p 'test_*.py' 2>&1 | tee "$OUT/suite.log"
       - name: Coverage gates (98% lines, 95% branches, 95% protocol lines)

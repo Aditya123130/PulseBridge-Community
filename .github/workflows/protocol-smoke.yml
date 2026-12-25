@@ -29,6 +29,9 @@ jobs:
       - run: python -m compileall -q pi tools tests
       - run: python -m ruff check pi tools tests
       - run: python -m pyright
+      - run: python native/build.py --package
+      - name: Every native engine is loaded and is the default here
+        run: python tools/engine_check.py native
       - name: Complete regression suite
         shell: bash
         env:
@@ -70,6 +73,26 @@ jobs:
           if-no-files-found: error
           retention-days: 3
           compression-level: 9
+  # Users without a compiler or a native wheel get this: no native library exists, and none is asked for.
+  pure-python:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.10', '3.14']
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8  # v5.0.0 (node24)
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@e797f83bcb11b83ae66e0230d6156d7c80228e7c  # v6.0.0 (node24)
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m pip install '.[test]'
+      - name: No native engine is present, and asking for one is an error
+        run: python tools/engine_check.py python
+      - name: Complete regression suite with the Python engines
+        run: python -m unittest discover -s tests -p 'test_*.py'
   security:
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -139,9 +162,9 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - run: python -m pip install '.[test]'
-      - run: python native/build.py
-      - name: The native engine must be the default here
-        run: python -c "import pi; e=pi.capture_engines(); print(e); assert e['auto'] == 'native'"
+      - run: python native/build.py --package
+      - name: Every native engine is loaded and is the default here
+        run: python tools/engine_check.py native
       - name: Complete regression suite with the native engine as default
         run: python -m unittest discover -s tests -p 'test_*.py'
       - name: Both engines for one minute each
@@ -215,7 +238,9 @@ jobs:
           cat /etc/os-release
           python -c "import platform,sys; print(platform.platform(),sys.version); assert platform.machine() in ('aarch64','arm64')"
           python -m pip list --format=json
-      - name: Complete ARM64 regression suite
+      - name: No native engine is present, and asking for one is an error
+        run: python tools/engine_check.py python
+      - name: Complete ARM64 regression suite with the Python engines
         shell: bash
         run: python -m unittest discover -s tests -p 'test_*.py' -v 2>&1 | tee arm64-test-results.log
       - name: Installed ARM64 research workflow outside checkout
@@ -261,8 +286,8 @@ jobs:
           PB_TEST_REQUIRE_NATIVE: '1'
         shell: bash
         run: |
-          python native/build.py
-          python -c "import pi; e=pi.capture_engines(); print(e); assert e['auto'] == 'native'"
+          python native/build.py --package
+          python tools/engine_check.py native
           python -m unittest discover -s tests -p 'test_*.py' -v 2>&1 | tee arm64-native-test-results.log
           python tools/capture_engine_checks.py --only sanitizers --out arm64-native-sanitizers.json
           python tools/capture_endurance.py run --engine native --seconds 60 --interval 10 --out arm64-endurance.jsonl

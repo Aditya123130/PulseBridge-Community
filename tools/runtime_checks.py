@@ -5,6 +5,7 @@
     python tools/runtime_checks.py --only defects --out DIR
     python tools/runtime_checks.py --only serial-defects --out DIR
     python tools/runtime_checks.py --only sdk-defects --out DIR
+    python tools/runtime_checks.py --only coverage --out DIR
 
 sanitizers: builds the runtime, its C++ check and the C consumer with ASan+UBSan
 and with TSan. Each build must first report a planted fault of its kind (positive
@@ -17,6 +18,10 @@ pass for the unchanged copy. A defect whose site is not unique, or that does not
 build, fails the check: it would otherwise prove nothing. serial-defects does the
 same for the serial transport and the serial tests, with an unchanged device, and
 sdk-defects for the C++ header, tested by tests/native/sdk_check.cpp.
+
+coverage: the lines and branches of the runtime, the data plane and the C++ header that
+the same tests and programs reach, file by file, measured with gcov. It has no threshold;
+capture_engine_checks.py measures the capture engine with its own tests.
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -320,6 +325,8 @@ def serial_defects(out, rounds):
 SDK_DEFECTS = {
     'sdk_destructor_leaks': ('if (pb_rt_destroy(runtime) == 0) return;  // Never started, or already ended.', 'return;'),
     'sdk_destructor_stops_without_cancel_or_free': ('.count()) == 0) pb_rt_destroy(runtime);', '.count()) == 0) {}'),
+    'sdk_close_does_not_cancel': ('noexcept {\n        cancel();\n', 'noexcept {\n        stop();\n        if (status().state < PB_RT_RUNNING) return true;\n'),
+    'sdk_close_does_not_wait': ('return pb_rt_wait(runtime_.get(), detail::timeout_ns(timeout)) != ETIMEDOUT;', 'return timeout != forever;'),
     'sdk_timeout_is_the_end': ('if (error == ETIMEDOUT) return {{}, ReadState::timeout};', 'if (error == ETIMEDOUT) return {};'),
     'sdk_end_is_an_exception': ('        if (error == ENODATA) return {{}, ReadState::ended};\n', ''),
     'sdk_whole_buffer_returned': ('return {buffer.first(count), ReadState::ready};', 'return {buffer, ReadState::ready};'),
@@ -463,9 +470,70 @@ def sanitizers(out, rounds):
                 passed=all(detected.values()) and all(all(r.values()) for r in results.values()))
 
 
+def reached(directory):
+    """gcov's counts for the files of native/: {file: {line: count}}, {file: {(line, number): count}}."""
+    lines, branches = {}, {}
+    for data in sorted(directory.glob('*.gcda')):
+        text = subprocess.run(['gcov', '-b', '-c', '--json-format', '--stdout', data.name], cwd=directory, check=True,
+                              capture_output=True, text=True).stdout
+        for file in (file for part in text.splitlines() for file in json.loads(part)['files']):
+            path = Path(file['file'])
+            path = (path if path.is_absolute() else ROOT / 'native' / path).resolve()
+            if not path.is_relative_to(ROOT / 'native'):
+                continue
+            name = str(path.relative_to(ROOT / 'native'))
+            for line in file['lines']:
+                number = line['line_number']
+                counts = lines.setdefault(name, {})
+                counts[number] = counts.get(number, 0) + line['count']
+                for position, branch in enumerate(line['branches']):
+                    if not branch['throw']:  # Exception edges the compiler adds to ordinary calls.
+                        counts = branches.setdefault(name, {})
+                        counts[number, position] = counts.get((number, position), 0) + branch['count']
+    return lines, branches
+
+
+def coverage(out, rounds):
+    os.environ['CXX'] = 'g++ --coverage -fprofile-update=atomic'  # gcov reads GCC's format only.
+    os.environ['CC'] = 'gcc'
+    with tempfile.TemporaryDirectory(prefix='pulsebridge-runtime-coverage-') as scratch:
+        return measure(out, rounds, work(scratch, 'build'), scratch)
+
+
+def measure(out, rounds, build, scratch):
+    module = fixture.builder()
+    flags = ['-O0' if flag == '-O2' else flag for flag in module.runtime_flags()]
+    objects = module.compile_objects(build, [*module.RUNTIME_SOURCES, 'runtime/main.cpp'], flags)
+    library, _ = module.link_runtime(build, objects[:-1], objects[-1])
+    plane = module._compile(build, module.DATAPLANE, [str(objects[0])], [], None, module.HERE)
+    for name in ('serial_check', 'runtime_check', 'allocation_check'):
+        fixture.link_runtime_check(build / name, objects[:-1], name=name)
+    module.build_device(build)
+    sdk, consumer = build_sdk_check(build / 'sdk_check', ROOT / 'native', library), fixture.build_consumer(build / 'consumer', library)
+    with ThreadPoolExecutor(WORKERS) as pool:
+        steps = {name.rpartition('.')[2]: pool.submit(tests, build, 300, [name], PB_TEST_DATAPLANE_LIBRARY=str(plane))
+                 for name in (*TESTS, *SERIAL_TESTS, 'tests.test_dataplane_native')}
+        steps.update({name: pool.submit(run, [build / name, work(scratch, name), rounds], timeout=300)
+                      for name in ('serial_check', 'runtime_check')})
+        steps.update({program.name: pool.submit(run, [program, work(scratch, program.name)], timeout=300)
+                      for program in (build / 'allocation_check', sdk, consumer)})
+        passed = {}
+        for name, future in steps.items():
+            code, text = future.result()
+            (out / f'coverage-{name}.log').write_text(text)
+            passed[name] = code == 0
+    lines, branches = reached(build)
+    files = {name: dict(lines=len(counts), lines_reached=sum(map(bool, counts.values())),
+                        missed_lines=sorted(number for number, count in counts.items() if not count),
+                        branches=len(branches.get(name, {})), branches_reached=sum(map(bool, branches.get(name, {}).values())))
+             for name, counts in sorted(lines.items())}
+    total = {key: sum(file[key] for file in files.values()) for key in ('lines', 'lines_reached', 'branches', 'branches_reached')}
+    return dict(steps=passed, files=files, total=total, passed=all(passed.values()) and bool(files))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('--only', choices=('sanitizers', 'defects', 'serial-defects', 'sdk-defects'), required=True)
+    parser.add_argument('--only', choices=('sanitizers', 'defects', 'serial-defects', 'sdk-defects', 'coverage'), required=True)
     parser.add_argument('--out', type=Path, required=True)
     parser.add_argument('--rounds', type=int, default=60, help='rounds of the repeated and concurrent sections')
     parser.add_argument('--select', default='', help='only the planted defects whose name contains this text')
@@ -475,7 +543,8 @@ def main():
     if not sys.platform.startswith('linux'):
         raise SystemExit('the runtime checks need Linux')
     args.out.mkdir(parents=True, exist_ok=True)
-    checks = {'sanitizers': sanitizers, 'defects': defects, 'serial-defects': serial_defects, 'sdk-defects': sdk_defects}
+    checks = {'sanitizers': sanitizers, 'defects': defects, 'serial-defects': serial_defects, 'sdk-defects': sdk_defects,
+              'coverage': coverage}
     result = checks[args.only](args.out.resolve(), args.rounds)
     result.update(check=args.only, compiler=shlex.join(fixture.builder().compiler()), machine=platform.machine())
     text = json.dumps(result, indent=2, sort_keys=True)
