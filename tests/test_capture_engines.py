@@ -1352,7 +1352,14 @@ class SelectionTests(unittest.TestCase):
         from pi.research_cli import main
         file, drain = self.blocked_output()
         target, out, error = self.directory / 'drained', io.StringIO(), io.StringIO()
-        slow = threading.Thread(target=lambda: (time.sleep(3), drain(target)))
+        ended = threading.Event()
+
+        def drain_once_reported():  # The output stays blocked until the CLI says so, on a slow machine too.
+            deadline = time.monotonic() + 60
+            while 'pending' not in error.getvalue() and not ended.is_set() and time.monotonic() < deadline:
+                time.sleep(.02)
+            drain(target)
+        slow = threading.Thread(target=drain_once_reported)
         with self.packaged(fixture.library_path()), patch.object(native, '_open_output', lambda _: file), \
                 redirect_stdout(out), redirect_stderr(error):
             slow.start()
@@ -1360,6 +1367,7 @@ class SelectionTests(unittest.TestCase):
                 code = main('capture', ['record', '--backend', 'simulator', '--profile', 'fast', '--boot-wait', '0',
                                         '--samples', '2', '--output', str(self.directory / 'x'), '--engine', 'native'])
             finally:
+                ended.set()
                 file.close()  # The adapter closes it; if the CLI failed first, the drain still ends.
         slow.join()
         data = json.loads(out.getvalue())['data']

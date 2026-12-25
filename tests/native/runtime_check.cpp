@@ -716,7 +716,10 @@ void concurrent_hosts(int rounds) {
         const auto s = status_of(runtime);
         CHECK(s.state == PB_RT_TERMINAL && s.outcome != PB_RT_FAILED && s.delivered == received);
         CHECK(started <= 1);
-        CHECK(s.outcome != PB_RT_COMPLETE || s.capture_written == s.capture_offered);
+        // A session is complete although the host cancelled only its last capture.
+        CHECK(s.outcome != PB_RT_COMPLETE || s.capture_state == PB_RT_CAPTURE_CANCELLED || s.capture_written == s.capture_offered);
+        CHECK(s.capture_pending == 0 && s.capture_offered == s.capture_admitted + s.capture_rejected);
+        CHECK(s.capture_admitted == s.capture_written + s.capture_failed + s.capture_discarded);
         ++outcomes[s.outcome];
         // Terminal means that nothing changes any more.
         CHECK(pb_rt_request_stop(runtime, 1) == 0);
