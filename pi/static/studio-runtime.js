@@ -49,11 +49,12 @@ function render() {
   const last = model.points[model.points.length - 1];
   const rate = isOpen() ? last?.rate : null;
 
-  write("top-session", session.state.replaceAll("_", " "));
-  tone($("top-session"), tones[session.state] ?? "neutral");
+  const lifecycle = session.error === "link_lost" ? "link lost" : session.state.replaceAll("_", " ");
+  write("top-session", lifecycle);
+  tone($("top-session"), session.error === "link_lost" ? "warning" : tones[session.state] ?? "neutral");
   write("top-mode", modes[view.mode] ?? view.mode);
   write("top-engine", session.engine ? engine(session.engine) : "None");
-  write("lifecycle", session.state.replaceAll("_", " "));
+  write("lifecycle", lifecycle);
   write("source-kind", view.mode === "simulation" ? "software_fixture · SIMULATED" : modes[view.mode] ?? view.mode);
   write("delivered", count(counters.samples));
   write("rate-latest", fixed(rate));
@@ -65,7 +66,7 @@ function render() {
 
   const failure = session.error ? explain(session.error) : null;
   pairs("acquisition-identity", {
-    state: session.state.replaceAll("_", " "), error: failure ? failure.problem : "none", next_step: failure ? failure.help : "none",
+    state: lifecycle, error: failure ? failure.problem : "none", next_step: failure ? failure.help : "none",
     session_id: [session.session_id, "no session"], generation: [session.generation, "no session"],
     connected: session.connected === null || session.connected === undefined ? [null, "no session"] : session.connected ? "yes" : "no",
     last_sample: known(telemetry.last_sample_age_ns) ? `${duration(telemetry.last_sample_age_ns)} before the snapshot` : [null, missing("last_sample_age_ns")]});
@@ -89,7 +90,7 @@ function render() {
   renderProblems(view);
 
   const lost = progress ? progress.rejected + progress.failed + progress.discarded : null;
-  write("bar-state", `${session.state.replaceAll("_", " ")} · ${modes[view.mode] ?? view.mode}`);
+  write("bar-state", `${lifecycle} · ${modes[view.mode] ?? view.mode}`);
   write("bar-rate", known(rate) ? `${fixed(rate)} records/s` : "");
   write("bar-recording", recording ? `Recording ${recording.state.replaceAll("_", " ")}${lost ? ` · ${count(lost)} not recorded` : ""}` : "Not recording");
   write("bar-losses", `Not shown ${count(queue?.dropped)} · page fell behind ${count(model.behind)}`);

@@ -63,6 +63,11 @@ def _known(values, allowed):
         raise StudioError('unknown_arguments')
 
 
+def _link_lost(raw):
+    """The session is open, but the device does not answer. The Python engine goes on trying."""
+    return raw.get('phase') == 'open' and raw.get('connected') is False
+
+
 def process_resources():
     """CPU time and resident memory of the whole server process, from the operating system."""
     resident = None
@@ -242,7 +247,10 @@ class StudioRuntime:
     def _interrupt(self, command):
         command.cancelled = True
         if command.action == 'experiment_run':
-            command.work.cancel()
+            with self._lock:
+                work = command.work
+            if work is not None:  # None: it ended just now.
+                work.cancel()
         elif command.action == 'connect':
             with self._lock:
                 session = self._session
@@ -530,8 +538,7 @@ class StudioRuntime:
             for row in rows:
                 self._recorded += 1
                 self._records.append((self._recorded, row))
-            self._latest = dict(raw=raw, reason=reason, cpu_ns=cpu, resident_bytes=resident, state=None if
-                                session is None else session.state)
+            self._latest = dict(raw=raw, reason=reason, cpu_ns=cpu, resident_bytes=resident, session=session)
 
     def _notice(self, session, raw):
         """Put a failure that nobody asked for into the list of problems, once."""
@@ -539,6 +546,8 @@ class StudioRuntime:
         if raw is not None and session is not None and session.state in ('open', 'attached'):
             if raw.get('failure'):
                 found.append(('session', 'acquisition_stopped'))
+            elif _link_lost(raw):
+                found.append(('session', 'link_lost'))
             capture = raw.get('capture') or {}
             if capture.get('primary_error') and session.capture is not None:
                 found.append(('recording', 'recording_failed'))
@@ -592,12 +601,14 @@ class StudioRuntime:
         age = None if taken is None else max(0, self._clock() - taken)
         history = [dict(number=point.number, taken_ns=str(point.taken_ns), session=point.key,
                         requests=point.requests, samples=point.samples, **point.values) for point in page]
-        raw = None if latest is None else latest['raw']
+        # Right after a connect the last reading is still that of the session before.
+        present = latest if latest is not None and latest['session'] is session else None
+        raw = None if present is None else present['raw']
         return dict(
             schema_version=1, boot=self.boot, sequence=newest, taken_ns=None if taken is None else str(taken),
             period_ns=self._period_ns, age_ns=age, stale=age is None or age > STALE_PERIODS * self._period_ns,
             mode=self._mode(session), controllable=self.owned and bool(self._threads),
-            session=self._session_view(session, raw), telemetry=self._telemetry(raw, latest),
+            session=self._session_view(session, raw), telemetry=self._telemetry(raw, present),
             recording=self._recording_view(session, raw),
             history=history, history_lost=max(0, oldest - 1 - after) if after else 0,
             history_more=len(points) > len(page),
@@ -630,8 +641,9 @@ class StudioRuntime:
             state = raw.get('phase') or 'unknown'
         if state == 'open' and raw.get('failure'):
             state = 'failed'
+        lost = 'acquisition_stopped' if raw.get('failure') else 'link_lost' if _link_lost(raw) else None
         return dict(state=state, engine=getattr(session.client, 'engine', None), options=options,
-                    error=session.error or ('acquisition_stopped' if raw.get('failure') else None),
+                    error=session.error or (lost if session.state in ('open', 'attached') else None),
                     cancelled=session.cancelled, session_id=raw.get('session_id'), generation=raw.get('generation'),
                     connected=raw.get('connected'), data_plane=raw.get('data_plane'))
 

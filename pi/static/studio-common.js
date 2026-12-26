@@ -82,6 +82,7 @@ export const token = name => getComputedStyle(document.documentElement).getPrope
 
 /** What a stable error code of the server means and what helps. A code that is not listed is shown as it is. */
 const advice = {
+  link_lost: ["The device does not answer.", "Check the cable and the power. The Python engine keeps trying; you can also disconnect."],
   acquisition_stopped: ["The session stopped by itself.", "Look at the health evidence, then connect again. Studio does not reconnect by itself."],
   cancelled: ["You cancelled the command.", "Nothing more to do."],
   cleanup_incomplete: ["The session did not end cleanly in time.", "Restart Studio before you use the device again."],

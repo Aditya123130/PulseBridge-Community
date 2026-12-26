@@ -56,7 +56,8 @@ boundary; this is not an OS sandbox or authenticated remote multiuser service.
 `Ctrl+K` searches workspaces and commands. All of it works with the keyboard alone.
 
 **Sessions.** The launcher's Studio owns one session at a time and never reconnects by itself: a failed
-session shows its error, and you connect again. Serial ports are limited to those the server found and
+session shows its error, and you connect again. With the Python engine a device that
+disappears is shown as "link lost" while the engine goes on trying; with the native engine the session fails. Serial ports are limited to those the server found and
 the one given at the start. A second command while one is pending is refused (`runtime_busy`). An
 embedded `StudioBroker(client, ...)` only watches the caller's session; it offers no session control.
 
@@ -184,8 +185,9 @@ work retains references; late completion cannot resurrect the closed session.
 Shutdown reports pending_sessions/pending_cleanup/incomplete and can be retried.
 The launcher keeps the broker alive and waits for cooperative cleanup; a stuck
 filesystem may therefore delay exit. Finite waits do not terminate arbitrary IO.
-No unrelated Client/capture is closed by an embedded broker. A hard process kill
-is outside graceful cleanup guarantees.
+No unrelated Client/capture is closed by an embedded broker. Ctrl-C completes a running
+recording and closes the session. A hard process kill, and also SIGTERM, is outside graceful cleanup guarantees:
+the recording then has no completion mark.
 
 ## Bounded evidence and diagnostics
 
@@ -216,7 +218,8 @@ open, and for the larger status answer when a list can have changed, else every 
 last observations with stale/error presentation and disable unsafe controls. Refresh
 requires authentication; pagehide clears secrets and back-cache restoration locks
 the view. Expiry handles disconnected pages; unload does not promise synchronous
-network cleanup. Diagnostic disclosure state/focus survive ordinary refreshes.
+network cleanup. A page that goes away asks to be signed out, which frees one of the four places; if that
+request does not arrive, the lease ends after 120 seconds. Diagnostic disclosure state/focus survive ordinary refreshes.
 
 Encoded bytes are not a process-RSS ceiling. Python counters grow logarithmically;
 runtime/browser resources are measured separately. No approved Studio performance

@@ -303,13 +303,28 @@ class WorkspaceTests(unittest.TestCase):
         self.visit(second)
         self.login(second)
         expect(second.locator("#lifecycle")).to_have_text("open")
-        self.page.reload()
-        self.login()
-        expect(self.page.locator("#lifecycle")).to_have_text("open")
+        for _ in range(6):  # The server has four places. A page that goes away gives its place back.
+            self.page.reload()
+            self.login()
+            expect(self.page.locator("#lifecycle")).to_have_text("open")
         self.assertEqual(self.term("acquisition-identity", "Session id").inner_text(), identity)
         second.get_by_role("button", name="Disconnect", exact=True).click()
         expect(self.page.locator("#lifecycle")).to_have_text("closed", timeout=WAIT)
         second.close()
+
+    def test_a_lost_link_is_not_shown_as_an_open_session(self):
+        self.login()
+        self.connect()
+        client = self.runtime.client
+        real = client._runtime_snapshot
+        client._runtime_snapshot = lambda: dict(real(), connected=False)
+        expect(self.page.locator("#lifecycle")).to_have_text("link lost", timeout=WAIT)
+        expect(self.page.locator("#top-session")).to_have_text("link lost")
+        expect(self.term("acquisition-identity", "Error")).to_contain_text("The device does not answer.")
+        expect(self.page.locator("#disconnect")).to_be_enabled()
+        self.shot("error-link-lost")
+        client._runtime_snapshot = real
+        expect(self.page.locator("#lifecycle")).to_have_text("open", timeout=WAIT)
 
     def test_a_reading_that_gets_old_is_marked_and_commands_are_held(self):
         self.login()

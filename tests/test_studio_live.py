@@ -5,13 +5,18 @@ from types import SimpleNamespace
 import contextlib
 import io
 import json
+import os
+import re
+import signal
+import subprocess
+import sys
 import tempfile
 import threading
 import time
 import unittest
 from unittest.mock import patch
 
-from pi import Client, ClientConfig, session_engines, studio
+from pi import CaptureReader, Client, ClientConfig, session_engines, studio
 from pi.errors import ConnectionError
 from pi.studio_broker import StudioBroker
 from pi.studio_http import make_server
@@ -92,6 +97,38 @@ class OwnSessionTests(BrokerCase):
         self.assertIsNot(owner.live_diagnostics, diagnostics)
         self.assertEqual(owner.events.status().closed, False)
         self.assertEqual(events.status().closed, True)
+
+    @unittest.skipUnless(session_engines()['native'], 'native runtime not built')
+    def test_a_device_that_vanishes_is_shown_and_its_recording_stays_readable(self):
+        from tests.test_serial_native import Device
+        for engine in ('python', 'native'):
+            with self.subTest(engine=engine), Device() as device:
+                self.runtime = StudioRuntime(self.root, period=.05, launch=dict(
+                    backend='serial', port=device.path, engine=engine, profile='fast')).start()
+                broker = self.broker = StudioBroker(None, self.root, runtime=self.runtime)
+                self.addCleanup(broker.shutdown, 10)
+                self.page = broker.open_session()['session_token']
+                self.done('connect')
+                self.done('record_start')
+                deadline = time.monotonic() + 15
+                while broker.runtime_view(self.page)['records_total'] < 50:
+                    self.assertLess(time.monotonic(), deadline)
+                    time.sleep(.01)
+                device.__exit__(None, None, None)
+                while (view := broker.runtime_view(self.page))['session']['connected'] is not False:
+                    self.assertLess(time.monotonic(), deadline)
+                    time.sleep(.01)
+                # The Python engine goes on trying; the native engine ends the session. Neither looks healthy.
+                expected = dict(python=('open', 'link_lost'), native=('failed', 'acquisition_stopped'))[engine]
+                self.assertEqual((view['session']['state'], view['session']['error']), expected)
+                self.assertEqual([item['code'] for item in view['problems']], [expected[1]])
+                self.done('record_stop')
+                self.assertEqual(self.done('disconnect')['session']['state'], 'closed')
+                self.assertEqual(broker.runtime_view(self.page)['session']['error'], None)
+                name = broker.runtime_view(self.page)['recording']['name']
+                self.assertGreaterEqual(len([1 for record in CaptureReader(self.root / name).records()
+                                             if record.kind == 'sample']), 40)
+                self.assertTrue(CaptureReader(self.root / name).verify().complete)
 
     def test_a_command_seen_twice_runs_once(self):
         self.open()
@@ -293,6 +330,12 @@ class HTTPTests(BrokerCase):
         view = self.ask('runtime?after=0&records=0')[1]
         self.assertEqual((view['session']['state'], view['mode']), ('open', 'simulation'))
         self.assertIsInstance(view['taken_ns'], str)
+        while not (view := self.ask('runtime')[1])['records'] and time.monotonic() < deadline:
+            time.sleep(.02)
+        self.assertGreater(len(view['records']), 0)
+        view = self.ask('runtime?after=0')[1]  # No place in the records: this page wants none.
+        self.assertEqual(view['records'], [])
+        self.assertGreater(view['records_total'], 0)
 
     def test_a_program_that_shows_its_own_client_offers_no_control(self):
         with Client(ClientConfig(backend='simulator', boot_wait=0)) as client:
@@ -332,6 +375,49 @@ class LauncherTests(unittest.TestCase):
         self.assertEqual((started.state, started.engine), ('open', 'python'))
         self.assertEqual(started.options, ClientConfig(backend='simulator', boot_wait=0).as_dict())
         self.assertEqual(started.runtime.view()['session']['state'], 'closed')
+
+    @unittest.skipUnless(hasattr(os, 'setsid'), 'needs a process group of its own')
+    def test_an_interrupt_in_a_real_process_completes_the_recording(self):
+        for engine in ('python', 'native') if session_engines()['native'] else ('python',):
+            with self.subTest(engine=engine), tempfile.TemporaryDirectory() as root, subprocess.Popen(
+                    [sys.executable, '-m', 'pi.studio', '--capture-root', root, '--port', '0', '--engine', engine],
+                    cwd=Path(studio.__file__).parents[1], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE, text=True, start_new_session=True, env=dict(os.environ, PYTHONUNBUFFERED='1'),
+                    preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL)  # A test run in the background passes on an ignored one.
+            ) as process:
+                watchdog = threading.Timer(45, process.kill)  # Without it, a failure below would wait for the process forever.
+                watchdog.start()
+                self.addCleanup(watchdog.cancel)
+                process.stdin.write(TOKEN + '\n')
+                process.stdin.flush()
+                port = int(re.search(r'127\.0\.0\.1:([0-9]+)', process.stdout.readline())[1])
+
+                def ask(path, body=None, **headers):
+                    connection = HTTPConnection('127.0.0.1', port, timeout=10)
+                    try:
+                        connection.request('GET' if body is None else 'POST', '/api/studio/v1/' + path,
+                                           None if body is None else json.dumps(body), {
+                                               'Authorization': 'Bearer ' + TOKEN, 'Content-Type': 'application/json',
+                                               'Origin': f'http://127.0.0.1:{port}', **headers})
+                        return json.loads(connection.getresponse().read())['data']
+                    finally:
+                        connection.close()
+                page = {'X-Studio-Session': ask('session', {})['session_token']}
+                deadline = time.monotonic() + 20
+
+                def until(done):
+                    while not done(view := ask('runtime', **page)):
+                        self.assertLess(time.monotonic(), deadline, view)
+                        time.sleep(.05)
+                until(lambda view: view['session']['state'] == 'open')
+                ask('action', dict(request_id='1', action='record_start', arguments={}), **page)
+                until(lambda view: ((view['recording'] or {}).get('detail') or {}).get('progress', {}).get('written', 0) > 5)
+                process.send_signal(signal.SIGINT)
+                self.assertEqual(process.wait(20), 0)
+                self.assertNotIn('Traceback', process.stderr.read())
+                files = list(Path(root).iterdir())
+                self.assertEqual(len(files), 1)
+                self.assertTrue(CaptureReader(files[0]).verify().complete)
 
     def test_it_can_start_without_a_session(self):
         with patch.object(Client, 'open', side_effect=AssertionError('opened')):

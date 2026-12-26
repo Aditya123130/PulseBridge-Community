@@ -551,7 +551,16 @@ document.addEventListener("keydown", event => {
 });
 
 document.addEventListener("visibilitychange", () => { if (!document.hidden && session) { clearTimeout(timer); poll(); } });
-window.addEventListener("pagehide", () => { stopped = true; clearTimeout(timer); active?.controller.abort(); operator = session = ""; });
+window.addEventListener("pagehide", () => {
+  stopped = true;
+  clearTimeout(timer);
+  active?.controller.abort();
+  // Free the place of this page at once. If this does not arrive, the server ends the lease later.
+  if (session) fetch(`${api}action`, {method: "POST", keepalive: true, credentials: "omit", redirect: "error",
+    headers: {Authorization: `Bearer ${operator}`, "X-Studio-Session": session, "Content-Type": "application/json"},
+    body: JSON.stringify({request_id: crypto.randomUUID(), action: "logout", arguments: {}})}).catch(() => {});
+  operator = session = "";
+});
 window.addEventListener("pageshow", event => { if (event.persisted) lock(); });
 theme("system");
 select(location.hash.slice(1));

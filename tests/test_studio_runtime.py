@@ -13,7 +13,7 @@ from pi import studio_experiment, studio_runtime
 from pi.errors import ConnectionError, InvalidStateError, SampleTimeout, ShutdownError
 from pi.sdk_models import Sample
 from pi.studio_models import StudioError
-from pi.studio_runtime import StudioRuntime
+from pi.studio_runtime import StudioRuntime, _Command
 
 NATIVE = session_engines()['native']
 FAST = dict(profile='fast', rate=400)
@@ -509,6 +509,17 @@ class SnapshotTests(RuntimeCase):
             time.sleep(.05)
         self.assertGreater(runtime._number - before, 10)
 
+    def test_a_page_takes_a_reading_itself_only_when_the_sampler_is_late(self):
+        now = [10_000_000_000]
+        runtime = StudioRuntime(client=FakeClient(), clock=lambda: now[0], period=1)
+        runtime._threads = [SimpleNamespace(is_alive=lambda: True)]
+        runtime.sample()
+        now[0] += 1_900_000_000
+        self.assertEqual(runtime.view()['age_ns'], 1_900_000_000)
+        self.assertEqual(runtime._asked_ns, now[0])  # This keeps the sampler at its full pace.
+        now[0] += 100_000_000
+        self.assertEqual(runtime.view()['age_ns'], 0)
+
     def test_a_rate_never_spans_two_sessions_epochs_or_a_counter_that_went_back(self):
         now = [1_000_000_000]
         client = FakeClient()
@@ -552,12 +563,52 @@ class SnapshotTests(RuntimeCase):
         runtime.sample()
         self.assertEqual(runtime.view()['problems'][-1]['area'], 'records')
 
+    def test_a_new_session_never_shows_the_reading_of_the_one_before(self):
+        first, second = FakeClient(), FakeClient()
+        first.raw = reading(700, failure='ConnectionError', connected=False)
+        second.raw = reading(3, session='two')
+        runtime = self.runtime(first, second)  # No reading by itself during this test.
+        self.assertEqual(self.run_command(runtime, 'connect'), 'accepted')
+        runtime.sample()
+        self.assertEqual(runtime.view()['session']['state'], 'failed')
+        self.assertEqual(self.run_command(runtime, 'disconnect'), 'accepted')
+        self.assertEqual(self.run_command(runtime, 'connect'), 'accepted')
+        view = runtime.view()
+        self.assertEqual((view['session']['state'], view['session']['error'], view['session']['session_id']),
+                         ('open', None, None))
+        self.assertEqual(view['telemetry'], dict(unavailable=dict(all='not_sampled')))
+        self.assertIsNotNone(view['resources'])
+        runtime.sample()
+        self.assertEqual(runtime.view()['telemetry']['counters']['samples'], 3)
+
+    def test_a_link_that_is_lost_and_comes_back_is_shown_and_noted_once(self):
+        client = FakeClient()
+        runtime = self.runtime(client)
+        self.assertEqual(self.run_command(runtime, 'connect'), 'accepted')
+        client.raw = reading(5, connected=False)
+        runtime.sample()
+        runtime.sample()
+        view = runtime.view()
+        self.assertEqual((view['session']['state'], view['session']['error']), ('open', 'link_lost'))
+        self.assertEqual([item['code'] for item in view['problems']], ['link_lost'])
+        client.raw = reading(6)
+        runtime.sample()
+        self.assertIsNone(runtime.view()['session']['error'])
+        client.raw = reading(6, phase='opening', connected=False)  # Not connected yet is not lost.
+        runtime.sample()
+        self.assertIsNone(runtime.view()['session']['error'])
+
     def test_age_says_when_a_reading_is_stale(self):
         now = [10_000_000_000]
         runtime = StudioRuntime(client=FakeClient(), clock=lambda: now[0], period=1)
         runtime._threads = [SimpleNamespace(is_alive=lambda: True)]
         with runtime._reading:
-            self.assertTrue(runtime.view()['stale'])
+            views = []
+            page = threading.Thread(target=lambda: views.append(runtime.view()), daemon=True)
+            page.start()
+            page.join(5)
+            self.assertFalse(page.is_alive(), 'the page waits for a reading that is stuck')
+            self.assertTrue(views[0]['stale'])
         runtime.sample()
         runtime._reading.acquire()  # The sampler is stuck inside a reading.
         self.addCleanup(runtime._reading.release)
@@ -639,6 +690,12 @@ class ExperimentTests(RuntimeCase):
         result = runtime.experiment_result({})
         self.assertEqual(result['state'], 'cancelled')
         self.assertLess(len(result['runs']), 40)
+
+    def test_a_cancel_that_comes_as_the_experiment_ends_does_nothing(self):
+        runtime = self.runtime()
+        command = _Command('late', 'experiment_run', None, ())  # The control thread has just let go of it.
+        runtime._interrupt(command)
+        self.assertTrue(command.cancelled)
 
     def test_a_failed_run_ends_the_experiment_and_gives_no_ratio(self):
         for change in (dict(open_error=ConnectionError('no')), dict(close_error=ShutdownError('no'))):
