@@ -31,7 +31,7 @@ class StudioStorageBoundaryTests(unittest.TestCase):
 
     def test_scan_limit_counts_excluded_entries_and_closes_root(self):
         before=len(os.listdir('/proc/self/fd'))
-        for i in range(64):(self.root/f'.hidden-{i}').touch()
+        for i in range(256):(self.root/f'.hidden-{i}').touch()
         with self.assertRaises(StudioError) as error:CaptureCatalog(self.root)
         self.assertEqual(error.exception.code,'catalog_scan_limit')
         self.assertEqual(len(os.listdir('/proc/self/fd')),before)

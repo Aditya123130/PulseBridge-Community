@@ -80,7 +80,7 @@ class StudioStorageTests(unittest.TestCase):
         large = next(i for i in catalog.items() if i["name"] == "large")
         with self.assertRaises(StudioError):
             catalog.snapshot(large["id"])
-        for index in range(17):
+        for index in range(65):
             (self.root / str(index)).touch()
         with self.assertRaises(StudioError):
             CaptureCatalog(self.root)

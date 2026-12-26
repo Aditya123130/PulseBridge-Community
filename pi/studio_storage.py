@@ -11,6 +11,8 @@ from .studio_models import StudioError
 
 MAX_FILE_BYTES = 32 * 1024 * 1024
 MAX_OWNERS = 4
+MAX_ENTRIES = 64
+MAX_SCANNED = 256
 
 
 def identity(info):
@@ -67,24 +69,7 @@ class CaptureCatalog:
             raise StudioError("secure_root_unavailable", 503)
         try:
             self._fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-            with os.scandir(self._fd) as scan:
-                for index, entry in enumerate(scan):
-                    if index >= 64:
-                        raise StudioError("catalog_scan_limit")
-                    name = entry.name
-                    if (
-                        name.startswith(".")
-                        or len(name) > 128
-                        or any(ord(c) < 32 for c in name)
-                    ):
-                        continue
-                    info = entry.stat(follow_symlinks=False)
-                    if not stat.S_ISREG(info.st_mode):
-                        continue
-                    if len(self._entries) >= 16:
-                        raise StudioError("catalog_limit")
-                    key = hashlib.sha256(os.fsencode(name)).hexdigest()[:24]
-                    self._entries[key] = (name, identity(info))
+            self._entries = self._scan(self._fd)
         except BaseException as error:
             self.close()
             if not isinstance(error, Exception):
@@ -92,6 +77,44 @@ class CaptureCatalog:
             if isinstance(error, StudioError):
                 raise
             raise StudioError("capture_root_unavailable", 503) from None
+
+    @staticmethod
+    def _scan(fd):
+        entries = {}
+        with os.scandir(fd) as scan:
+            for index, entry in enumerate(scan):
+                if index >= MAX_SCANNED:
+                    raise StudioError("catalog_scan_limit")
+                name = entry.name
+                if (
+                    name.startswith(".")
+                    or len(name) > 128
+                    or any(ord(c) < 32 for c in name)
+                ):
+                    continue
+                info = entry.stat(follow_symlinks=False)
+                if not stat.S_ISREG(info.st_mode):
+                    continue
+                if len(entries) >= MAX_ENTRIES:
+                    raise StudioError("catalog_limit")
+                key = hashlib.sha256(os.fsencode(name)).hexdigest()[:24]
+                entries[key] = (name, identity(info))
+        return entries
+
+    def refresh(self):
+        """List the directory again, for a new recording. On failure the old list stays."""
+        with self._lock:
+            if self._closed or self._fd is None:
+                raise StudioError("catalog_closed", 409)
+            # A copy, so that close cannot give the number to another file during the scan.
+            fd = os.dup(self._fd)
+        try:
+            entries = self._scan(fd)
+        except OSError:
+            raise StudioError("capture_root_unavailable", 503) from None
+        finally:
+            os.close(fd)
+        self._entries = entries
 
     def items(self):
         return [

@@ -5,6 +5,7 @@ from dataclasses import dataclass, field, fields
 import copy, hashlib, json, secrets, threading, time, uuid
 from typing import Any
 from .studio_models import StudioError, json_value
+from .studio_runtime import COMMAND_ACTIONS, StudioRuntime
 from .studio_storage import CaptureCatalog
 from .research_studio import ResearchState
 from .research_models import ResearchError
@@ -29,6 +30,10 @@ from . import (
 )
 
 LEASE = 120
+# Stopping something is possible even when a page has used all its requests.
+_ALWAYS = frozenset(("cancel", "close", "logout", "cancel_command", "record_stop", "disconnect"))
+_PLAY_SPEEDS = (0.25, 1, 4, 16)
+_PLAY_ROUNDS = 8
 READER_LIMITS = ReaderLimits(max_file_bytes=32 * 1024 * 1024)
 REPLAY_CONFIG = ReplayConfig(
     max_records=10000,
@@ -67,6 +72,8 @@ class _Browser:
     retired_findings: int = 0
     observation: object = None
     research: ResearchState = field(default_factory=ResearchState)
+    source: object = None  # The client that events and live diagnostics belong to.
+    play: dict | None = None
 
 
 def _decimal(value, signed=False):
@@ -202,9 +209,15 @@ def _engines():
         return None
 
 class StudioBroker:
-    def __init__(self, client, capture_root, *, clock=time.monotonic):
-        self.client = client
+    """Browser sessions over one runtime, which this broker closes.
+
+    Without a runtime, client belongs to the calling program and Studio only watches it.
+    """
+
+    def __init__(self, client, capture_root, *, clock=time.monotonic, runtime=None):
+        self.runtime = StudioRuntime(client=client) if runtime is None else runtime
         self.catalog = CaptureCatalog(capture_root)
+        self.runtime.on_recording = self.catalog.refresh
         self._clock = clock
         self._lock = threading.Lock()
         self._sessions = {}
@@ -213,10 +226,7 @@ class StudioBroker:
 
     def open_session(self):
         owner = _Browser(str(uuid.uuid4()), self._clock() + LEASE)
-        try:
-            owner.events = self.client.events(capacity=16)
-        except Exception:
-            owner.events = None
+        self._follow(owner)
         with self._lock:
             rejected = self._closed or len(self._sessions) >= 4
             if not rejected:
@@ -229,6 +239,27 @@ class StudioBroker:
         return dict(
             session_token=token, browser_id=owner.browser_id, lease_seconds=LEASE
         )
+
+    def _follow(self, owner):
+        """Subscribe to the present session; a new one starts with its own findings."""
+        client = self.runtime.client
+        if client is None or client is owner.source:
+            return client
+        if owner.events is not None:
+            owner.events.close()
+            owner.events = None
+        if owner.source is not None:
+            owner.retired_findings += owner.live_diagnostics.snapshot().retained
+            owner.live_diagnostics = DiagnosticEngine(
+                DiagnosticConfig(max_findings=32, max_sources=32)
+            )
+            owner.observation = None
+        owner.source = client
+        try:
+            owner.events = client.events(capacity=16)
+        except Exception:
+            owner.events = None
+        return client
 
     def _begin(self, token):
         now = self._clock()
@@ -313,12 +344,15 @@ class StudioBroker:
             raise StudioError("invalid_offset")
         owner = self._begin(token)
         try:
-            try:
-                acquisition = self.client.observability()
-                error = None
-            except Exception:
-                acquisition = None
-                error = "observation_unavailable"
+            client = self._follow(owner)
+            acquisition, error = None, "no_session"
+            if client is not None:
+                try:
+                    acquisition, error = client.observability(), None
+                except Exception:
+                    error = "observation_unavailable"
+            else:
+                owner.observation = None  # A session that ended on request is not stale.
             if owner.events is not None:
                 for _ in range(8):
                     try:
@@ -358,8 +392,8 @@ class StudioBroker:
                 ),
                 capabilities=dict(
                     capture_inspection=True,
-                    capture_creation=False,
-                    live_control=False,
+                    capture_creation=self.runtime.owned,
+                    live_control=self.runtime.owned,
                     result_export=True,
                 ),
                 limits=dict(
@@ -372,7 +406,9 @@ class StudioBroker:
                 ),
                 limitations=[
                     "Local software evidence; no physical qualification.",
-                    "Capture creation remains an explicit SDK/operator workflow.",
+                    "Studio records into the capture directory given at the start and nowhere else."
+                    if self.runtime.owned
+                    else "Capture creation remains an explicit SDK/operator workflow.",
                     "Finite waits do not interrupt arbitrary filesystem IO.",
                 ],
                 software=_software(),
@@ -380,6 +416,68 @@ class StudioBroker:
             )
         finally:
             self._end(token, owner)
+
+    def runtime_view(self, token, after=0, records=0):
+        """The session snapshot for one page. While it plays a replay, this also moves it on."""
+        owner = self._begin(token)
+        try:
+            view = self.runtime.view(after, records)
+            view["playing"] = self._play(owner)
+            return view
+        finally:
+            self._end(token, owner)
+
+    def _play(self, owner):
+        """Move the logical clock by the time since the last request, within fixed bounds.
+
+        If the page asks late or a recording is dense, playback is slower than asked. It never
+        skips a record: the clock moves on only after everything before it was read.
+        """
+        play, run = owner.play, owner.experiment
+        if play is None or run is None:
+            owner.play = None
+            return None
+        now = self._clock()
+        if not play["behind"]:
+            passed = min(5.0, max(0.0, now - play["asked"]))
+            play["target"] += int(passed * play["speed"] * 1_000_000_000)
+        play["asked"] = now
+        play["behind"] = True
+        try:
+            for _ in range(_PLAY_ROUNDS):
+                done = False
+                if run.status().state != "running":
+                    try:
+                        run.advance_to(play["target"], timeout=0.02)
+                        done = True
+                    except ReplayTimeout:
+                        pass
+                read = self._read(owner, run, 32)
+                if done and len(read) < 32:
+                    play["behind"] = False
+                    break
+        except (ReplayError, ValueError):
+            owner.play = None
+            return None
+        if run.status().complete:
+            owner.play = None
+            return None
+        return dict(speed=play["speed"], logical_ns=str(play["target"]), behind=play["behind"])
+
+    def _read(self, owner, run, limit):
+        outputs = []
+        for _ in range(limit):
+            try:
+                event = run.read(0)
+            except ReplayTimeout:
+                break
+            if event is None:
+                break
+            owner.research.record(event)
+            output = _output(event)
+            owner.outputs.append(output)
+            outputs.append(output)
+        return outputs
 
     def act(self, token, request_id, action, arguments):
         if (
@@ -409,11 +507,11 @@ class StudioBroker:
             if request_id in owner.requests:
                 raise StudioError("request_result_expired", 409)
             if len(owner.requests) >= 256:
-                if action not in ("cancel", "close", "logout"):
+                if action not in _ALWAYS:
                     raise StudioError("request_budget_reopen_session", 429)
             else:
                 owner.requests.add(request_id)
-            result = self._act(owner, action, arguments)
+            result = self._act(owner, action, arguments, request_id)
             result = json_value(result)
             if len(json.dumps(result).encode()) > 65536:
                 raise StudioError("result_limit", 503)
@@ -424,7 +522,15 @@ class StudioBroker:
         finally:
             self._end(token, owner)
 
-    def _act(self, owner, action, args):
+    def _act(self, owner, action, args, request_id):
+        if action in COMMAND_ACTIONS:
+            return self.runtime.submit(request_id, action, args)
+        if action == "cancel_command":
+            return self.runtime.cancel(args)
+        if action == "connect_options":
+            return self.runtime.options(args)
+        if action == "experiment_result":
+            return self.runtime.experiment_result(args)
         if action in ("compare", "export_result"):
             try:
                 return owner.research.action(action, args)
@@ -482,6 +588,7 @@ class StudioBroker:
                 DiagnosticConfig(max_findings=32, max_sources=1)
             )
             owner.outputs.clear()
+            owner.play = None
             try:
                 owner.experiment = (
                     FaultSession(
@@ -507,6 +614,7 @@ class StudioBroker:
             return dict(pending=pending, experiment=self._experiment(owner))
         if action not in (
             "start",
+            "play",
             "step",
             "advance",
             "pause",
@@ -517,7 +625,7 @@ class StudioBroker:
         ):
             raise StudioError("unknown_action")
         expected = {"experiment_id"} | (
-            {"logical_ns"} if action == "advance" else set()
+            {"logical_ns"} if action == "advance" else {"speed"} if action == "play" else set()
         )
         if set(args) != expected:
             raise StudioError("invalid_control_arguments")
@@ -526,23 +634,24 @@ class StudioBroker:
             raise StudioError("stale_experiment", 409)
         pending = False
         outputs = []
+        if action == "play":
+            if type(args["speed"]) not in (int, float) or args["speed"] not in _PLAY_SPEEDS:
+                raise StudioError("invalid_speed", 422)
+            state = run.status()
+            if state.state not in ("ready", "paused"):
+                raise StudioError("invalid_transition", 409)
+            position = owner.play["target"] if owner.play else max(state.logical_ns or 0, state.origin_ns or 0)
+            owner.play = dict(speed=args["speed"], target=position, asked=self._clock(), behind=False)
+            return dict(pending=False, experiment=self._experiment(owner), outputs=[])
+        if action != "read":
+            owner.play = None
         try:
             if action == "advance":
                 run.advance_to(_decimal(args["logical_ns"]), timeout=0.5)
             elif action == "step":
                 run.step(timeout=0.5)
             elif action == "read":
-                for _ in range(8):
-                    try:
-                        event = run.read(0)
-                    except ReplayTimeout:
-                        break
-                    if event is None:
-                        break
-                    owner.research.record(event)
-                    output = _output(event)
-                    owner.outputs.append(output)
-                    outputs.append(output)
+                outputs = self._read(owner, run, 8)
             elif action == "close":
                 before_close = run.status()
                 status = run.close(timeout=0.5)
@@ -626,8 +735,9 @@ class StudioBroker:
             if not remaining or time.monotonic() >= deadline:
                 break
             time.sleep(0.01)
+        runtime_closed = self.runtime.close(max(0.1, deadline - time.monotonic()))
         incomplete = bool(
-            remaining or self.catalog.pending_cleanup or self._storage_error
+            remaining or self.catalog.pending_cleanup or self._storage_error or not runtime_closed
         )
         if not incomplete:
             try:

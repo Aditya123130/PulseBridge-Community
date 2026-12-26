@@ -34,7 +34,16 @@ _ACTIONS = frozenset(
         "cancel",
         "close",
         "advance",
+        "play",
         "logout",
+        "connect",
+        "connect_options",
+        "disconnect",
+        "record_start",
+        "record_stop",
+        "experiment_run",
+        "experiment_result",
+        "cancel_command",
     )
 )
 _STATIC = {
@@ -49,6 +58,9 @@ _CSP = "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'se
 class StudioBrokerInterface(Protocol):
     def open_session(self) -> Mapping[str, object]: ...
     def status(self, session_token: str, /, offset: int = 0) -> object: ...
+    def runtime_view(
+        self, session_token: str, /, after: int = 0, records: int = 0
+    ) -> object: ...
     def act(
         self,
         session_token: str,
@@ -322,10 +334,20 @@ class StudioHandler(LimitedRequestHandler):
                 self._send(200, payload, mime)
                 return
             path, separator, query = self.path.partition("?")
-            if path != "/api/studio/v1/status":
+            if path not in ("/api/studio/v1/status", "/api/studio/v1/runtime"):
                 raise StudioError("not_found", 404)
             session = self._authorized(True)
             if session is None:
+                return
+            if path.endswith("/runtime"):
+                match = re.fullmatch(
+                    r"after=(0|[1-9][0-9]{0,14})&records=(0|[1-9][0-9]{0,14})", query
+                )
+                if separator and match is None:
+                    raise StudioError("invalid_query", 400)
+                after, records = (int(match[1]), int(match[2])) if match else (0, 0)
+                view = self.server.broker.runtime_view(session, after=after, records=records)
+                self._success(view, session)
                 return
             offset = 0
             if separator:
