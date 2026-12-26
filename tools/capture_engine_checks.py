@@ -419,7 +419,7 @@ def sanitizers(results):
                                     'test_capture_progress.NativeProgressTests'], {
                 **env, 'ASAN_OPTIONS': 'detect_leaks=0:halt_on_error=1', 'LD_PRELOAD': preload,
                 'PB_TEST_CAPTURE_LIBRARY': str(library)})
-            reported = []
+            reported, missed = [], []
             for number, (before, after) in enumerate(controls[sanitize]):
                 copy = tmp / f'native-{number}'
                 shutil.copytree(ROOT / 'native', copy)
@@ -431,10 +431,13 @@ def sanitizers(results):
                     fixture.build_check(tmp / f'control-{number}', sanitize=sanitize, source=copy),
                     tmp / f'control-files-{number}', {**os.environ, **env})
                 reported.append(control.returncode != 0 and marker in control.stderr)
+                if not reported[-1]:  # Without its output nobody can tell a missed defect from a run that broke.
+                    missed.append(dict(control=number, exit=control.returncode, output=control.stdout[-1000:],
+                                       errors=control.stderr[:4000]))
         item = dict(sanitizer=sanitize, program_passes=program.returncode == 0, contract_passes=contract.returncode == 0,
                     contract_summary=contract.stderr.strip().splitlines()[-3:], planted_defect=marker,
                     planted_defects=len(reported), planted_defects_reported=reported,
-                    planted_defect_reported=all(reported))
+                    planted_defect_reported=all(reported), missed=missed)
         for result in (program, contract):
             if result.returncode:
                 print(result.stdout[-2000:], result.stderr[-6000:])
