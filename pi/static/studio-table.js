@@ -24,8 +24,11 @@ export function setup(callback) {
     const step = {ArrowUp: -1, ArrowDown: 1, PageUp: -10, PageDown: 10, Home: -Infinity, End: Infinity}[event.key];
     if (!step || !shown.length) return;
     event.preventDefault();
-    const at = shown.findIndex(item => item.number === chosen);
-    const next = Math.min(shown.length - 1, Math.max(0, at >= 0 || step === -Infinity ? at + step : shown.length - 1));
+    let at = chosen === null ? -1 : shown.findIndex(item => item.number >= chosen), next = shown.length - 1;
+    if (at >= 0 || step === -Infinity) {
+      if (step > 0 && shown[at].number !== chosen) at -= 1;  // The chosen record has left the list: go on from its place.
+      next = Math.min(next, Math.max(0, at + step));
+    }
     $("record-follow").checked = next === shown.length - 1;
     const node = host(), y = next * HEIGHT;
     if (y < node.scrollTop) node.scrollTop = y;
