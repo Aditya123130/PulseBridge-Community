@@ -178,6 +178,25 @@ class PlaybackTests(BrokerCase):
             self.assertTrue(behind['behind'])
             self.assertEqual(self.later(1)['logical_ns'], behind['logical_ns'])
 
+    def test_a_dense_end_is_read_to_the_last_record(self):
+        """The file can end while more records wait than one request reads."""
+        for count in (31, 32, 33, 200, 586):
+            with self.subTest(records=count):
+                self.act('close', experiment_id=self.run)
+                path = capture(self.root / f'dense-{count}.jsonl', tuple(42 + index for index in range(count)))
+                self.broker.catalog.refresh()
+                item, = (item for item in self.broker.catalog.items() if item['name'] == path.name)
+                self.run = self.act('prepare', capture_id=item['id'])['experiment']['id']
+                deadline = time.monotonic() + 10
+                while self.experiment()['state'] != 'ready':
+                    self.assertLess(time.monotonic(), deadline)
+                    time.sleep(.01)
+                self.act('play', experiment_id=self.run, speed=16)
+                while self.later(1) is not None:
+                    self.assertLess(time.monotonic(), deadline)
+                status = self.experiment()
+                self.assertEqual((status['complete'], status['delivered']), (True, count))
+
     def test_every_other_control_stops_playback(self):
         self.act('play', experiment_id=self.run, speed=16)
         self.act('step', experiment_id=self.run)

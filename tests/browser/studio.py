@@ -1,4 +1,8 @@
-"""Actual Chromium Studio workflows; separate from Python regression counts."""
+"""Actual browser Studio workflows; separate from Python regression counts.
+
+STUDIO_BROWSER chooses chromium (default) or firefox. STUDIO_BROWSER_WS connects to a
+running Playwright browser server instead of starting a browser on this computer.
+"""
 import json
 import os
 from pathlib import Path
@@ -13,7 +17,17 @@ from pi import Client, ClientConfig
 from pi.studio_broker import StudioBroker
 from pi.studio_http import make_server
 from replay_fixtures import capture
-from playwright.sync_api import expect, sync_playwright
+from playwright.sync_api import Error, expect, sync_playwright
+
+
+def open_browser(playwright):
+    """Start the chosen browser, or connect to one that already runs."""
+    kind = getattr(playwright, os.environ.get("STUDIO_BROWSER", "chromium"))
+    address = os.environ.get("STUDIO_BROWSER_WS")
+    return kind.connect(address) if address else kind.launch(headless=True)
+
+
+WORKSPACES = ("Session workspace", "Live signal lab", "Protocol inspector", "Performance lab", "Capture and replay", "Experiment builder", "Diagnostics and settings")
 
 
 class StudioBrowserTests(unittest.TestCase):
@@ -37,7 +51,7 @@ class StudioBrowserTests(unittest.TestCase):
         self.addCleanup(self.stop_server)
         self.playwright = sync_playwright().start()
         self.addCleanup(self.playwright.stop)
-        self.browser = self.playwright.chromium.launch(headless=True)
+        self.browser = open_browser(self.playwright)
         self.addCleanup(self.browser.close)
         self.page = self.browser.new_page(viewport={"width": 1280, "height": 900})
         self.errors = []
@@ -46,7 +60,18 @@ class StudioBrowserTests(unittest.TestCase):
         self.page.on("console", lambda message: self.console_error_types.append(message.type) if message.type == "error" else None)
         self.page.on("requestfailed", lambda request: self.network_failures.append(request.url.split("?", 1)[0]))
         self.page.on("pageerror", lambda error: self.errors.append(str(error)))
-        self.page.goto(self.server.base_url)
+        self.visit(self.page)
+
+    def visit(self, page):
+        """Open Studio. A browser on another system may need a moment to see the new port."""
+        for remaining in range(4, -1, -1):
+            try:
+                page.goto(self.server.base_url)
+                return
+            except Error:
+                if not remaining or not os.environ.get("STUDIO_BROWSER_WS"):
+                    raise
+                page.wait_for_timeout(500)
 
     def tearDown(self):
         directory = os.environ.get("STUDIO_SCREENSHOT_DIR")
@@ -82,15 +107,15 @@ class StudioBrowserTests(unittest.TestCase):
         expect(self.page.locator("#auth-message")).to_contain_text("failed")
         self.login()
         expect(self.page.locator("#source-kind")).to_contain_text("software_fixture")
-        for name in ("Overview", "Acquisition", "Observability", "Performance", "Captures", "Replay", "Faults", "Diagnostics", "Evidence", "Experiments", "Configuration"):
+        for name in WORKSPACES:
             self.nav(name)
             expect(self.page.locator("#view-title")).to_have_text(name)
         self.assertEqual(self.page.evaluate("Object.keys(localStorage).length + Object.keys(sessionStorage).length"), 0)
         self.assertEqual(self.page.get_by_label("Operator token", exact=True).input_value(), "")
         self.page.locator("nav button").first.focus()
         self.page.keyboard.press("Enter")
-        expect(self.page.locator("#view-title")).to_have_text("Overview")
-        for width in (375, 1280):
+        expect(self.page.locator("#view-title")).to_have_text(WORKSPACES[0])
+        for width in (375, 390, 768, 1280, 1920):
             self.page.set_viewport_size({"width": width, "height": 900})
             self.assertLessEqual(self.page.locator("body").evaluate("e => e.scrollWidth"), width)
         self.assertEqual(self.errors, [])
@@ -103,10 +128,10 @@ class StudioBrowserTests(unittest.TestCase):
         expect(self.page.locator("#software-label")).to_have_text(f"{__version__} {kind}")
         expect(self.page.locator("#software-footer")).to_contain_text(__version__)
         self.assertNotIn("candidate", self.page.locator("#software-label").inner_text())
-        button = self.page.get_by_role("button", name="Performance", exact=True)
+        button = self.page.get_by_role("button", name="Performance lab", exact=True)
         button.focus()
         self.page.keyboard.press("Enter")
-        expect(self.page.locator("#view-title")).to_have_text("Performance")
+        expect(self.page.locator("#view-title")).to_have_text("Performance lab")
         expect(button).to_have_attribute("aria-current", "page")
         status = self.page.locator("#perf-provenance")
         expect(status).to_have_attribute("role", "status")
@@ -135,8 +160,8 @@ class StudioBrowserTests(unittest.TestCase):
         self.login()
         expect(self.page.locator("#connection-status")).to_have_attribute("data-tone", "success")
         expect(self.page.locator("#experiment-state")).to_have_attribute("data-tone", "neutral")
-        self.nav("Diagnostics")
-        expect(self.page.locator("#crumb")).to_have_text("Diagnostics")
+        self.nav("Diagnostics and settings")
+        expect(self.page.locator("#view-title")).to_have_text("Diagnostics and settings")
         first = self.page.locator("#findings .finding").first
         expect(first).to_be_visible(timeout=20000)
         severity = first.get_attribute("data-severity")
@@ -157,27 +182,27 @@ class StudioBrowserTests(unittest.TestCase):
 
     def test_capture_verification_and_invalid_source(self):
         self.login()
-        self.nav("Captures")
+        self.nav("Capture and replay")
         self.select_capture()
-        self.command("Inspect capture")
+        self.command("Verify recording")
         expect(self.page.locator("#capture-result")).to_contain_text("complete_verified")
         expect(self.page.locator("#capture-result")).to_contain_text("11111111-1111-4111-8111-111111111111")
         self.select_capture("invalid.jsonl")
-        self.command("Inspect capture")
+        self.command("Verify recording")
         expect(self.page.locator("#capture-result")).to_contain_text("invalid")
 
     def test_replay_steps_preserve_source_identity_and_completion(self):
         self.login()
-        self.nav("Replay")
+        self.nav("Capture and replay")
         self.select_capture()
         self.command("Prepare replay")
         expect(self.page.locator("#experiment-state")).to_have_text("ready")
         self.command("Step")
         self.command("Read outputs")
-        self.nav("Evidence")
+        self.nav("Capture and replay")
         expect(self.page.locator("#outputs")).to_contain_text("event-1")
         expect(self.page.locator("#outputs")).to_contain_text("11111111-1111-4111-8111-111111111111")
-        self.nav("Replay")
+        self.nav("Capture and replay")
         self.page.get_by_label("Logical time (ns)", exact=True).fill("1000000000000")
         self.command("Advance")
         self.command("Read outputs")
@@ -188,13 +213,13 @@ class StudioBrowserTests(unittest.TestCase):
     def test_fault_models_have_separate_original_and_derived_evidence(self):
         self.login()
         for model, marker in (("none", '"source_unmodified": 3'), ("omit", '"source_omitted": 3'), ("duplicate", '"source_duplicated": 3'), ("alter", '"source_altered": 3')):
-            self.nav("Faults")
+            self.nav("Experiment builder")
             self.select_capture()
             self.page.get_by_label("Fault model", exact=True).select_option(model)
             if model == "alter":
                 self.page.get_by_label("Movement delta (micro %)", exact=True).fill("100")
             self.command("Prepare fault campaign")
-            self.nav("Replay")
+            self.nav("Capture and replay")
             self.page.get_by_label("Logical time (ns)", exact=True).fill("1000000000000")
             self.command("Advance")
             if model == "omit":
@@ -204,20 +229,20 @@ class StudioBrowserTests(unittest.TestCase):
                 self.command("Read outputs")
             expect(self.page.locator("#experiment-details")).to_contain_text(marker)
             if model != "omit":
-                self.nav("Evidence")
+                self.nav("Capture and replay")
                 expect(self.page.locator("#outputs")).to_contain_text('"derived": true')
                 expect(self.page.locator("#outputs")).to_contain_text('"original_payload"')
-                self.nav("Replay")
+                self.nav("Capture and replay")
             self.command("Close experiment")
 
     def test_invalid_uint64_input_and_stale_poll_retains_observations(self):
         self.login()
-        self.nav("Faults")
+        self.nav("Experiment builder")
         self.select_capture()
         self.page.get_by_label("Seed (uint64)", exact=True).fill("18446744073709551616")
         self.command("Prepare fault campaign")
         expect(self.page.locator("#command-status")).to_contain_text("canonical")
-        self.nav("Overview")
+        self.nav("Session workspace")
         previous = self.page.locator("#source-kind").inner_text()
         self.page.route("**/api/studio/v1/status*", lambda route: route.fulfill(status=503, body="unavailable"))
         expect(self.page.locator("#connection-status")).to_contain_text("Stale", timeout=10000)
@@ -252,7 +277,7 @@ class StudioBrowserTests(unittest.TestCase):
 
     def test_running_pause_resume_cancel_and_owned_cleanup(self):
         self.login()
-        self.nav("Replay")
+        self.nav("Capture and replay")
         self.select_capture("pressure.jsonl")
         self.command("Prepare replay")
         self.command("Start")
@@ -270,26 +295,26 @@ class StudioBrowserTests(unittest.TestCase):
 
     def test_catalog_text_is_not_executable_html(self):
         self.login()
-        self.nav("Captures")
+        self.nav("Capture and replay")
         self.select_capture("<img src=x onerror=alert(1)>.jsonl")
-        self.command("Inspect capture")
+        self.command("Verify recording")
         expect(self.page.locator("#capture-result")).to_contain_text("complete_verified")
         self.assertEqual(self.page.locator("img, [onerror]").count(), 0)
         self.assertEqual(self.errors, [])
 
     def test_session_ownership_isolated_between_two_pages(self):
         self.login()
-        self.nav("Replay")
+        self.nav("Capture and replay")
         self.select_capture()
         self.command("Prepare replay")
         expect(self.page.locator("#experiment-state")).to_have_text("ready")
         other = self.browser.new_page()
         try:
-            other.goto(self.server.base_url)
+            self.visit(other)
             other.get_by_label("Operator token", exact=True).fill(self.token)
             other.get_by_role("button", name="Open Studio", exact=True).click()
             expect(other.locator("#connection-status")).to_contain_text("Connected")
-            other.get_by_role("button", name="Replay", exact=True).click()
+            other.get_by_role("button", name="Capture and replay", exact=True).click()
             expect(other.locator("#experiment-state")).to_have_text("None")
             expect(other.get_by_role("button", name="Step", exact=True)).to_be_disabled()
             expect(self.page.locator("#experiment-state")).to_have_text("ready")

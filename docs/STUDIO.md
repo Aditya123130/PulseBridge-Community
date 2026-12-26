@@ -15,6 +15,10 @@ unreleased and not qualified.
 python -m pulsebridge.studio --capture-root /absolute/operator/capture-directory --backend simulator --port 8081
 ```
 
+The launcher connects at once. `--no-connect` waits for the page instead. `--engine python|native`,
+`--profile` and `--rate` choose the first session; the page can close it and open another one.
+An engine that is not installed is refused, never replaced: the launcher then exits with code 2.
+
 The existing directory is mandatory. The launcher prompts securely for a32–256
 character URL-safe operator token; it never prints or stores it. The same token
 is entered in the page and retained only in browser memory. Open the displayed
@@ -37,28 +41,47 @@ arbitrary filesystem routes, uploads, executable rules, export API or shell call
 Another process running as the same OS user remains inside the trusted-local
 boundary; this is not an OS sandbox or authenticated remote multiuser service.
 
-## Genuine views and capabilities
+## The seven workspaces (V8.5)
 
-| View | Actual data and supported actions |
+| Workspace | What it shows and does |
 |---|---|
-| Overview | Client.observability, actual queue/rates/generation, current owned experiment and diagnostic summary |
-| Acquisition | Actual source kind, lifecycle, counters and health evidence; no live restart/config mutation |
-| Observability | Queue/dispositions, bounded host timing statistics, rates and recent structured events |
-| Performance | Request-to-decision percentiles, rolling rates, handoff counts and installed engines; each value labelled Live, Stale or Unavailable (V8.5) |
-| Captures | Configured rooted file IDs, strict read-only inspection; complete verified/incomplete/invalid states |
-| Replay | Actual prepare/start/step/advance/pause/resume/read/cancel/close transitions |
-| Faults | Explicit seeded none/omit/duplicate/alter campaigns using typed server validation |
-| Diagnostics | All11 built-in rules, actual severity/state/evidence/identity/limitations/actions,8finding pages |
-| Evidence | Bounded original/derived output projections and original capture/session/generation/time identity |
-| Experiments | Current owned replay/fault status, configuration and separate source/output populations |
-| Configuration | Actual capabilities/limits/unavailable fields and qualification boundaries |
+| Session workspace | Connect and disconnect, simulator or serial, engine, profile and rate; state, identity, the configuration in use, what this server can do |
+| Live signal lab | Accepted records per second, request latency, movement; window, move back, a pause of the display only, the same values as a table |
+| Protocol inspector | Frame checks (CRC, sequence, boot, timeouts), the newest accepted records with filter and export, the event log |
+| Performance lab | Stage times T0 to T5, one stage as a histogram, queues, CPU and memory of the server process, writer and viewer accounting, percentiles |
+| Capture and replay | Start and stop a recording, verify, prepare, play at recorded speed, step, advance; replay outputs |
+| Experiment builder | Paired comparison on the simulator, seeded fault campaigns, kept results, comparison and export |
+| Diagnostics and settings | Problems with a next step, commands, findings, theme, diagnostic bundle, limits and qualification |
 
-Capture creation is an existing explicit SDK/operator operation, not a browser
-button. Create and stop a CaptureHandle in an acquisition application, then start
-Studio with that directory. Studio inventories at most16existing regular files
-(scan limit64entries); it does not dynamically discover later additions. Restart
-the local instance to refresh an operator-approved catalog. File names are labels,
-not browser-supplied paths. Modified/replaced catalog entries reject as stale.
+`Ctrl+K` searches workspaces and commands. All of it works with the keyboard alone.
+
+**Sessions.** The launcher's Studio owns one session at a time and never reconnects by itself: a failed
+session shows its error, and you connect again. Serial ports are limited to those the server found and
+the one given at the start. A second command while one is pending is refused (`runtime_busy`). An
+embedded `StudioBroker(client, ...)` only watches the caller's session; it offers no session control.
+
+**Recordings.** Studio names each file and writes it only into the capture directory, with the default
+policy (batches of 16) or the one you choose. `immediate` keeps its meaning and its higher CPU cost. "On
+disk: not confirmed" stays until a stop that also forces the file to disk has ended. The catalog keeps
+64 files (scan limit 256) and refreshes when a recording ends. File names are labels, not
+browser-supplied paths. Modified or replaced entries are rejected as stale.
+
+**What a missing number means.** A value that was not measured is `null` with a reason, and the page
+says "Unavailable". It is never zero. A percentile needs enough records: 20 for p95, 100 for p99, 1,000 for p99.9.
+Stage percentiles are upper limits of buckets that double in width. The session stages time one record
+in 17 with the Python engine. T0 is the return of the host read that completed the reply, not the
+arrival of a byte on a wire. T5 is the end of the final sync, once per file.
+
+**Four kinds of loss, never added together.** *Not shown*: the viewer queue was full. *Page fell behind*:
+this page did not fetch a record in time. *Not recorded*: the recording misses data. *Rejected replies*:
+the frame checks refused it. The first two change only the picture, never the recording.
+
+**Paired comparison.** Short runs in random order within each pair, whole-process CPU, 95 %
+bootstrap interval. The result is labelled exploratory and is not a qualification. Every run is kept
+and can be downloaded, also the unusable ones.
+
+**Diagnostic bundle.** One JSON file with the last snapshot, findings and events. Tokens, recording
+names and serial port names are left out.
 
 Strict CaptureReader v1 verification reads a private stable copy. Incomplete input
 does not mean corruption; invalid input does not permit partial replay. Recovery
@@ -70,19 +93,18 @@ are not authentication. Original evidence is never rewritten.
 ## Interface conventions
 
 Every state shown with colour (connection, experiment, capture verification,
-finding severity) is also written as text. The Diagnostics view can filter the
-current retained page of eight findings by severity and free text. The filter does
-not search other pages or the server. Each finding's evidence JSON can be copied;
-if the clipboard is unavailable, the page says so. The throughput chart plots
-only the rolling accepted-sample rates this page actually fetched. It does not
-join gaps, and its hover readout reports the fetch time of the nearest real
-observation. Studio does not expose capture-engine identity, live capture
-start or stop, or its own software version. The Configuration view states this
-instead of inferring values.
+finding severity) is also written as text. The findings filter covers the retained page of eight
+findings; it does not search other pages or the server. Each finding's evidence JSON can be copied;
+if the clipboard is unavailable, the page says so. A plot leaves a gap where nothing was measured. It is
+read with the pointer or, once focused, with the arrow keys, and each one has a table.
+
+The page states are: locked, loading, disconnected, pending, failed, live, stale, paused and empty. A
+stale page keeps the last values, says they are not live and holds back commands.
 
 ## Version-one local HTTP contract
 
-Static allowlist: `/`, `/studio`, `/studio.js`, `/studio.css`. There are only three
+Static allowlist: `/`, `/studio`, `/studio.css`, `/studio.js` and its modules `/studio-common.js`,
+`/studio-evidence.js`, `/studio-plots.js`, `/studio-runtime.js`, `/studio-table.js`. There are only four
 API routes. All JSON responses have `schema_version:1`, `ok:true,data:...` or
 `ok:false,error:{code:...}` with a non2xxstatus. No raw exceptions, paths or secrets
 are returned or logged. Encoded response limit128KiB includes the envelope.
@@ -95,9 +117,15 @@ are returned or logged. Encoded response limit128KiB includes the envelope.
   experiment, last16outputs,8findings, separate diagnostic accounting, limits and
   unavailable/error states, plus `software` (version, development flag) and `engines`
   (installed in the server process, or null if the probe fails; V8.5). It touches a120second finite browser lease.
+- `GET /api/studio/v1/runtime?after=N&records=N` (V8.5), the same credentials as status. One session
+  snapshot, shared by all pages and taken once a second: a sequence number, monotonic and wall times,
+  age and a stale mark, session, recording, comparison, commands, and the history after `after`. The
+  server keeps 300 snapshots and 512 records; one answer holds at most 60 and 100.
 - `POST /api/studio/v1/action`, the same two credentials and same-origin Origin,
   body `{request_id,action,arguments}`. Request ID is1–128 printable ASCII. Commands
-  are inspect/prepare/start/step/advance/pause/resume/read/cancel/close/logout only.
+  are inspect/prepare/start/step/advance/play/pause/resume/read/cancel/close/compare/export_result/logout
+  and, for the session that Studio owns, connect_options/connect/disconnect/record_start/record_stop/
+  experiment_run/experiment_result/cancel_command. A session command returns at once; its end is in `commands`.
 
 Inspect arguments: `{capture_id}`. Prepare: `{capture_id,campaign:null|mapping}`.
 Every experiment control requires its exact current `experiment_id`; advance also
@@ -117,7 +145,7 @@ Successful request IDs cache16responses per page. At most256unique ordinary
 commands per session; reusing an evicted ID rejects rather than replaying its side
 effects. Failed attempted IDs also cannot be replayed silently; inspect actual
 state and use a new ID. Cleanup cancel/close/logout remain available when the
-ordinary command budget is exhausted. Cleanup actions are owner-fenced and can be
+ordinary command budget is exhausted, as do disconnect, record_stop and cancel_command. Cleanup actions are owner-fenced and can be
 retried with new IDs. Reopen a page session to obtain a new ordinary command budget.
 Only one request can own a page at a time; concurrent requests reject409.
 
@@ -147,7 +175,9 @@ has a1second finite SDK wait; bounded controls/close0.5second; read polls up to8
 available outputs with timeout0. A timeout reports pending/retained ownership,
 never fabricated completion. SDK read/step must actually exhaust input; reaching
 an expected count alone cannot set complete. All-omission can complete with zero
-outputs. There is no wall pacing, raw UART/partial replay or new fault model.
+outputs. `play` (V8.5) follows the recorded times at 0.25, 1, 4 or 16 times the speed while the page is open.
+If the page or the recording is too dense, playback gets slower and says so; it never skips a record. The
+clock only goes forward. There is no raw UART/partial replay or new fault model.
 
 Expiry/logout/server shutdown mark an owner closing before cancellation. In-flight
 work retains references; late completion cannot resurrect the closed session.
@@ -179,8 +209,9 @@ Events are generation-scoped SDK subscriptions. If acquisition restarts, old
 subscription events remain explicitly identified by their original session and
 generation; Studio does not silently relabel old events as new-generation evidence.
 
-The browser retains at most60chart points and16output cards, has one outstanding
-request,1second scheduled poll and6second abort deadline. Failed requests retain
+The browser retains at most300snapshots, 2,000records, 256events and16output cards, has one outstanding
+request,1second scheduled poll (0.25second while a command or playback runs, 5seconds in a
+hidden tab) and6second abort deadline. Failed requests retain
 last observations with stale/error presentation and disable unsafe controls. Refresh
 requires authentication; pagehide clears secrets and back-cache restoration locks
 the view. Expiry handles disconnected pages; unload does not promise synchronous
@@ -198,7 +229,7 @@ do not insert1024findings directly into the legacy256KiB HTTP cache.
 Local regression, real Chromium interactions, negative security tests, semantic
 mutation probes and30minute campaign evidence are reported separately. No physical
 Raspberry Pi/ESP32, integrated hosted, ARM64 or8/24/72hour qualification is inferred.
-Firefox/WebKit are qualified only if actually executed. This is not a full WCAG
+The three Studio browser test files run in Chromium and in Firefox; WebKit is not tested. This is not a full WCAG
 certification. Current dependency-alert status requires separate exact-source evidence; local
 pip-audit/Bandit/CodeQL results do not establish inaccessible alert clearance.
 
@@ -207,7 +238,7 @@ V8.4.0 performance acceptance and physical qualification are deferred; see
 
 ## Phase7 research closure extension
 
-The Experiments/Evidence views now retain at most4 owner-scoped research results
+The Experiment builder retains at most4 owner-scoped research results
 and expose actual comparison and fixed-name JSON/evidence downloads. These use
 the existing authenticated action route with the same request/response limits.
 Artifacts larger than40KiB reject without truncation. Capture record export and

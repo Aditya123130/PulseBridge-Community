@@ -446,7 +446,10 @@ class StudioBroker:
         try:
             for _ in range(_PLAY_ROUNDS):
                 done = False
-                if run.status().state != "running":
+                state = run.status().state
+                if state == "exhausted":
+                    done = True  # The file has ended. Only waiting records are left to read.
+                elif state != "running":
                     try:
                         run.advance_to(play["target"], timeout=0.02)
                         done = True

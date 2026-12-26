@@ -51,6 +51,10 @@ _STATIC = {
     "/studio": ("studio.html", "text/html"),
     "/studio.js": ("studio.js", "application/javascript"),
     "/studio.css": ("studio.css", "text/css"),
+    **{
+        f"/studio-{name}.js": (f"studio-{name}.js", "application/javascript")
+        for name in ("common", "evidence", "plots", "runtime", "table")
+    },
 }
 _CSP = "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"
 
