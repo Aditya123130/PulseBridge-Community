@@ -34,7 +34,16 @@ _ACTIONS = frozenset(
         "cancel",
         "close",
         "advance",
+        "play",
         "logout",
+        "connect",
+        "connect_options",
+        "disconnect",
+        "record_start",
+        "record_stop",
+        "experiment_run",
+        "experiment_result",
+        "cancel_command",
     )
 )
 _STATIC = {
@@ -42,6 +51,10 @@ _STATIC = {
     "/studio": ("studio.html", "text/html"),
     "/studio.js": ("studio.js", "application/javascript"),
     "/studio.css": ("studio.css", "text/css"),
+    **{
+        f"/studio-{name}.js": (f"studio-{name}.js", "application/javascript")
+        for name in ("common", "evidence", "plots", "runtime", "table")
+    },
 }
 _CSP = "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"
 
@@ -49,6 +62,9 @@ _CSP = "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'se
 class StudioBrokerInterface(Protocol):
     def open_session(self) -> Mapping[str, object]: ...
     def status(self, session_token: str, /, offset: int = 0) -> object: ...
+    def runtime_view(
+        self, session_token: str, /, after: int = 0, records: int | None = 0
+    ) -> object: ...
     def act(
         self,
         session_token: str,
@@ -322,10 +338,22 @@ class StudioHandler(LimitedRequestHandler):
                 self._send(200, payload, mime)
                 return
             path, separator, query = self.path.partition("?")
-            if path != "/api/studio/v1/status":
+            if path not in ("/api/studio/v1/status", "/api/studio/v1/runtime"):
                 raise StudioError("not_found", 404)
             session = self._authorized(True)
             if session is None:
+                return
+            if path.endswith("/runtime"):
+                match = re.fullmatch(
+                    r"after=(0|[1-9][0-9]{0,14})(?:&records=(0|[1-9][0-9]{0,14}))?", query
+                )
+                if separator and match is None:
+                    raise StudioError("invalid_query", 400)
+                after, records = 0, 0
+                if match:  # Without a place in the records, the page wants none of them.
+                    after, records = int(match[1]), None if match[2] is None else int(match[2])
+                view = self.server.broker.runtime_view(session, after=after, records=records)
+                self._success(view, session)
                 return
             offset = 0
             if separator:

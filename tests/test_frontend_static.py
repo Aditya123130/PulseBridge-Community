@@ -3,7 +3,10 @@ from pathlib import Path
 import re
 import unittest
 
+from pi.studio_http import _STATIC
+
 STATIC = Path(__file__).resolve().parents[1] / "pi" / "static"
+STUDIO_SCRIPTS = tuple(sorted(path.name for path in STATIC.glob("studio*.js")))
 TOKENS = re.compile(r"/\* pb-tokens:start \*/.*?/\* pb-tokens:end \*/", re.S)
 
 
@@ -30,15 +33,27 @@ class FrontendStaticTests(unittest.TestCase):
             self.assertNotRegex(html, r"<img\b", name)
 
     def test_no_external_resources_or_dynamic_html(self):
-        for name in ("index.html", "studio.html", "style.css", "studio.css", "app.js", "studio.js"):
+        for name in ("index.html", "studio.html", "style.css", "studio.css", "app.js", *STUDIO_SCRIPTS):
             text = self.read(name)
             self.assertNotRegex(text, r"https?://", name)
             self.assertNotIn("@import", text, name)
             self.assertNotIn("@font-face", text, name)
-        for name in ("app.js", "studio.js"):
+        for name in ("app.js", *STUDIO_SCRIPTS):
             script = self.read(name)
             for unsafe in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "new Function", "localStorage", "sessionStorage"):
                 self.assertNotIn(unsafe, script, f"{name}: {unsafe}")
+
+    def test_every_studio_module_is_served_and_imported(self):
+        self.assertEqual({f"/{name}" for name in STUDIO_SCRIPTS}, {path for path in _STATIC if path.endswith(".js")})
+        imported = {name for script in STUDIO_SCRIPTS for name in re.findall(r'from "/([\w-]+\.js)"', self.read(script))}
+        self.assertEqual(imported | {"studio.js"}, set(STUDIO_SCRIPTS))
+        self.assertIn('<script type="module" src="/studio.js">', self.read("studio.html"))
+
+    def test_the_seven_workspaces_have_their_approved_names(self):
+        html = self.read("studio.html")
+        for name in ("Session workspace", "Live signal lab", "Protocol inspector", "Performance lab",
+                     "Capture and replay", "Experiment builder", "Diagnostics and settings"):
+            self.assertRegex(html, rf">\s*{name}\s*<", name)
 
     def test_both_pages_honour_reduced_motion_and_visible_focus(self):
         for name in ("style.css", "studio.css"):
