@@ -24,7 +24,8 @@ NATIVE = ENGINES["native"]
 WAIT = 15000
 # Every visible text against the background behind it, as WCAG 2 measures it. Controls that
 # are switched off are exempt there, and so here.
-CONTRAST = """() => {
+CONTRAST = """async () => {
+  await Promise.all(document.getAnimations().map(fade => fade.finished.catch(() => null)));  // A button changes its colour slowly.
   const channel = v => (v /= 255) <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4;
   const parse = c => { const m = c.match(/[\\d.]+/g).map(Number); return c.startsWith('color(srgb') ? [m[0]*255, m[1]*255, m[2]*255, m[3] ?? 1] : [m[0], m[1], m[2], m[3] ?? 1]; };
   const over = (a, b) => [0, 1, 2].map(i => a[i] * a[3] + b[i] * (1 - a[3])).concat(1);
@@ -199,14 +200,14 @@ class WorkspaceTests(unittest.TestCase):
         expect(self.page.locator("#pause-display")).to_have_attribute("aria-pressed", "true")
         expect(self.page.locator("#bar-display")).to_have_text("Display paused")
         self.page.locator("#live-table-box summary").click()
+        expect(self.page.locator("#live-rows tr").first).to_be_visible()  # Opening the table fills it.
         rows = self.page.locator("#live-rows tr").count()
         before = self.number("#delivered")
         self.page.wait_for_timeout(2500)
         self.assertEqual(self.page.locator("#live-rows tr").count(), rows)
         self.assertGreater(self.number("#delivered"), before + 200)
         self.press("Resume display")
-        self.page.wait_for_timeout(300)
-        self.assertGreater(self.page.locator("#live-rows tr").count(), rows)
+        expect(self.page.locator("#live-rows tr").nth(rows)).to_be_visible()
 
     def test_plots_are_read_with_the_keyboard_and_a_moved_window(self):
         self.login()
