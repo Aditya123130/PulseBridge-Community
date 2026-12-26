@@ -312,6 +312,20 @@ class WorkspaceTests(unittest.TestCase):
         expect(self.page.locator("#lifecycle")).to_have_text("closed", timeout=WAIT)
         second.close()
 
+    def test_both_places_count_what_was_left_when_the_session_closed(self):
+        self.login()
+        self.connect()
+        client = self.runtime.client
+        real = client._runtime_snapshot
+
+        def closed():
+            raw = real()
+            return dict(raw, queue=dict(raw["queue"], dropped=3000, discarded=256))
+
+        client._runtime_snapshot = closed
+        expect(self.term("inspect-losses", "Not shown")).to_have_text("3,256", timeout=WAIT)
+        expect(self.page.locator("#bar-losses")).to_contain_text("Not shown 3,256 ")
+
     def test_a_lost_link_is_not_shown_as_an_open_session(self):
         self.login()
         self.connect()

@@ -93,7 +93,7 @@ function render() {
   write("bar-state", `${lifecycle} · ${modes[view.mode] ?? view.mode}`);
   write("bar-rate", known(rate) ? `${fixed(rate)} records/s` : "");
   write("bar-recording", recording ? `Recording ${recording.state.replaceAll("_", " ")}${lost ? ` · ${count(lost)} not recorded` : ""}` : "Not recording");
-  write("bar-losses", `Not shown ${count(queue?.dropped)} · page fell behind ${count(model.behind)}`);
+  write("bar-losses", `Not shown ${count(notShown(queue))} · page fell behind ${count(model.behind)}`);
   write("bar-display", model.frozen ? "Display paused" : "");
 }
 
@@ -118,10 +118,13 @@ function renderRecording(recording, progress) {
     forced_to_disk: known(detail?.stage_timing?.sync_ns) ? duration(detail.stage_timing.sync_ns) : [null, "only when stopping, if chosen"]} : {writer: [null, "no recording"]});
 }
 
+/** Passed over while the viewer queue was full, or left in it when the session closed. */
+const notShown = queue => queue ? queue.dropped + queue.discarded : null;
+
 function renderLosses(queue, counters, progress, missing) {
   const rejected = ["crc_errors", "format_errors", "stale_replies", "duplicate_sequences"].map(name => counters[name]);
   pairs("inspect-losses", {
-    not_shown: queue ? count(queue.dropped + queue.discarded) : [null, missing("queue")],
+    not_shown: queue ? count(notShown(queue)) : [null, missing("queue")],
     page_fell_behind: count(model.behind),
     not_recorded: progress ? count(progress.rejected + progress.failed + progress.discarded) : [null, "no recording"],
     rejected_replies: rejected.every(known) ? count(rejected.reduce((sum, item) => sum + item, 0)) : [null, missing("error_counters")]});
