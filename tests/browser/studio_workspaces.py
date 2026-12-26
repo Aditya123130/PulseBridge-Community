@@ -272,9 +272,13 @@ class WorkspaceTests(unittest.TestCase):
 
     def test_exports_say_what_they_are_and_hold_no_secret(self):
         self.login()
+        self.nav("Protocol inspector")
+        self.press("Export shown records", "No records to export")
+        self.nav("Session workspace")
         self.connect()
         self.page.wait_for_timeout(1500)
         self.nav("Protocol inspector")
+        expect(self.page.locator("#record-note")).not_to_contain_text("0 of 0 records")  # The page asks for them now.
         records = json.loads(self.saved("Export shown records"))
         self.assertIs(records["complete"], False)
         self.assertEqual(records["mode"], "simulation")
