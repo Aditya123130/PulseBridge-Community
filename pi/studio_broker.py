@@ -317,10 +317,9 @@ class StudioBroker:
                 old.clock_domain,
             )
             owner.live_diagnostics.evaluate(missing, now_ns=now)
-        if owner.experiment is not None:
-            owner.experiment_diagnostics.evaluate(
-                observe(owner.experiment.status(), timestamp_ns=now), now_ns=now
-            )
+        status = None if owner.experiment is None else owner.experiment.status()
+        if status is not None and status.state != "preparing":  # Until then its source is unknown.
+            owner.experiment_diagnostics.evaluate(observe(status, timestamp_ns=now), now_ns=now)
         live = owner.live_diagnostics.snapshot()
         experiment = owner.experiment_diagnostics.snapshot()
         findings = list(live.findings) + list(experiment.findings)

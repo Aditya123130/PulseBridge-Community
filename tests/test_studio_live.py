@@ -18,6 +18,7 @@ from unittest.mock import patch
 
 from pi import CaptureReader, Client, ClientConfig, session_engines, studio
 from pi.errors import ConnectionError
+from pi.replay_source import ReplaySource
 from pi.studio_broker import StudioBroker
 from pi.studio_http import make_server
 from pi.studio_models import StudioError
@@ -248,6 +249,31 @@ class PlaybackTests(BrokerCase):
         self.refused('invalid_control_arguments', self.act, 'play', experiment_id=self.run)
         self.act('cancel', experiment_id=self.run)
         self.assertEqual(self.refused('invalid_transition', self.act, 'play', experiment_id=self.run, speed=1), 409)
+
+    def test_a_page_can_look_while_a_replay_is_still_being_prepared(self):
+        """A replay learns its source when it is ready. That is no change of the source."""
+        for chosen in (None, dict(model='omit', seed=1)):
+            with self.subTest(campaign=chosen):
+                self.act('close', experiment_id=self.run)
+                go_on, real = threading.Event(), ReplaySource._prepare
+
+                def slow(source, *arguments):
+                    go_on.wait(20)
+                    return real(source, *arguments)
+
+                with patch.object(ReplaySource, '_prepare', slow):
+                    answer = self.act('prepare', capture_id=self.broker.catalog.items()[0]['id'], campaign=chosen)
+                    self.run = answer['experiment']['id']
+                    try:
+                        self.assertTrue(answer['pending'])
+                        self.assertEqual(self.experiment()['state'], 'preparing')
+                    finally:
+                        go_on.set()
+                    deadline = time.monotonic() + 10
+                    while self.experiment()['state'] != 'ready':
+                        self.assertLess(time.monotonic(), deadline)
+                        time.sleep(.01)
+                self.assertEqual(self.broker.status(self.page)['diagnostics']['accounting']['experiment']['rejected'], 0)
 
     def test_a_replay_that_fails_while_it_plays_stops(self):
         self.act('play', experiment_id=self.run, speed=1)
