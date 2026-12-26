@@ -4,7 +4,7 @@ import {$, element, text} from "/studio-common.js";
 const HEIGHT = 26, SPARE = 6, LIMIT = 2000;
 const COLUMNS = [["Number", "number"], ["Symbol", "symbol"], ["Movement %", "movement_pct"], ["Latency µs", "latency_us"],
   ["Boot", "boot_id"], ["Sequence", "sequence"], ["Request", "request_id"], ["Source", "source_kind"]];
-let list = [], shown = [], frozen = null, chosen = null, onChoose = () => {};
+let list = [], shown = [], frozen = null, chosen = null, unread = 0, onChoose = () => {};
 
 const host = () => $("record-table");
 
@@ -42,7 +42,8 @@ function choose(number) {
   draw();
 }
 
-export function add(records) {
+export function add(records, skipped = 0) {
+  unread = skipped;
   if (!records.length) return;
   list = list.concat(records);
   const surplus = Math.max(0, list.length - LIMIT);
@@ -55,6 +56,7 @@ export function clear() {
   shown = [];
   frozen = null;
   chosen = null;
+  unread = 0;
   $("record-filter").value = "";
   $("record-follow").checked = true;
   draw();
@@ -71,7 +73,7 @@ export function refresh(removed = 0) {
   const query = $("record-filter").value.trim().toLowerCase();
   const source = frozen ?? list;
   shown = query ? source.filter(item => COLUMNS.some(([, key]) => text(item[key]).toLowerCase().includes(query))) : source;
-  $("record-note").textContent = `${shown.length.toLocaleString("en")} of ${source.length.toLocaleString("en")} records kept by this page (limit ${LIMIT.toLocaleString("en")}).${frozen ? " Display paused." : ""}`;
+  $("record-note").textContent = `${shown.length.toLocaleString("en")} of ${source.length.toLocaleString("en")} records kept by this page (limit ${LIMIT.toLocaleString("en")}).${unread ? ` ${unread.toLocaleString("en")} more passed while this table was closed.` : ""}${frozen ? " Display paused." : ""}`;
   const node = host();
   if (removed && !query && !$("record-follow").checked) node.scrollTop = Math.max(0, node.scrollTop - removed * HEIGHT);
   draw();

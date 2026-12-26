@@ -268,7 +268,8 @@ class HTTPTests(BrokerCase):
         status, view = self.ask('runtime')
         self.assertEqual((status, view['schema_version'], view['session']['state']), (200, 1, 'disconnected'))
         self.assertEqual(self.ask('runtime?after=0&records=0')[0], 200)
-        for query in ('?', '?after=1', '?after=01&records=0', '?after=-1&records=0', '?records=0&after=0',
+        self.assertEqual(self.ask('runtime?after=0')[0], 200)
+        for query in ('?', '?after=', '?after=1&records=', '?after=01', '?after=01&records=0', '?after=-1&records=0', '?records=0&after=0',
                       '?after=1&records=0&x=1', '?after=1000000000000000&records=0', '?offset=0'):
             self.assertEqual(self.ask('runtime' + query), (400, 'invalid_query'), query)
         self.assertEqual(self.ask('runtime', Authorization='Bearer wrong'), (401, 'authorization_required'))

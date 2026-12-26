@@ -15,9 +15,13 @@ const workspaces = {
   experiments: ["Experiment builder", "Compare two settings on the simulator, or run a declared fault campaign on a recording, and keep the results."],
   diagnostics: ["Diagnostics and settings", "Problems and what to do, the findings of the built-in rules, and the settings and limits of this Studio."],
 };
-const detailed = ["protocol", "performance", "capture", "experiments", "diagnostics"];  // These need the larger status answer.
+/** Turns between two of the larger status answers. A short step is only for a workspace whose values move. */
+function pace() {
+  if (view === "performance") return 2;
+  return ["capture", "experiments"].includes(view) && (status?.experiment || runtime.model.view?.playing) ? 1 : STATUS_EVERY;
+}
 let operator = "", session = "", status = null, view = "session", offset = 0;
-let timer = null, active = null, busy = false, stopped = false, stale = false, lastFetch = 0, turn = 0, tracked = null, compared = "", comparison = null;
+let timer = null, seen = "", active = null, busy = false, stopped = false, stale = false, lastFetch = 0, turn = 0, tracked = null, compared = "", comparison = null;
 
 function connection(value, kind) { pill("connection-status", value, kind); }
 
@@ -36,6 +40,10 @@ function select(name, push = false) {
   turn = 0;
   runtime.draw(view);
   if (view === "protocol") table.refresh();
+  if (session && !busy && !active) {  // The new workspace gets its values now, not at the next turn.
+    clearTimeout(timer);
+    timer = setTimeout(poll);
+  }
 }
 
 function controls() {
@@ -173,12 +181,17 @@ function schedule() {
 /** Read the snapshot, and the larger status answer if the open workspace needs it. */
 async function refresh(all = false) {
   for (let pages = 0, more = true; more && pages < 8; pages++) {
-    more = runtime.accept(await request(`runtime?after=${runtime.model.after}&records=${runtime.model.records}`));
+    // Records are asked for only while their table is on the screen.
+    const rows = view === "protocol" && !document.hidden;
+    more = runtime.accept(await request(`runtime?after=${runtime.model.after}${rows ? `&records=${runtime.model.records}` : ""}`), rows);
   }
-  if (all || !status || turn % STATUS_EVERY === 0 || detailed.includes(view)) {
+  // The end of a command or of a recording changes the lists in the status answer.
+  const now = JSON.stringify([runtime.model.view.commands.map(item => [item.request_id, item.state]), runtime.model.view.recording?.final]);
+  if (all || !status || turn % pace() === 0 || now !== seen) {
     const data = await request(`status?offset=${offset}`);
     evidence.check(data);
     status = data;
+    seen = now;
     evidence.render(data);
   }
   turn += 1;

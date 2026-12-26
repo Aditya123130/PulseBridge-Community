@@ -455,7 +455,7 @@ class SnapshotTests(RuntimeCase):
         client, runtime = self.watched()
         client.rows = [sample(index) for index in range(1, 1001)]
         start = runtime.view()['records_total']
-        for _ in range(4):
+        for _ in range(8):
             runtime.sample()
         view = runtime.view(0, 10)
         self.assertEqual((view['records_total'] - start, len(runtime._records)), (1000, studio_runtime.RECORDS))
@@ -466,6 +466,12 @@ class SnapshotTests(RuntimeCase):
         self.assertEqual([row['number'] for row in runtime.view(0, 995)['records']], [996, 997, 998, 999, 1000])
         self.assertEqual(runtime.view(0, 1000)['records'], [])
         self.assertEqual(runtime.view(0, 5000)['records_lost'], 0)
+        # A page without a table asks for no records. That is no loss, and the total goes on.
+        without = runtime.view(0, None)
+        self.assertEqual((without['records'], without['records_lost'], without['records_total']),
+                         ([], 0, runtime.view()['records_total']))
+        with self.assertRaisesRegex(StudioError, 'invalid_cursor'):
+            runtime.view(None, 0)
 
     def test_a_slow_page_loses_history_and_another_page_does_not(self):
         client, runtime = self.watched()
@@ -482,6 +488,26 @@ class SnapshotTests(RuntimeCase):
         self.assertEqual(len(runtime._points), studio_runtime.HISTORY)
         after = slow['history'][-1]['number']
         self.assertEqual(runtime.view(after)['history'][0]['number'], after + 1)
+
+    def test_readings_are_rare_while_no_page_looks_and_the_first_look_gets_a_new_one(self):
+        runtime = self.runtime(FakeClient(), period=.05)
+        self.run_command(runtime, 'connect')
+        time.sleep(studio_runtime.IDLE_AFTER * .05 + .3)  # Nobody asks: the sampler slows down.
+        before = runtime._number
+        time.sleep(1)
+        self.assertIn(runtime._number - before, range(2, 7))  # 20 at the full pace.
+        with runtime._reading:  # Stuck in a reading: the page gets an old answer, and at once.
+            time.sleep(.3)
+            started = time.monotonic()
+            self.assertTrue(runtime.view()['stale'])
+            self.assertLess(time.monotonic() - started, .2)
+        time.sleep(.12)
+        self.assertLess(runtime.view()['age_ns'], 50_000_000)
+        before = runtime._number
+        for _ in range(20):
+            runtime.view()
+            time.sleep(.05)
+        self.assertGreater(runtime._number - before, 10)
 
     def test_a_rate_never_spans_two_sessions_epochs_or_a_counter_that_went_back(self):
         now = [1_000_000_000]
@@ -529,9 +555,12 @@ class SnapshotTests(RuntimeCase):
     def test_age_says_when_a_reading_is_stale(self):
         now = [10_000_000_000]
         runtime = StudioRuntime(client=FakeClient(), clock=lambda: now[0], period=1)
-        runtime._threads = [SimpleNamespace(is_alive=lambda: True)]  # Sampling has stopped, as when the machine sleeps.
-        self.assertTrue(runtime.view()['stale'])
+        runtime._threads = [SimpleNamespace(is_alive=lambda: True)]
+        with runtime._reading:
+            self.assertTrue(runtime.view()['stale'])
         runtime.sample()
+        runtime._reading.acquire()  # The sampler is stuck inside a reading.
+        self.addCleanup(runtime._reading.release)
         for seconds, stale in ((3, False), (1, True)):
             now[0] += seconds * 1_000_000_000
             self.assertEqual(runtime.view()['stale'], stale)
@@ -544,7 +573,8 @@ class SnapshotTests(RuntimeCase):
         self.assertEqual((runtime.view()['problems'], runtime.view()['session']['state']), ([], 'open'))
         for place in (-1, 1 << 53, True, '1', None):
             self.refused('invalid_cursor', runtime.view, place)
-            self.refused('invalid_cursor', runtime.view, 0, place)
+            if place is not None:  # None asks for no records.
+                self.refused('invalid_cursor', runtime.view, 0, place)
 
     def test_logs_of_commands_and_problems_stay_bounded(self):
         clients = [FakeClient() for _ in range(70)]

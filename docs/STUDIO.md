@@ -117,8 +117,8 @@ are returned or logged. Encoded response limit128KiB includes the envelope.
   experiment, last16outputs,8findings, separate diagnostic accounting, limits and
   unavailable/error states, plus `software` (version, development flag) and `engines`
   (installed in the server process, or null if the probe fails; V8.5). It touches a120second finite browser lease.
-- `GET /api/studio/v1/runtime?after=N&records=N` (V8.5), the same credentials as status. One session
-  snapshot, shared by all pages and taken once a second: a sequence number, monotonic and wall times,
+- `GET /api/studio/v1/runtime?after=N[&records=N]` (V8.5; no `records`, no records in the answer), the same credentials as status. One session
+  snapshot, shared by all pages and taken once a second (once in five seconds after no page asked for ten): a sequence number, monotonic and wall times,
   age and a stale mark, session, recording, comparison, commands, and the history after `after`. The
   server keeps 300 snapshots and 512 records; one answer holds at most 60 and 100.
 - `POST /api/studio/v1/action`, the same two credentials and same-origin Origin,
@@ -211,7 +211,8 @@ generation; Studio does not silently relabel old events as new-generation eviden
 
 The browser retains at most300snapshots, 2,000records, 256events and16output cards, has one outstanding
 request,1second scheduled poll (0.25second while a command or playback runs, 5seconds in a
-hidden tab) and6second abort deadline. Failed requests retain
+hidden tab) and6second abort deadline. It asks for records only while the Protocol inspector is
+open, and for the larger status answer when a list can have changed, else every fifth poll. Failed requests retain
 last observations with stale/error presentation and disable unsafe controls. Refresh
 requires authentication; pagehide clears secrets and back-cache restoration locks
 the view. Expiry handles disconnected pages; unload does not promise synchronous

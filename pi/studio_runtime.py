@@ -10,6 +10,7 @@ what a recording lost. A value that does not exist is None with a reason, never 
 from collections import deque
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from itertools import islice
 from pathlib import Path
 import os
 import secrets
@@ -31,7 +32,8 @@ PERIOD = 1.0
 STALE_PERIODS = 3
 HISTORY, HISTORY_PAGE = 300, 60
 RECORDS, RECORDS_PAGE = 512, 100
-READ_LIMIT = 256
+READ_LIMIT = 128
+IDLE_AFTER, IDLE_PERIODS = 10, 5  # Without a page for 10 periods, one reading in 5 periods is enough.
 COMMANDS, PROBLEMS = 16, 64
 OPEN_TIMEOUT = CLOSE_TIMEOUT = 5.0
 FILE_LIMIT_MIB = 256
@@ -141,6 +143,7 @@ class StudioRuntime:
         self.on_recording = on_recording
         self.period = period
         self._period_ns = int(period * 1e9)
+        self._asked_ns = clock()  # When a page last asked.
         self._factory = client_factory
         self._clock = clock
         self._lock = threading.Lock()
@@ -466,11 +469,17 @@ class StudioRuntime:
         due = time.monotonic()
         while not self._stop.wait(max(0, due - time.monotonic())):
             self.sample()
-            due = max(due + self.period, time.monotonic())
+            idle = self._clock() - self._asked_ns > IDLE_AFTER * self._period_ns
+            due = max(due + self.period * (IDLE_PERIODS if idle else 1), time.monotonic())
 
-    def sample(self):
-        """Take one reading. A failure of the client becomes an unavailable value, not a stop."""
-        with self._reading:
+    def sample(self, wait=True):
+        """Take one reading. A failure of the client becomes an unavailable value, not a stop.
+
+        A page does not wait for a reading that another thread has begun: that one may be stuck.
+        """
+        if not self._reading.acquire(blocking=wait):
+            return
+        try:
             with self._lock:
                 session = self._session
             raw, rows, reason = None, [], 'no_session'
@@ -489,6 +498,8 @@ class StudioRuntime:
                         self._problem('records', error_code(error))
             cpu, resident = process_resources()
             self._publish(session, raw, rows, reason, self._clock(), cpu, resident)
+        finally:
+            self._reading.release()
 
     def _publish(self, session, raw, rows, reason, now, cpu, resident):
         epoch = ((raw or {}).get('epochs') or {}).get('current') or {}
@@ -545,20 +556,31 @@ class StudioRuntime:
                     request_started_ns=str(row.request_started_ns), received_ns=str(row.received_ns),
                     classified_ns=str(row.classified_ns), generation=row.generation)
 
-    def view(self, after=0, records=0):
-        """One bounded, detached answer for a page. Reading it changes nothing for other pages."""
-        for value in (after, records):
+    def _after(self, number):
+        """The newest records above a number, at most one page. The caller holds the lock."""
+        wanted = min(RECORDS_PAGE, len(self._records), max(0, self._recorded - number))
+        return list(islice(reversed(self._records), wanted))[::-1]
+
+    def view(self, after=0, records: int | None = 0):
+        """One bounded, detached answer for a page. Reading it changes nothing for other pages.
+
+        `records` is the last record that the page has. None means that it wants no records now.
+        """
+        for value in (after, 0 if records is None else records):
             if type(value) is not int or not 0 <= value < 1 << 53:
                 raise StudioError('invalid_cursor')
         with self._lock:
-            due = not self._threads and (not self._points or
-                                         self._clock() - self._points[-1].taken_ns >= self._period_ns)
+            # The sampler takes the readings. Without it, or while it is slow because no page
+            # asked for some time, the first page to ask gets a new one.
+            self._asked_ns = now = self._clock()
+            due = not self._points or now - self._points[-1].taken_ns >= self._period_ns * (
+                2 if self._threads else 1)
         if due:
-            self.sample()
+            self.sample(wait=not self._threads)
         with self._lock:
             points = [point for point in self._points if point.number > after]
             oldest = self._points[0].number if self._points else 1
-            rows = [item for item in self._records if item[0] > records] if records < self._recorded else []
+            rows = [] if records is None else self._after(records)
             newest, recorded = self._number, self._recorded
             taken = self._points[-1].taken_ns if self._points else None
             latest = self._latest
@@ -566,7 +588,6 @@ class StudioRuntime:
             commands = [command.public() for command in self._commands]
             problems, problem_count = list(self._problems), self._problem_count
             experiment = self._experiment
-        rows = rows[-RECORDS_PAGE:]
         page = points[:HISTORY_PAGE]
         age = None if taken is None else max(0, self._clock() - taken)
         history = [dict(number=point.number, taken_ns=str(point.taken_ns), session=point.key,

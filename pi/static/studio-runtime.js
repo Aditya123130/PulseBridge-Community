@@ -4,16 +4,16 @@ import * as plots from "/studio-plots.js";
 import * as table from "/studio-table.js";
 
 const HISTORY = 300;
-export const model = {view: null, points: [], after: 0, records: 0, boot: "", behind: 0, frozen: null, record: null, missed: 0};
+export const model = {view: null, points: [], after: 0, records: 0, boot: "", behind: 0, unread: 0, reading: false, frozen: null, record: null, missed: 0};
 
 export function reset() {
-  Object.assign(model, {view: null, points: [], after: 0, records: 0, boot: "", behind: 0, frozen: null, record: null, missed: 0});
+  Object.assign(model, {view: null, points: [], after: 0, records: 0, boot: "", behind: 0, unread: 0, reading: false, frozen: null, record: null, missed: 0});
   table.clear();
   plots.forget();
 }
 
-/** Take one answer in. Returns true if the server has more history to give at once. */
-export function accept(view) {
+/** Take one answer in. `rows` tells whether records were asked for. Returns true if the server has more history. */
+export function accept(view, rows) {
   if (!view || view.schema_version !== 1 || !Array.isArray(view.history) || !Array.isArray(view.records) || !view.session) throw new Error("invalid_response");
   if (model.boot !== view.boot) {  // Another server process: its numbers start again.
     if (model.boot) reset();
@@ -26,10 +26,13 @@ export function accept(view) {
   const points = view.history.map(point => ({...point, at: Number(BigInt(point.taken_ns) / 1000000n), key: point.session}));
   if (points.length) model.after = points[points.length - 1].number;
   model.points = model.points.concat(points).slice(-HISTORY);
-  model.behind += view.records_lost;
+  if (rows) {
+    model[model.reading ? "behind" : "unread"] += view.records_lost;  // Records that nobody wanted to see are not a delay.
+    model.records = view.records_total;
+    table.add(view.records, model.unread);
+  }
+  model.reading = rows;
   model.missed += view.history_lost;
-  model.records = view.records_total;
-  table.add(view.records);
   model.view = view;
   return view.history_more;
 }

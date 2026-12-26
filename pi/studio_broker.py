@@ -417,7 +417,7 @@ class StudioBroker:
         finally:
             self._end(token, owner)
 
-    def runtime_view(self, token, after=0, records=0):
+    def runtime_view(self, token, after=0, records: int | None = 0):
         """The session snapshot for one page. While it plays a replay, this also moves it on."""
         owner = self._begin(token)
         try:
