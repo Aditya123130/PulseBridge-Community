@@ -51,6 +51,11 @@ class FakeCapture:
     wake_counters = progress
 
 
+def recorded(view):
+    """Records the recording took. The session total also counts those that came before it started."""
+    return ((view['recording'].get('detail') or {}).get('progress') or {}).get('admitted') or 0
+
+
 class FakeClient:
     """A client whose every answer the test decides."""
 
@@ -155,9 +160,10 @@ class SessionControlTests(RuntimeCase):
                 self.assertEqual(self.run_command(runtime, 'record_start', engine='python' if engine == 'python'
                                                   else 'auto', fsync=True), 'accepted')
                 deadline = time.monotonic() + 10
-                while runtime.view()['records_total'] < 40 and time.monotonic() < deadline:
+                view = runtime.view()  # A rate needs two readings.
+                while (recorded(view) < 40 or not view['history'][-1]['rate']) and time.monotonic() < deadline:
                     time.sleep(.02)
-                view = runtime.view()
+                    view = runtime.view()
                 self.assertEqual((view['mode'], view['session']['state'], view['session']['engine']),
                                  ('simulation', 'open', engine))
                 self.assertEqual((view['recording']['state'], view['recording']['engine']), ('recording', engine))
@@ -169,6 +175,7 @@ class SessionControlTests(RuntimeCase):
                 summary = CaptureReader(self.root / recording['name']).verify()
                 progress = recording['detail']['progress']
                 self.assertEqual((summary.records, progress['durable']), (progress['written'], progress['written']))
+                self.assertEqual((progress['offered'], progress['failed'], progress['discarded']), (progress['written'], 0, 0))
                 self.assertGreaterEqual(summary.records, 40)
                 self.assertEqual(self.run_command(runtime, 'disconnect'), 'accepted')
                 self.assertEqual((runtime.view()['mode'], runtime.view()['session']['state']), ('none', 'closed'))
@@ -422,7 +429,9 @@ class RecordingTests(RuntimeCase):
         runtime = self.runtime()
         self.run_command(runtime, 'connect')
         self.run_command(runtime, 'record_start')
-        time.sleep(.1)
+        deadline = time.monotonic() + 10
+        while not recorded(runtime.view()) and time.monotonic() < deadline:
+            time.sleep(.01)
         self.assertTrue(runtime.close(10))
         name = runtime.view()['recording']['name']
         self.assertGreater(CaptureReader(self.root / name).verify().records, 0)

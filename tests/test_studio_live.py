@@ -102,6 +102,7 @@ class OwnSessionTests(BrokerCase):
     @unittest.skipUnless(session_engines()['native'], 'native runtime not built')
     def test_a_device_that_vanishes_is_shown_and_its_recording_stays_readable(self):
         from tests.test_serial_native import Device
+        from tests.test_studio_runtime import recorded
         for engine in ('python', 'native'):
             with self.subTest(engine=engine), Device() as device:
                 self.runtime = StudioRuntime(self.root, period=.05, launch=dict(
@@ -112,7 +113,7 @@ class OwnSessionTests(BrokerCase):
                 self.done('connect')
                 self.done('record_start')
                 deadline = time.monotonic() + 15
-                while broker.runtime_view(self.page)['records_total'] < 50:
+                while recorded(broker.runtime_view(self.page)) < 50:
                     self.assertLess(time.monotonic(), deadline)
                     time.sleep(.01)
                 device.__exit__(None, None, None)
