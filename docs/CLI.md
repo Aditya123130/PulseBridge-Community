@@ -43,6 +43,8 @@ Acquisition is foreground and always bounded by `--seconds` (default 10, positiv
 
 New file exports may accept `--durable` to request actual fsync. A successful receipt means the documented write/close condition completed, and `synced` reports actual requested sync. It does not guarantee power-loss reliability. Existing destinations, input/output aliases and unsupported secure-directory platforms reject. The shared export implementation documents filesystem visibility/partial-write assumptions in the evidence guide.
 
+The C++ program `pulsebridge-runtime` is a separate program with its own options. The native wheel contains it; `python -m pulsebridge.native_sdk` prints its path. See the [standalone runtime guide](V85_A1_STANDALONE_RUNTIME_GUIDE.md).
+
 ## Exit and cancellation contract
 
 | Code | New research command outcome |

@@ -49,7 +49,7 @@ builds it. The pure Python package has none, and `engine="native"` is refused th
 | | `python` | `native` |
 |---|---|---|
 | Linux x86-64 | Yes | Yes, with the native wheel |
-| Linux ARM64 | Yes | Intended; not tested yet |
+| Linux ARM64 | Yes | Yes, with the native wheel. Tested on hosted machines, not on a Raspberry Pi |
 | Windows, macOS | Yes | No |
 | Protocol 3, profiles `demo`, `fast`, `turbo` | Yes | Yes |
 | Profile `compat` (text), custom transports | Yes | No |
