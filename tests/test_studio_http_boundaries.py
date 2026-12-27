@@ -36,6 +36,46 @@ class StudioHttpBoundaryTests(StudioHttpTests):
             self.assertIn(b'"ok":false',client.recv(4096))
         self.assert_error(self.raw('POST','/api/studio/v1/session',b'{}',headers=[('Content-Type','application/json')]),400)
 
+    def wire(self,data,*,end=False):
+        with socket.create_connection(('127.0.0.1',self.server.server_port),timeout=4) as client:
+            client.sendall(data)
+            if end:client.shutdown(socket.SHUT_WR)
+            answer=b''
+            while part:=client.recv(65536):answer+=part
+        return answer
+
+    def test_a_malformed_head_is_refused_and_never_guessed(self):
+        host=f'Host: {self.host}\r\n'.encode();calls=len(self.broker.calls)
+        for line in (b'GET / HTTP/1.0 \r\n',b' GET / HTTP/1.0\r\n',b'GET  / HTTP/1.0\r\n',b'GET /\r\n',b'GET / HTTP/1\r\n',
+                     b'GET / http/1.0\r\n',b'GET /\x00 HTTP/1.0\r\n',b'GET /\xc3\xa9 HTTP/1.0\r\n',b'GET / HTTP/1.0\rX: y\r\n',
+                     b'GET /\t HTTP/1.0\r\n',b'\r\n',b'GET / HTTP/1.10\r\n'):
+            self.assertIn(b' 400 ',self.wire(line+host+b'\r\n').split(b'\r\n')[0],line)
+        self.assertIn(b' 505 ',self.wire(b'GET / HTTP/2.0\r\n'+host+b'\r\n').split(b'\r\n')[0])
+        for field in (b'No colon\r\n',b'Origin : x\r\n',b' folded: x\r\n',b'X: a\r\n b\r\n',b': x\r\n',b'X\x00Y: z\r\n',b'X: a\x00\r\n',
+                      b'X: a\rOrigin: http://evil.example\r\n',b'X\xe9: y\r\n',b'X: \x7f\r\n',b'\r\r\n'):
+            for order in (host+field,field+host):
+                answer=self.wire(b'GET / HTTP/1.0\r\n'+order+b'\r\n')
+                self.assertIn(b' 400 ',answer.split(b'\r\n')[0],field)
+                self.assertIn(b'"malformed_request"',answer)
+        self.assertIn(b' 400 ',self.wire(b'GET / HTTP/1.0\r\n'+host,end=True).split(b'\r\n')[0])  # No end of the head.
+        self.assertEqual(len(self.broker.calls),calls)
+
+    def test_a_correct_head_is_read_in_every_allowed_form(self):
+        host=self.host.encode()
+        for head in (b'GET / HTTP/1.0\r\nHost: '+host+b'\r\n\r\n',b'GET / HTTP/1.1\r\nhOST:'+host+b'\r\nX: \r\nY:\ta\tb \xe9\r\n\r\n',
+                     b'GET / HTTP/1.0\nHost: \t '+host+b'\n\n'):
+            self.assertTrue(self.wire(head).startswith(b'HTTP/1.0 200 OK\r\n'),head)
+        for name in (b'host',b'HOST'):  # A second one in other letters is still a second one.
+            self.assertIn(b'"duplicate_header"',self.wire(b'GET / HTTP/1.0\r\nHost: '+host+b'\r\n'+name+b': '+host+b'\r\n\r\n'))
+        self.assertIn(b'"host_rejected"',self.wire(b'GET / HTTP/1.0\r\nHost: '+host+b' \r\n\r\n'))
+
+    def test_the_head_stays_bounded(self):
+        start=f'GET / HTTP/1.0\r\nHost: {self.host}\r\n'.encode()
+        self.assertIn(b' 200 ',self.wire(start+b'X: y\r\n'*31+b'\r\n')[:20])
+        self.assertIn(b' 431 ',self.wire(start+b'X: y\r\n'*40+b'\r\n')[:20])
+        self.assertIn(b' 431 ',self.wire(start+b'X: '+b'y'*4096)[:20])
+        self.assertIn(b' 414 ',self.wire(b'GET /'+b'y'*4096)[:20])
+
     def test_incomplete_post_is_rejected_when_peer_closes_write_side(self):
         with socket.create_connection(('127.0.0.1',self.server.server_port),timeout=2) as client:
             wire=f'POST /api/studio/v1/session HTTP/1.0\r\nHost: {self.host}\r\nOrigin: {self.origin}\r\nAuthorization: Bearer operator-secret-0123456789abcdef0123456789\r\nContent-Type: application/json\r\nContent-Length: 10\r\n\r\n{{'.encode()

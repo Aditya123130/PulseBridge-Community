@@ -1,7 +1,6 @@
 """Bounded, authenticated loopback HTTP boundary for PulseBridge Studio."""
 
 from collections.abc import Mapping
-from http.server import BaseHTTPRequestHandler
 import hmac
 import json
 import math
@@ -46,6 +45,11 @@ _ACTIONS = frozenset(
         "cancel_command",
     )
 )
+# RFC 9112: a method, one space, a target without spaces, one space, the version.
+_REQUEST_LINE = re.compile(rb"([A-Za-z]{1,16}) ([\x21-\x7e]+) HTTP/1\.[0-9]\r?\n")
+_VERSION = re.compile(rb" HTTP/([0-9]{1,4})\.[0-9]{1,4}\r?\n\Z")
+# No folded line, no space before the colon and no control character but the tab.
+_FIELD = re.compile(rb"([!#$%&'*+.^_`|~0-9A-Za-z-]+):[ \t]*([^\x00-\x08\x0a-\x1f\x7f]*?)\r?\n")
 _STATIC = {
     "/": ("studio.html", "text/html"),
     "/studio": ("studio.html", "text/html"),
@@ -164,8 +168,20 @@ class StudioServer(DashboardServer):
         pass
 
 
+class _Headers(dict[str, list[str]]):
+    """The fields of one request under their names in small letters, with every value."""
+
+    def all(self, name: str) -> list[str]:
+        return self.get(name.lower(), [])
+
+    def first(self, name: str) -> str | None:
+        values = self.get(name.lower())
+        return values[0] if values else None
+
+
 class StudioHandler(LimitedRequestHandler):
     server: StudioServer
+    headers = _Headers()  # Until a request line was read.
 
     def log_message(self, format: str, *args: object) -> None:
         pass
@@ -185,8 +201,7 @@ class StudioHandler(LimitedRequestHandler):
         self.wfile.write(head if self.command == "HEAD" else head + payload)
 
     def _error(self, status: int, code: str) -> None:
-        headers = getattr(self, "headers", None)
-        scoped = headers.get("X-Studio-Session", "") if headers is not None else ""
+        scoped = self.headers.first("X-Studio-Session") or ""
         if (
             not isinstance(code, str)
             or re.fullmatch(r"[a-z][a-z0-9_]{0,63}", code) is None
@@ -213,13 +228,23 @@ class StudioHandler(LimitedRequestHandler):
         self._error(code, "malformed_request")
 
     def parse_request(self) -> bool:
-        # Deliberately bypass legacy GET-only body's policy while reusing its bounded IO.
-        if not BaseHTTPRequestHandler.parse_request(self):
-            return False
+        # Not the general parser of the standard library: that one is for e-mail, guesses what a
+        # malformed header means and takes longer than the answer. This one refuses it.
+        # The reader still bounds the lines, the bytes and the time.
         self.close_connection = True
-        if self.request_version == "HTTP/0.9":
-            self._error(400, "malformed_request")
+        self.headers = headers = _Headers()
+        line = _REQUEST_LINE.fullmatch(self.raw_requestline)
+        if line is None:
+            version = _VERSION.search(self.raw_requestline)
+            self._error(505 if version and int(version[1]) >= 2 else 400, "malformed_request")
             return False
+        self.command, self.path = line[1].decode("ascii"), line[2].decode("ascii")
+        while (raw := self.rfile.readline()) not in (b"\r\n", b"\n"):
+            part = _FIELD.fullmatch(raw)
+            if part is None:  # Also a connection that ended before the empty line.
+                self._error(400, "malformed_request")
+                return False
+            headers.setdefault(part[1].decode("ascii").lower(), []).append(part[2].decode("latin-1"))
         for field in (
             "Host",
             "Origin",
@@ -228,23 +253,23 @@ class StudioHandler(LimitedRequestHandler):
             "Content-Length",
             "Content-Type",
         ):
-            if len(self.headers.get_all(field, [])) > 1:
+            if len(headers.all(field)) > 1:
                 self._error(400, "duplicate_header")
                 return False
-        if self.headers.get_all("Transfer-Encoding", []):
+        if headers.all("Transfer-Encoding"):
             self._error(400, "unsupported_transfer_encoding")
             return False
-        if self.headers.get("Host") != "127.0.0.1:" + str(self.server.server_port):
+        if headers.first("Host") != "127.0.0.1:" + str(self.server.server_port):
             self._error(403, "host_rejected")
             return False
-        origin = self.headers.get("Origin")
+        origin = headers.first("Origin")
         if origin is not None and origin != self.server.base_url:
             self._error(403, "origin_rejected")
             return False
         if self.command == "POST" and origin is None:
             self._error(403, "origin_required")
             return False
-        length = self.headers.get("Content-Length")
+        length = headers.first("Content-Length")
         if length is not None and re.fullmatch(r"0|[1-9][0-9]{0,5}", length) is None:
             self._error(400, "invalid_content_length")
             return False
@@ -261,19 +286,19 @@ class StudioHandler(LimitedRequestHandler):
         return True
 
     def _authorized(self, scoped: bool) -> str | None:
-        supplied = self.headers.get("Authorization", "").encode("utf-8")
+        supplied = (self.headers.first("Authorization") or "").encode("utf-8")
         expected = ("Bearer " + self.server._operator_token).encode("ascii")
         if not hmac.compare_digest(supplied, expected):
             self._error(401, "authorization_required")
             return None
-        session = self.headers.get("X-Studio-Session", "")
+        session = self.headers.first("X-Studio-Session") or ""
         if scoped and (not session or len(session) > 256):
             self._error(401, "session_required")
             return None
         return session
 
     def _body(self) -> dict[str, object]:
-        content_type = self.headers.get("Content-Type", "").lower().replace(" ", "")
+        content_type = (self.headers.first("Content-Type") or "").lower().replace(" ", "")
         if content_type not in ("application/json", "application/json;charset=utf-8"):
             raise StudioError("json_required", 415)
         reader = self.rfile
