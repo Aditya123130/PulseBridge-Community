@@ -32,7 +32,7 @@ for old, new in RENAMED.items():
 
 
 # Calls the check program replaces (tests/native/capture_engine_check.cpp); every build of it wraps all of them.
-WRAPPED_CALLS = ('write', 'fsync', 'close', 'pthread_create', 'pthread_join', 'pthread_mutex_lock')
+WRAPPED_CALLS = ('write', 'fsync', 'close', 'mmap', 'munmap', 'pthread_create', 'pthread_join', 'pthread_mutex_lock')
 
 def builder():
     spec = importlib.util.spec_from_file_location('pulsebridge_native_build', ROOT / 'native/build.py')

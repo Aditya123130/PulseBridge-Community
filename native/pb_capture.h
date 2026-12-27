@@ -128,13 +128,27 @@ int pb_engine_destroy(pb_engine *engine) PB_NOEXCEPT;
 /* Writer wake policy (V8.5). Additive to ABI 2: a host detects these symbols
  * and passes the size of the struct it was compiled with.
  *
- * IMMEDIATE wakes a waiting writer for every admitted record. It is the V8.4
- * behaviour and the default until pb_engine_set_wake is called. BATCH wakes
- * the writer once max_batch records are queued. ADAPTIVE sizes the batch from
- * an EWMA of admission gaps (weight 1/16): the records expected in half the
- * budget, at least 1 and at most max_batch. The size changes only after 32
- * admissions and by at least a quarter, except that it drops to 1 at once when
- * the rate falls below one record per budget.
+ * IMMEDIATE wakes a waiting writer for every admitted record, as V8.4 did.
+ * BATCH wakes the writer once max_batch records are queued. Until
+ * pb_engine_set_wake is called the policy is BATCH with 16 records and a budget
+ * of 2 ms, or the flush interval if that is shorter. ADAPTIVE sizes the batch from
+ * an EWMA of admission gaps (weight 1/64): about the records expected in half
+ * the budget, at least 1 and at most max_batch. The size changes only after 32
+ * admissions, with hysteresis (up at 1.5 times, down at two thirds, each with
+ * half a record of margin) and at most doubling or halving, except that an idle
+ * gap (at least the budget and 16 times the average) drops it to 1 at once, and
+ * the size held before an isolated idle gap is restored after 32 admissions if
+ * the rate still supports it (V8.5 A4 corrective, A4-F1).
+ *
+ * IMMEDIATE_COLOCATED (V8.5 A4) wakes the writer for every admitted record,
+ * exactly as IMMEDIATE, and also places it: before each wait the writer moves to
+ * the CPU on which the last record was admitted, if that CPU is in the writer's
+ * own CPU set, at most once per 10 ms, and the producer notifies it after
+ * releasing the engine's lock. A notify then wakes a thread on the producer's own
+ * CPU instead of interrupting another one. The writer shares that CPU with the
+ * producer and does not migrate while it waits, so on a busy CPU it is delayed by
+ * the OS scheduler like any thread. Under any other policy it gets its own CPU set
+ * back. Native engine only; it is not the default.
  *
  * After taking two or more records the writer keeps a deadline one budget
  * ahead, so the records that follow need no notify. Under every policy a
@@ -146,7 +160,7 @@ int pb_engine_destroy(pb_engine *engine) PB_NOEXCEPT;
  * (IMMEDIATE, when the writer keeps up) to at most the budget plus the flush
  * interval; budget_ns may not exceed the flush interval. Admission, ordering,
  * accounting, flushing, sync and the file format are unchanged. */
-enum { PB_WAKE_IMMEDIATE = 0, PB_WAKE_BATCH = 1, PB_WAKE_ADAPTIVE = 2 };
+enum { PB_WAKE_IMMEDIATE = 0, PB_WAKE_BATCH = 1, PB_WAKE_ADAPTIVE = 2, PB_WAKE_IMMEDIATE_COLOCATED = 3 };
 
 typedef struct {
     uint32_t policy;    /* PB_WAKE_* */

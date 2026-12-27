@@ -37,11 +37,17 @@ def _duration(name, value, upper):
         raise ValueError(f"{name} must be positive, finite and at most {upper}")
 
 
-WAKE_POLICIES = ('immediate', 'batch', 'adaptive')
-# Writer wake defaults per engine (owner decision O2, option B). The Python engine shares
-# one interpreter lock with acquisition, so a wake per record costs more than the write;
-# it batches by default. The native engine keeps the V8.4 behaviour.
-ENGINE_WAKE_DEFAULTS = {'python': ('batch', 64, .010), 'native': ('immediate', 16, .002)}
+# A policy's index is its pb_wake_policy value in native/pb_capture.h. 'colocated' (V8.5 A4,
+# PB_WAKE_IMMEDIATE_COLOCATED) is native only: the Python engine refuses it rather than
+# substituting another policy.
+WAKE_POLICIES = ('immediate', 'batch', 'adaptive', 'colocated')
+_PER_RECORD_POLICIES = ('immediate', 'colocated')  # The budget is unused.
+_NATIVE_ONLY_POLICIES = ('colocated',)
+# Writer wake defaults (owner decision of 2026-12-24): both engines take batches of 16. Each
+# keeps the budget its batches were measured with. V8.4 behaved as 'immediate'.
+ENGINE_WAKE_DEFAULTS = {'python': ('batch', 16, .010), 'native': ('batch', 16, .002)}
+# The adaptive policy's maximum batch, where it is not the engine's default batch.
+_ADAPTIVE_RECORDS = {'python': 64}
 
 # Capture stage timing (V8.5 M11), as pb_stage_stats in native/pb_capture.h.
 STAGE_NAMES = ('queue_wait', 'write', 'flush')
@@ -123,7 +129,7 @@ class CaptureConfig:
         # A held record waits up to the budget, then up to a flush interval in
         # the file buffer; this keeps admission to flush within two intervals.
         # With the policy unset the rule is applied when an engine resolves it.
-        if (self.wake_policy not in (None, 'immediate') and self.wake_budget_s is not None and
+        if (self.wake_policy not in (None, *_PER_RECORD_POLICIES) and self.wake_budget_s is not None and
                 self.wake_budget_s > self.flush_interval_s):
             raise ValueError('wake_budget_s must not exceed flush_interval_s')
 
@@ -134,6 +140,10 @@ class CaptureConfig:
         result is validated again, so an explicit budget above the flush interval
         is refused by an engine whose default policy would use it."""
         policy, records, budget = ENGINE_WAKE_DEFAULTS[engine]
+        if self.wake_policy == 'adaptive':
+            records = _ADAPTIVE_RECORDS.get(engine, records)
+        if engine != 'native' and self.wake_policy in _NATIVE_ONLY_POLICIES:
+            raise ValueError(f'wake_policy {self.wake_policy} requires the native capture engine')
         return replace(self,
                        wake_policy=policy if self.wake_policy is None else self.wake_policy,
                        wake_batch_records=records if self.wake_batch_records is None else self.wake_batch_records,

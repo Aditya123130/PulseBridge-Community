@@ -20,12 +20,12 @@ sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
 import capture_native_fixture as fixture  # noqa: E402
 from pi import CaptureConfig, CaptureReader  # noqa: E402
 from pi import _capture_native as native  # noqa: E402
-from pi.capture import CaptureHandle, _snapshot_from_row  # noqa: E402
+from pi.capture import CaptureHandle, _AdaptiveTarget, _snapshot_from_row  # noqa: E402
 from pi.capture_format import ZERO_HASH, encode_line  # noqa: E402
 from pi.capture_models import ENGINE_WAKE_DEFAULTS, WAKE_POLICIES  # noqa: E402
 
 SID = '12345678-1234-5678-1234-567812345678'
-POLICIES = dict(immediate={}, batch=dict(wake_policy='batch'), adaptive=dict(wake_policy='adaptive'))
+POLICIES = dict(immediate=dict(wake_policy='immediate'), batch=dict(wake_policy='batch'), adaptive=dict(wake_policy='adaptive'))
 
 
 def row(index):
@@ -35,15 +35,45 @@ def row(index):
 
 
 class ConfigTests(unittest.TestCase):
-    def test_defaults_are_per_engine(self):
-        # Owner decision O2 (option B): the Python engine batches by default; the native
-        # engine keeps the V8.4 behaviour. Unset fields resolve when a handle is created.
+    def test_both_engines_take_batches_of_16_by_default(self):
+        # Owner decision of 2026-12-24. Unset fields resolve when a handle is created.
         config = CaptureConfig()
         self.assertEqual((config.wake_policy, config.wake_batch_records, config.wake_budget_s), (None, None, None))
         fields = lambda c: (c.wake_policy, c.wake_batch_records, c.wake_budget_s)  # noqa: E731
-        self.assertEqual(fields(config.for_engine('native')), ('immediate', 16, .002))
-        self.assertEqual(fields(config.for_engine('python')), ('batch', 64, .010))
-        self.assertEqual(WAKE_POLICIES, ('immediate', 'batch', 'adaptive'))
+        self.assertEqual(fields(config.for_engine('native')), ('batch', 16, .002))
+        self.assertEqual(fields(config.for_engine('python')), ('batch', 16, .010))
+        self.assertEqual(WAKE_POLICIES, ('immediate', 'batch', 'adaptive', 'colocated'))
+
+    def test_the_default_change_leaves_explicit_policies_alone(self):
+        """What a configuration names is kept; only the size of an unsized Python batch follows the default."""
+        for options, python, native_ in (
+                (dict(wake_policy='immediate'), ('immediate', 16, .010), ('immediate', 16, .002)),
+                (dict(wake_policy='batch'), ('batch', 16, .010), ('batch', 16, .002)),
+                (dict(wake_policy='adaptive'), ('adaptive', 64, .010), ('adaptive', 16, .002)),
+                (dict(wake_policy='batch', wake_batch_records=64, wake_budget_s=.01),
+                 ('batch', 64, .01), ('batch', 64, .01))):
+            with self.subTest(**options):
+                config = CaptureConfig(**options)
+                self.assertEqual(config.for_engine('python').resolved_wake(), python)
+                self.assertEqual(config.for_engine('native').resolved_wake(), native_)
+
+    def test_colocated_is_an_explicit_native_only_policy(self):
+        """V8.5 A4 (owner-approved): opt-in, value 3, never a default, refused by the Python engine."""
+        self.assertEqual(WAKE_POLICIES.index('colocated'), 3)
+        self.assertNotIn('colocated', [policy for policy, _, _ in ENGINE_WAKE_DEFAULTS.values()])
+        config = CaptureConfig(wake_policy='colocated')
+        self.assertEqual(config.for_engine('native').resolved_wake(), ('colocated', 16, .002))
+        with self.assertRaisesRegex(ValueError, 'requires the native capture engine'):
+            config.for_engine('python')
+        # Like immediate, it takes every record at once, so a budget is unused and not checked.
+        CaptureConfig(wake_policy='colocated', wake_budget_s=.1, flush_interval_s=.05)
+        for bad in ('Colocated', 'immediate_colocated', 3):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                CaptureConfig(wake_policy=bad)
+        with tempfile.TemporaryDirectory() as directory:
+            with self.assertRaises(ValueError):
+                CaptureHandle(Path(directory) / 'x', session_id=SID, generation=3, config=config)
+            self.assertFalse((Path(directory) / 'x').exists())
 
     def test_an_unset_budget_never_exceeds_the_flush_interval(self):
         config = CaptureConfig(flush_interval_s=.001)
@@ -64,11 +94,11 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(CaptureConfig().for_engine('python').resolved_wake(), ENGINE_WAKE_DEFAULTS['python'])
         self.assertEqual(CaptureConfig().for_engine('native').resolved_wake(), ENGINE_WAKE_DEFAULTS['native'])
 
-    def test_a_budget_the_python_default_would_use_is_refused_on_resolution(self):
+    def test_a_budget_the_default_would_use_is_refused_on_resolution(self):
         config = CaptureConfig(wake_budget_s=.1, flush_interval_s=.05)
-        self.assertEqual(config.for_engine('native').wake_policy, 'immediate')
-        with self.assertRaises(ValueError):
-            config.for_engine('python')
+        for engine in ('python', 'native'):
+            with self.subTest(engine=engine), self.assertRaises(ValueError):
+                config.for_engine(engine)
 
     def test_invalid_values_are_refused(self):
         for bad in (dict(wake_policy='fast'), dict(wake_policy=1), dict(wake_batch_records=0),
@@ -98,6 +128,102 @@ class ConfigTests(unittest.TestCase):
                 for bad in ('fast', 'batch:0', 'batch:16:100000', 'batch:1:2:3'):
                     with self.assertRaises(argparse.ArgumentTypeError):
                         parse(bad)
+
+
+class AdaptiveControllerTests(unittest.TestCase):
+    """V8.5 A4 corrective (A4-F1): the adaptive controller alone, on fixed admission times.
+
+    Criteria declared before the candidate was evaluated: at most 4 target changes per
+    10,000 admissions after 512 at a stationary rate; a settled target within [q/2, 2q]
+    for q = budget / 2 / mean gap; an idle gap drops the target to 1 at once; a burst
+    cycle costs at most 2 changes; each other change at most doubles or halves.
+    """
+    MASK = (1 << 64) - 1
+    # Mirrored by adaptive_controller in tests/native/capture_engine_check.cpp.
+    TRACE = ((333_333, 3000, 0), (20_000, 3000, 50_000_000), (20_000, 2000, 0), (80_000, 3000, 0),
+             (2_000_000, 200, 0), (5_000, 1500, 400_000_000), (900_000, 500, 0))
+
+    def gaps(self, mean, count, seed):
+        x = seed
+        for _ in range(count):
+            x = (x * 6364136223846793005 + 1442695040888963407) & self.MASK
+            yield mean * (700 + (x >> 33) % 600) // 1000
+
+    def run_phases(self, phases, budget=2_000_000, maximum=64, seed=0x85):
+        a, now, target, targets, changes = _AdaptiveTarget(budget, maximum), 0, 1, [], []
+        for mean, count, idle in phases:
+            for gap in self.gaps(mean, count, seed + len(targets)):
+                now += gap
+                after = a.observe(now, target)
+                if after != target:
+                    changes.append((len(targets), target, after))
+                target = after
+                targets.append(target)
+            now += idle
+        return a, targets, changes
+
+    def test_the_native_engine_gives_the_same_trace(self):
+        a, now, target, changes, total, index, x = _AdaptiveTarget(2_000_000, 64), 0, 1, 0, 0, 0, 0x85
+        for mean, count, idle in self.TRACE:
+            for _ in range(count):
+                x = (x * 6364136223846793005 + 1442695040888963407) & self.MASK
+                now += mean * (700 + (x >> 33) % 600) // 1000
+                after = a.observe(now, target)
+                changes += after != target
+                target = after
+                index += 1
+                total = (total + target * index) & self.MASK
+            now += idle
+        self.assertEqual((changes, target, a.ewma, total), (24, 2, 895_582, 2_536_190_357))
+
+    def test_a_stationary_rate_settles(self):
+        for budget, maximum in ((2_000_000, 64), (2_000_000, 8), (10_000_000, 64)):
+            for rate in (750, 1500, 2500, 3000, 3750, 5000, 7500, 15000, 60000, 200000):
+                mean = 1_000_000_000 // rate
+                q = budget / 2 / mean
+                with self.subTest(budget=budget, maximum=maximum, rate=rate):
+                    _, targets, changes = self.run_phases([(mean, 20000, 0)], budget, maximum)
+                    self.assertLessEqual(sum(1 for i, _, _ in changes if i >= 512), 7)
+                    low, high = max(1, min(maximum, q / 2)), max(1, min(maximum, 2 * q))
+                    self.assertTrue(low <= targets[-1] <= high or (q < 1.5 and targets[-1] <= 2), targets[-1])
+
+    def test_the_a4_oscillation_case_no_longer_oscillates(self):
+        # A4-F1: 272 changes in 9,000 admissions at 3,000/s with a 2 ms budget.
+        _, _, changes = self.run_phases([(333_333, 9000, 0)])
+        self.assertLessEqual(len(changes), 3)
+
+    def test_steps_reach_the_new_rate_with_few_changes(self):
+        for before, after in ((3000, 12000), (12000, 3000), (20000, 80000), (80000, 20000)):
+            with self.subTest(before=before, after=after):
+                _, targets, changes = self.run_phases([(10**9 // before, 6000, 0), (10**9 // after, 6000, 0)])
+                q = 1_000_000 / (10**9 // after)
+                low, high = max(1, min(64, q / 2)), min(64, 2 * q)
+                reached = next(i for i in range(6000, 12000) if low <= targets[i] <= high)
+                self.assertLessEqual(reached - 6000, 512)
+                self.assertLessEqual(sum(1 for i, _, _ in changes if i >= 6000), 4)
+
+    def test_an_idle_gap_collapses_at_once_and_a_burst_cycle_costs_two_changes(self):
+        _, targets, changes = self.run_phases([(5_000, 1000, 50_000_000)] * 8)
+        for cycle in range(1, 8):
+            self.assertEqual(targets[cycle * 1000], 1)
+            self.assertLessEqual(sum(1 for i, _, _ in changes if cycle * 1000 <= i < (cycle + 1) * 1000), 2)
+        self.assertGreater(max(targets[7500:]), 32)
+
+    def test_a_sustained_low_rate_is_not_restored(self):
+        # Every gap is idle: the first collapses, the rest are a low rate and enter the EWMA.
+        _, targets, _ = self.run_phases([(5_000, 2000, 0), (40_000_000, 100, 0)])
+        self.assertEqual(set(targets[2000:]), {1})
+
+    def test_each_change_is_bounded_except_collapse_and_restore(self):
+        _, _, changes = self.run_phases([(2_000_000, 3000, 0), (5_000, 3000, 0)])
+        self.assertTrue(changes)
+        for _, before, after in changes:
+            self.assertTrue(before / 2 <= after <= before * 2 or after == 1, (before, after))
+
+    def test_the_dwell_applies_to_growth_and_reduction(self):
+        _, _, changes = self.run_phases([(5_000, 3000, 0), (300_000, 3000, 0), (5_000, 3000, 0)])
+        indexes = [i for i, _, _ in changes]
+        self.assertTrue(all(b - a >= 32 for a, b in zip(indexes, indexes[1:])), indexes)
 
 
 # The lifecycle record queued at creation may be held for the whole budget, so a test
@@ -150,6 +276,28 @@ class WakeContract:
     # with an unpaced producer, so tests that offer without pacing use the
     # largest queue; overload itself is tested in test_capture_resource_faults.
     LARGE = dict(max_pending_records=65536, max_pending_bytes=1 << 28)
+
+    def test_a_capture_runs_the_policy_it_was_given_and_no_other(self):
+        """The approved default without a policy; every explicit one from start to stop."""
+        cases = {'default': ({}, 'batch', 16), 'immediate': (dict(wake_policy='immediate'), 'immediate', 1),
+                 'batch:16': (dict(wake_policy='batch', wake_batch_records=16), 'batch', 16),
+                 'batch:64': (dict(wake_policy='batch', wake_batch_records=64, wake_budget_s=.01), 'batch', 64)}
+        if self.NATIVE:
+            cases['colocated'] = (dict(wake_policy='colocated'), 'colocated', 1)
+        for name, (options, policy, target) in cases.items():
+            with self.subTest(name):
+                handle = self.make(**options)
+                in_force = []
+                for index in range(200):
+                    self.assertTrue(self.offer(handle, index))
+                    if index % 50 == 0:
+                        time.sleep(.002)
+                        in_force.append(handle.wake_counters())
+                self.assertTrue(handle.stop(timeout=10).complete)
+                in_force.append(handle.wake_counters())
+                self.assertEqual({(c['policy'], c['target_batch'], c['target_changes']) for c in in_force},
+                                 {(policy, target, 0)})
+                self.assertEqual(self.sample_indexes(self.path), list(range(200)))
 
     def test_every_policy_writes_the_same_file(self):
         """Byte-identical after the per-capture identity and admission times are normalised."""
@@ -226,13 +374,26 @@ class WakeContract:
         """The budget (5 s) is twice the allowed stop time, so a stop that waits for it fails."""
         handle = self.make(wake_policy='batch', wake_batch_records=1000, wake_budget_s=5, flush_interval_s=5)
         self.assertEqual(self.wait_written(handle, 1, HELD_LIFECYCLE_WAIT_S), 1)
-        for index in range(3):
-            self.offer(handle, index)
+        # The writer may still be finishing the first batch and take a new record along (V8.5 A4-F14).
+        # The test proves something only if the writer holds a record when the stop arrives.
+        offered, held, deadline = 0, False, time.monotonic() + 5
+        while not held and time.monotonic() < deadline:
+            before = handle.wake_counters()['held_waits']
+            self.assertTrue(self.offer(handle, offered))
+            offered += 1
+            while not held and handle.status().written <= offered and time.monotonic() < deadline:
+                held = handle.wake_counters()['held_waits'] > before
+                time.sleep(.0005)
+        self.assertTrue(held)
+        for _ in range(2):
+            self.assertTrue(self.offer(handle, offered))
+            offered += 1
+        self.assertGreaterEqual(handle.status().pending, 3)
         started = time.monotonic()
         s = handle.stop(timeout=10)
         self.assertLess(time.monotonic() - started, 2.5)
-        self.assertEqual((s.complete, s.written), (True, 4))
-        self.assertEqual(self.sample_indexes(self.path), [0, 1, 2])
+        self.assertEqual((s.complete, s.written), (True, offered + 1))
+        self.assertEqual(self.sample_indexes(self.path), list(range(offered)))
 
     def test_cancel_during_a_partial_batch_accounts_for_every_record(self):
         for policy in ('batch', 'adaptive'):
@@ -343,11 +504,15 @@ class WakeContract:
 
 
 class PythonWakeTests(WakeContract, unittest.TestCase):
+    NATIVE = False
+
     def create(self, path, config):
         return CaptureHandle(path, session_id=SID, generation=3, config=config)
 
 
 class NativeWakeTests(WakeContract, unittest.TestCase):
+    NATIVE = True
+
     @classmethod
     def setUpClass(cls):
         cls.library = fixture.library()
@@ -361,7 +526,10 @@ class NativeWakeTests(WakeContract, unittest.TestCase):
         good = native._WakeConfig(1, 16, 1_000_000)
         size = ctypes.sizeof(good)
         self.assertEqual(library.set_wake(engine, ctypes.byref(good), size), 0)
-        for bad in (native._WakeConfig(3, 16, 1), native._WakeConfig(1, 0, 1), native._WakeConfig(1, 65537, 1),
+        colocated = native._WakeConfig(3, 1, 1)  # V8.5 A4: PB_WAKE_IMMEDIATE_COLOCATED.
+        self.assertEqual(library.set_wake(engine, ctypes.byref(colocated), size), 0)
+        self.assertEqual(library.set_wake(engine, ctypes.byref(good), size), 0)
+        for bad in (native._WakeConfig(4, 16, 1), native._WakeConfig(1, 0, 1), native._WakeConfig(1, 65537, 1),
                     native._WakeConfig(1, 16, 0), native._WakeConfig(1, 16, 50_000_001)):
             self.assertEqual(library.set_wake(engine, ctypes.byref(bad), size), 22)
         self.assertEqual(library.set_wake(engine, ctypes.byref(good), size - 1), 22)

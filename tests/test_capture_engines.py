@@ -63,7 +63,7 @@ def expected(value, kind):
 class EngineContract:
     """Mixed into one TestCase per engine and writer wake policy."""
     # Wake policy for every handle that make() builds: empty keeps the engine's default
-    # (Python: batch:64:10ms, native: immediate; owner decision O2).
+    # (batch of 16; Python 10 ms, native 2 ms; owner decision of 2026-12-24).
     WAKE: dict = {}
 
     def create(self, path, **options):
@@ -241,6 +241,24 @@ class EngineContract:
             delays.append(time.monotonic() - started)
         # Generous to scheduling, yet below the 0.3 s of hold plus a full interval.
         self.assertLess(sorted(delays)[2], .27)
+
+    def test_a_batch_taken_after_the_flush_deadline_is_flushed_whole(self):
+        """V8.5 A4-F8: the flush must not stop at the first record and restart the interval."""
+        interval, records = 1.0, 8
+        handle = self.make(**dict(dict(flush_interval_s=interval), wake_policy='batch', wake_batch_records=records,
+                                  wake_budget_s=interval))
+        lines = lambda: self.path.read_bytes().count(b'\n')  # noqa: E731
+        deadline = time.monotonic() + 10
+        while lines() < 2 and time.monotonic() < deadline:
+            time.sleep(.01)
+        time.sleep(interval * 1.1)  # The next record's flush is already due.
+        for i in range(records):
+            self.assertTrue(self.offer(handle, row(i)))
+        started = time.monotonic()
+        while lines() < records + 2 and time.monotonic() - started < 5:
+            time.sleep(.005)
+        self.assertLess(time.monotonic() - started, interval / 2)
+        self.assertTrue(handle.stop(timeout=10).complete)
 
     def test_every_small_queue_limit_makes_progress(self):
         for limit in (1, 2, 3, 4, 8):
@@ -814,6 +832,39 @@ class PythonEngineTests(EngineContract, unittest.TestCase):
     def writer_task(self):
         return self.latest._thread.native_id
 
+    def test_a_flush_deadline_at_any_position_of_a_batch_flushes_the_batch(self):
+        """V8.5 A4-F8 with a controlled clock: it passes the deadline while one chosen record is written."""
+        records, interval = 6, 30
+        for position in range(records):
+            with self.subTest(position=position):
+                skew = [0]
+                clock = types.SimpleNamespace(monotonic=lambda: time.monotonic() + skew[0],
+                                              monotonic_ns=lambda: time.monotonic_ns() + skew[0] * 10**9,
+                                              get_clock_info=time.get_clock_info)
+                path = Path(self.directory.name) / f'deadline-{position}'
+                with patch.object(capture, 'time', clock):
+                    handle = self.create(path, session_id=SID, generation=3, config=CaptureConfig(
+                        flush_interval_s=interval, wake_policy='batch', wake_batch_records=records,
+                        wake_budget_s=interval).for_engine('python'))
+                    line, seen = handle._line, []
+
+                    def late(body):
+                        if body['kind'] == 'sample':
+                            if len(seen) == position:
+                                skew[0] += interval + 1
+                            seen.append(body['seq'])
+                        return line(body)
+                    handle._line = late
+                    for i in range(records):
+                        self.assertTrue(self.offer(handle, row(i)))
+                    deadline = time.monotonic() + 5
+                    while path.read_bytes().count(b'\n') < records + 2 and time.monotonic() < deadline:
+                        time.sleep(.005)
+                    visible = path.read_bytes().count(b'\n')
+                    self.assertTrue(handle.stop(timeout=10).complete)
+                self.assertEqual(visible, records + 2)
+                self.assertEqual(seen, list(range(2, records + 2)))
+
 
     def test_a_finished_writer_is_not_timed_out(self):
         """A deadline that ends while the finished writer is still returning is no timeout."""
@@ -984,12 +1035,14 @@ class NativeEngineTests(EngineContract, unittest.TestCase):
 
 
 BATCH = dict(wake_policy='batch', wake_batch_records=16, wake_budget_s=.002)
+BATCH_64 = dict(wake_policy='batch', wake_batch_records=64, wake_budget_s=.01)
 IMMEDIATE = dict(wake_policy='immediate', wake_batch_records=16, wake_budget_s=.002)
 ADAPTIVE = dict(wake_policy='adaptive', wake_batch_records=64, wake_budget_s=.002)
+COLOCATED = dict(wake_policy='colocated', wake_batch_records=16, wake_budget_s=.002)
 
 
 class PythonImmediateEngineTests(PythonEngineTests):
-    """The Python engine's V8.4 behaviour, now opt-in (its default batches; O2)."""
+    """The Python engine's V8.4 behaviour, now opt-in."""
     WAKE = IMMEDIATE
 
 
@@ -998,16 +1051,35 @@ class PythonBatchEngineTests(PythonEngineTests):
     WAKE = BATCH
 
 
+class PythonBatch64EngineTests(PythonEngineTests):
+    """The Python default before the owner decision of 2026-12-24, still supported."""
+    WAKE = BATCH_64
+
+
 class PythonAdaptiveEngineTests(PythonEngineTests):
     WAKE = ADAPTIVE
+
+
+class NativeImmediateEngineTests(NativeEngineTests):
+    """The native default before the owner decision of 2026-12-24, still supported."""
+    WAKE = IMMEDIATE
 
 
 class NativeBatchEngineTests(NativeEngineTests):
     WAKE = BATCH
 
 
+class NativeBatch64EngineTests(NativeEngineTests):
+    WAKE = BATCH_64
+
+
 class NativeAdaptiveEngineTests(NativeEngineTests):
     WAKE = ADAPTIVE
+
+
+class NativeColocatedEngineTests(NativeEngineTests):
+    """The whole engine contract under the opt-in co-located policy, selected through CaptureConfig (V8.5 A4)."""
+    WAKE = COLOCATED
 
 
 class InterfaceTests(unittest.TestCase):
@@ -1037,7 +1109,9 @@ class InterfaceTests(unittest.TestCase):
         for name, number in native._SOURCES.items():
             self.assertEqual(codes['SOURCE_' + name.upper()], str(number))
         for number, name in enumerate(WAKE_POLICIES):
-            self.assertEqual(codes.pop('WAKE_' + name.upper()), str(number))
+            # V8.5 A4: CaptureConfig's 'colocated' is PB_WAKE_IMMEDIATE_COLOCATED.
+            self.assertEqual(codes.pop('WAKE_' + ('IMMEDIATE_COLOCATED' if name == 'colocated' else name.upper())),
+                             str(number))
         self.assertEqual(len(codes), len(native._ERRORS) + len(native._SOURCES))
 
 
@@ -1181,6 +1255,19 @@ class SelectionTests(unittest.TestCase):
                 self.assertEqual(pi.capture_engines()['native_unavailable'], reason)
         with self.packaged(library), patch.object(native.sys, 'platform', 'win32'):
             self.assertEqual(pi.capture_engines()['native_unavailable'], 'unsupported_platform')
+
+    def test_colocated_is_never_replaced_by_the_python_engine(self):
+        """Without the native engine a co-located request fails visibly and creates no file."""
+        config = CaptureConfig(wake_policy='colocated')
+        with self.packaged(self.directory / 'missing.so'):
+            for engine in ('auto', 'python'):
+                with self.subTest(engine=engine), self.assertRaisesRegex(ValueError, 'native capture engine'):
+                    open_capture(self.directory / engine, session_id=SID, generation=1, config=config, engine=engine)
+                self.assertFalse((self.directory / engine).exists())
+        with self.packaged(fixture.library_path()):
+            handle = open_capture(self.directory / 'native', session_id=SID, generation=1, config=config)
+            self.addCleanup(lambda: handle.stop(timeout=10, cancel=True))
+            self.assertEqual((handle.engine, handle.wake_counters()['policy']), ('native', 'colocated'))
 
     def test_native_start_failure_is_reported_not_replaced(self):
         with self.packaged(fixture.library_path()):

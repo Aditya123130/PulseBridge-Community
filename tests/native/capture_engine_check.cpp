@@ -1,6 +1,6 @@
 // Fault injection and concurrency checks for the native capture engine.
 //
-// Allocation is replaced through operator new; write, fsync, close and
+// Allocation is replaced through operator new and mmap; write, fsync, close and
 // pthread_create, pthread_join and pthread_mutex_lock through the linker's --wrap option. The engine itself has no
 // test hooks. The engine source is included so one rare counter can be preset.
 #include <algorithm>
@@ -28,6 +28,8 @@
 #include <thread>
 #include <utility>
 #include <vector>
+
+#include <malloc.h>
 
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wsubobject-linkage"  // From including a .cpp file.
@@ -81,6 +83,30 @@ void operator delete(void* memory) noexcept { release(memory); }
 void operator delete(void* memory, std::size_t) noexcept { release(memory); }
 
 extern "C" {
+void* __real_mmap(void*, size_t, int, int, int, off_t);
+int __real_munmap(void*, size_t);
+
+// The queue buffers are mapped (A4-F6): counted and failed like any other allocation.
+void* __wrap_mmap(void* address, size_t size, int protection, int flags, int fd, off_t offset) {
+    if (std::this_thread::get_id() == main_thread) {
+        ++main_allocations;
+        if (fail_allocation >= 0 && fail_allocation-- == 0) {
+            errno = ENOMEM;
+            return MAP_FAILED;
+        }
+    } else {
+        ++writer_allocations;
+    }
+    void* memory = __real_mmap(address, size, protection, flags, fd, offset);
+    if (memory != MAP_FAILED) ++live;
+    return memory;
+}
+
+int __wrap_munmap(void* memory, size_t size) {
+    --live;
+    return __real_munmap(memory, size);
+}
+
 ssize_t __real_write(int, const void*, size_t);
 int __real_fsync(int);
 int __real_close(int);
@@ -469,6 +495,27 @@ void largest_configuration_stays_virtual() {
     CHECK(s.complete && s.admitted == 2001);
 }
 
+// A4-F6: starting and destroying engines leaves the host's allocator as it was. Freeing one
+// large malloc block raises glibc's mmap threshold for the whole process, after which the
+// host's own 4 MiB block comes from the main heap instead of a mapping of its own.
+// The sanitizers replace malloc, so they have no such state to check.
+void host_allocator_is_unchanged() {
+#if defined(__GLIBC__) && !defined(__SANITIZE_ADDRESS__) && !defined(__SANITIZE_THREAD__)
+    const auto before = mallinfo2();
+    for (int i = 0; i < 20; ++i) {
+        auto* engine = start(config(open_file("complete-host-" + std::to_string(i))));
+        offer_paced(engine, 50);
+        CHECK(finish(engine).complete);
+    }
+    void* volatile probe = std::malloc(4u << 20);  // The host's own large block.
+    CHECK(probe != nullptr);
+    const auto after = mallinfo2();
+    std::free(probe);
+    CHECK(after.hblks == before.hblks + 1);          // Still a mapping of its own.
+    CHECK(after.arena <= before.arena + (1u << 20));  // The main heap did not take the buffers.
+#endif
+}
+
 bool thread_named(std::string_view wanted) {
     for (const auto& task : std::filesystem::directory_iterator("/proc/self/task")) {
         std::ifstream comm(task.path() / "comm");
@@ -723,7 +770,7 @@ void wake_policies() {
     auto* engine = start(c);
     pb_wake_config bad{PB_WAKE_BATCH, 16, c.flush_interval_ns + 1};
     CHECK(pb_engine_set_wake(engine, &bad, sizeof bad) == EINVAL);
-    bad = {3, 16, 1'000'000};
+    bad = {4, 16, 1'000'000};
     CHECK(pb_engine_set_wake(engine, &bad, sizeof bad) == EINVAL);
     CHECK(pb_engine_set_wake(engine, &bad, sizeof bad - 1) == EINVAL);
     pb_wake_stats stats{};
@@ -762,6 +809,44 @@ void wake_policies() {
     CHECK(s.complete && s.written == 4);
 }
 
+// Owner decision of 2026-12-24: a host that never calls pb_engine_set_wake gets batches of
+// 16 and a budget of 2 ms, or of the flush interval if that is shorter.
+void wake_default() {
+    // The lifecycle record is never held, so no wait is a held one. A writer that starts later than
+    // the budget would hide a hold (V8.5 A4-F15), so one start is not enough.
+    for (int i = 0; i < 50; ++i) {
+        auto* engine = start(config(open_file("complete-wake-lifecycle-" + std::to_string(i))));
+        const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+        while (status(engine).written != 1) {
+            CHECK(std::chrono::steady_clock::now() < limit);
+            std::this_thread::yield();
+        }
+        CHECK(wake_stats(engine).held_waits == 0);
+        CHECK(finish(engine).complete);
+    }
+    const auto shortest_hold = [](const std::string& name, std::uint64_t flush_ns) {
+        auto c = config(open_file(name));
+        c.flush_interval_ns = flush_ns;
+        auto* engine = start(c);
+        CHECK(wake_stats(engine).target_batch == 16);
+        auto shortest = std::chrono::nanoseconds::max();
+        for (std::uint64_t i = 0; i < 40; ++i) {
+            while (status(engine).pending != 0) std::this_thread::sleep_for(std::chrono::microseconds(20));
+            std::this_thread::sleep_for(std::chrono::milliseconds(3));  // No deadline is left over.
+            const auto s = sample(i);
+            const auto offered = std::chrono::steady_clock::now();
+            CHECK(pb_engine_offer(engine, 3, &s) == 1);
+            while (status(engine).pending != 0) std::this_thread::sleep_for(std::chrono::microseconds(20));
+            shortest = std::min<std::chrono::nanoseconds>(shortest, std::chrono::steady_clock::now() - offered);
+        }
+        const auto s = finish(engine);
+        CHECK(s.complete && s.written == 41);
+        return shortest;
+    };
+    CHECK(shortest_hold("complete-wake-default", 50'000'000) >= std::chrono::milliseconds(2));
+    CHECK(shortest_hold("complete-wake-default-short", 200'000) < std::chrono::milliseconds(2));
+}
+
 void concurrent_use_with_wake_policies() {
     for (int round = 0; round < 30; ++round) {
         const bool cancel = round % 3 == 0;
@@ -770,7 +855,7 @@ void concurrent_use_with_wake_policies() {
         c.max_pending_bytes = 1u << 28;
         c.flush_interval_ns = 2'000'000;
         auto* engine = start(c);
-        set_wake(engine, round % 2 ? PB_WAKE_BATCH : PB_WAKE_ADAPTIVE, 1 + round % 64, 1 + 100'000 * (round % 20));
+        set_wake(engine, static_cast<std::uint32_t>(round % 4), 1 + round % 64, 1 + 100'000 * (round % 20));
         std::atomic<std::uint64_t> accepted{0};
         std::vector<std::thread> threads;
         for (int slot = 0; slot < 3; ++slot)
@@ -784,7 +869,7 @@ void concurrent_use_with_wake_policies() {
             });
         threads.emplace_back([&] {  // Policy changes while records wait.
             for (int n = 0; n < 20 && status(engine).writer_alive; ++n) {
-                set_wake(engine, static_cast<std::uint32_t>(n % 3), 1 + n, 1'000'000);
+                set_wake(engine, static_cast<std::uint32_t>(n % 4), 1 + n, 1'000'000);
                 (void)wake_stats(engine);
                 std::this_thread::sleep_for(std::chrono::microseconds(200));
             }
@@ -795,6 +880,265 @@ void concurrent_use_with_wake_policies() {
         const auto s = finish(engine);
         CHECK(s.admitted == accepted + 1);
         CHECK((s.complete != 0) == !cancel);
+    }
+}
+
+// V8.5 A4: the co-located form of IMMEDIATE takes every record at once and wakes the writer
+// for it, like IMMEDIATE. The writer waits on one CPU of its own set, and gets its own set
+// back under any other policy.
+cpu_set_t writer_cpus(pb_engine* engine) {
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    CHECK(pthread_getaffinity_np(engine->writer_.native_handle(), sizeof set, &set) == 0);
+    return set;
+}
+
+void wait_until_the_writer_waits(pb_engine* engine) {
+    const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+    for (;;) {
+        const auto entered = status(engine).writer_waits;
+        const auto w = wake_stats(engine);
+        if (entered > w.wakes_notified + w.wakes_timed) return;
+        CHECK(std::chrono::steady_clock::now() < limit);
+        std::this_thread::yield();
+    }
+}
+
+void offer_one_and_wait(pb_engine* engine, std::uint64_t index) {
+    const auto s = sample(index);
+    CHECK(pb_engine_offer(engine, 3, &s) == 1);
+    const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+    while (status(engine).pending != 0) {
+        CHECK(std::chrono::steady_clock::now() < limit);
+        std::this_thread::yield();
+    }
+}
+
+long visible_lines(const std::string& name) {
+    std::ifstream in(directory / name, std::ios::binary);
+    return std::count(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>(), '\n');
+}
+
+// V8.5 A4-F8: a flush deadline that passes at any position of a batch flushes the whole batch.
+// The record at the position fills the output buffer, so its write is held at the gate until the
+// deadline has passed. Position -1: the deadline has passed before the batch is taken.
+void flush_deadline_inside_a_batch() {
+    constexpr int kRecords = 6;
+    const std::string big(4000, 'x');
+    for (const std::uint32_t policy : {PB_WAKE_BATCH, PB_WAKE_IMMEDIATE})
+        for (const int position : {-1, 0, 1, kRecords / 2, kRecords - 1}) {
+            // Immediate takes several records at once only after a stall: one position shows it.
+            if (policy == PB_WAKE_IMMEDIATE && position != 1) continue;
+            const std::string name = "complete-deadline-" + std::to_string(policy) + "-" + std::to_string(position + 1);
+            auto c = config(open_file(name));
+            c.flush_interval_ns = 150'000'000;
+            const auto interval = std::chrono::nanoseconds(c.flush_interval_ns);
+            const bool batch = policy == PB_WAKE_BATCH;
+            auto* engine = start(c);
+            pb_wake_config wake{policy, batch ? std::uint32_t{kRecords} : 64u, c.flush_interval_ns};
+            CHECK(pb_engine_set_wake(engine, &wake, sizeof wake) == 0);
+            while (visible_lines(name) != 2) std::this_thread::yield();  // Header and lifecycle record.
+            wait_until_the_writer_waits(engine);
+            const auto offer = [&](std::uint64_t index, bool large) {
+                auto s = sample(index);
+                if (large) {
+                    s.boot_id = s.symbol = s.source = big.data();
+                    s.boot_id_length = s.symbol_length = s.source_length = static_cast<std::uint32_t>(big.size());
+                }
+                CHECK(pb_engine_offer(engine, 3, &s) == 1);
+            };
+            std::uint64_t index = 0;
+            if (!batch) {  // The writer is held in this record's write while the batch queues up.
+                gate = 0;
+                blocked = false;
+                write_mode = kGated;
+                offer(index++, true);
+                while (!blocked.load()) std::this_thread::yield();
+            } else if (position < 0) {
+                std::this_thread::sleep_for(interval + std::chrono::milliseconds(20));
+            } else {
+                gate = 0;
+                blocked = false;
+                write_mode = kGated;
+            }
+            for (int i = 0; i < kRecords; ++i) offer(index++, i == position);
+            if (!batch) {
+                blocked = false;
+                gate = 1;  // The held record goes through; the writer then takes the others as one batch.
+            }
+            if (position >= 0) {
+                while (!blocked.load() || gate.load() > 0) std::this_thread::yield();
+                std::this_thread::sleep_for(interval + std::chrono::milliseconds(20));
+                write_mode = kPass;
+                gate = 1'000'000;
+            }
+            const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+            while (status(engine).pending != 0) {
+                CHECK(std::chrono::steady_clock::now() < limit);
+                std::this_thread::yield();
+            }
+            wait_until_the_writer_waits(engine);
+            // Every record is in the file before the writer waits again, not one interval later.
+            CHECK(visible_lines(name) == static_cast<long>(index) + 2);
+            const auto s = finish(engine);
+            CHECK(s.complete && s.written == index + 1);
+        }
+}
+
+void colocated_immediate() {
+    auto c = config(open_file("complete-colocated"));
+    c.flush_interval_ns = 60'000'000'000;
+    c.flush_records = 65536;
+    auto* engine = start(c);
+    const cpu_set_t own = writer_cpus(engine);
+    set_wake(engine, PB_WAKE_IMMEDIATE_COLOCATED, 1, 1);
+    for (std::uint64_t i = 0; i < 3000; ++i) offer_one_and_wait(engine, i);
+    wait_until_the_writer_waits(engine);
+    const auto w = wake_stats(engine);
+    // Nothing was held: the lifecycle record may share sample 0's batch, no other batch has two.
+    CHECK(w.held_waits == 0 && w.batched_records == 3001 && w.max_batch_taken <= 2 && w.batches >= 3000);
+    const cpu_set_t placed = writer_cpus(engine);
+    CHECK(CPU_COUNT(&placed) == 1);
+    for (int cpu = 0; cpu < CPU_SETSIZE; ++cpu)
+        if (CPU_ISSET(static_cast<std::size_t>(cpu), &placed)) CHECK(CPU_ISSET(static_cast<std::size_t>(cpu), &own));
+    {
+        const std::lock_guard lock(engine->mutex_);
+        CHECK(engine->placements_ >= 1 && engine->writer_cpu_ >= 0);
+    }
+    set_wake(engine, PB_WAKE_IMMEDIATE, 1, 1);
+    offer_one_and_wait(engine, 3000);
+    wait_until_the_writer_waits(engine);
+    const cpu_set_t back = writer_cpus(engine);
+    CHECK(CPU_EQUAL(&back, &own));
+    const auto s = finish(engine);
+    CHECK(s.complete && s.written == 3002);
+}
+
+// V8.5 A4 fault matrix: every scheduling configuration compared in A4 keeps the capture
+// contracts under short and interrupted writes, ENOSPC, sync and close failures, a stalled
+// writer with stop, cancel and saturation, and low-rate partial batches.
+struct Policy {
+    const char* name;
+    std::uint32_t policy, batch;
+    std::uint64_t budget_ns;
+};
+constexpr Policy kPolicies[] = {
+    {"immediate", PB_WAKE_IMMEDIATE, 1, 1}, {"colocated", PB_WAKE_IMMEDIATE_COLOCATED, 1, 1},
+    {"fixed4", PB_WAKE_BATCH, 4, 2'000'000}, {"fixed16", PB_WAKE_BATCH, 16, 2'000'000},
+    {"fixed64", PB_WAKE_BATCH, 64, 2'000'000}, {"timeout", PB_WAKE_BATCH, 65536, 2'000'000},
+    {"adaptive", PB_WAKE_ADAPTIVE, 64, 2'000'000}};
+
+pb_engine* start_with(const pb_config& c, const Policy& p) {
+    auto* engine = start(c);
+    set_wake(engine, p.policy, p.batch, p.budget_ns);
+    return engine;
+}
+
+// The writer blocks in its first write: the lifecycle record's flush (flush_records 1).
+pb_engine* start_stalled(pb_config c, const Policy& p) {
+    gate = 0;
+    blocked = false;
+    write_mode = kGated;
+    c.flush_records = 1;
+    auto* engine = start_with(c, p);
+    while (!blocked.load()) std::this_thread::yield();
+    return engine;
+}
+
+void faults_under_every_policy() {
+    for (const auto& p : kPolicies) {
+        const std::string tag = p.name;
+        for (const int mode : {kTiny, kInterrupted}) {
+            write_mode = mode;
+            auto* engine = start_with(config(open_file("complete-matrix-" + tag + "-write-" + std::to_string(mode))), p);
+            offer_paced(engine, 500);
+            const auto s = finish(engine);
+            write_mode = kPass;
+            CHECK(s.complete && s.written == 501 && s.os_error == 0);
+        }
+        {
+            const std::string name = "partial-matrix-" + tag + "-full";
+            write_budget = 5000;
+            write_mode = kFull;
+            auto* engine = start_with(config(open_file(name)), p);
+            offer_paced(engine, 500);
+            const auto s = finish(engine);
+            write_mode = kPass;
+            CHECK(!s.complete && s.os_error == ENOSPC && s.cleanup_error == PB_CLOSE_FAILED);
+            CHECK(s.primary_error == PB_WRITE_FAILED || s.primary_error == PB_FLUSH_FAILED);
+            CHECK(std::filesystem::file_size(directory / name) == 5000 && s.bytes_written == 5000);
+        }
+        {
+            auto c = config(open_file("partial-matrix-" + tag + "-sync"));
+            c.fsync = 1;
+            sync_error = EIO;
+            auto* engine = start_with(c, p);
+            offer_paced(engine, 100);
+            const auto s = finish(engine);
+            CHECK(!s.complete && !s.synced && s.primary_error == PB_SYNC_FAILED && s.os_error == EIO && s.written == 101);
+        }
+        {
+            auto* engine = start_with(config(open_file("partial-matrix-" + tag + "-close")), p);
+            offer_paced(engine, 100);
+            close_error = EIO;
+            const auto s = finish(engine);
+            CHECK(!s.complete && s.cleanup_error == PB_CLOSE_FAILED && s.primary_error == PB_OK && s.written == 101);
+        }
+        {  // A stalled writer, then a stop: every queued record is written.
+            auto* engine = start_stalled(config(open_file("complete-matrix-" + tag + "-stall")), p);
+            for (std::uint64_t i = 0; i < 50; ++i) {
+                const auto s = sample(i);
+                CHECK(pb_engine_offer(engine, 3, &s) == 1);
+            }
+            pb_engine_request_stop(engine, 0);
+            gate = 1'000'000;
+            const auto s = finish(engine);
+            write_mode = kPass;
+            CHECK(s.complete && s.written == 51);
+        }
+        {  // A stalled writer, then a cancel: the queued records are discarded, not written.
+            auto* engine = start_stalled(config(open_file("partial-matrix-" + tag + "-cancel")), p);
+            for (std::uint64_t i = 0; i < 100; ++i) {
+                const auto s = sample(i);
+                CHECK(pb_engine_offer(engine, 3, &s) == 1);
+            }
+            pb_engine_request_stop(engine, 1);
+            gate = 1'000'000;
+            const auto s = finish(engine);
+            write_mode = kPass;
+            CHECK(s.cancelled && !s.complete && s.written + s.discarded == 101 && s.discarded >= 99);
+        }
+        {  // Saturation: the queue limit refuses a record, visibly, and nothing grows.
+            auto c = config(open_file("partial-matrix-" + tag + "-saturated"));
+            c.max_pending_records = 64;
+            auto* engine = start_stalled(c, p);
+            std::uint64_t accepted = 0;
+            for (std::uint64_t i = 0; i < 200; ++i) {
+                const auto s = sample(i);
+                if (pb_engine_offer(engine, 3, &s) == 0) break;
+                ++accepted;
+            }
+            const auto full = status(engine);
+            CHECK(full.rejected == 1 && full.primary_error == PB_QUEUE_LIMIT && full.high_water_records <= 64);
+            gate = 1'000'000;
+            const auto s = finish(engine);
+            write_mode = kPass;
+            CHECK(!s.complete && s.admitted == accepted + 1 && s.rejected == 1 && accepted <= 64);
+        }
+        {  // Low rate: each record is a partial batch, taken within its budget, not at the flush
+           // interval (10 s here) or the duration limit. Scheduling delay is allowed for.
+            auto c = config(open_file("complete-matrix-" + tag + "-low-rate"));
+            c.flush_interval_ns = 10'000'000'000;
+            auto* engine = start_with(c, p);
+            for (std::uint64_t i = 0; i < 5; ++i) {
+                offer_one_and_wait(engine, i);
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+            const auto w = wake_stats(engine);
+            CHECK(w.max_queue_wait_ns < p.budget_ns + 500'000'000);
+            const auto s = finish(engine);
+            CHECK(s.complete && s.written == 6);
+        }
     }
 }
 
@@ -948,6 +1292,76 @@ void late_cancel_after_a_timed_out_stop() {
 
 }  // namespace
 
+// V8.5 A4 corrective (A4-F1): the adaptive controller alone, on a fixed admission
+// trace. The same trace in tests/test_capture_wake_policy.py must give the same
+// numbers from pi/capture.py's _AdaptiveTarget, so the engines' arithmetic agrees.
+struct TracePhase {
+    std::uint64_t mean, count, idle;
+};
+constexpr TracePhase kTrace[] = {{333'333, 3000, 0},     {20'000, 3000, 50'000'000}, {20'000, 2000, 0},
+                                 {80'000, 3000, 0},      {2'000'000, 200, 0},        {5'000, 1500, 400'000'000},
+                                 {900'000, 500, 0}};
+
+void adaptive_controller() {
+    AdaptiveTarget a;
+    a.reset(2'000'000, 64);
+    std::uint64_t x = 0x85, now = 0, target = 1, changes = 0, sum = 0, index = 0;
+    for (const auto& phase : kTrace) {
+        for (std::uint64_t k = 0; k < phase.count; ++k) {
+            x = x * 6364136223846793005ULL + 1442695040888963407ULL;
+            now += phase.mean * (700 + (x >> 33) % 600) / 1000;
+            const std::uint64_t next = a.observe(now, target);
+            changes += next != target;
+            target = next;
+            sum += target * ++index;
+        }
+        now += phase.idle;
+    }
+    CHECK(changes == 24 && target == 2 && a.ewma == 895'582 && sum == 2'536'190'357ULL);
+    // A4-F1 case: 3,000 records/s with a 2 ms budget (q = 3), jittered +-30 %:
+    // after 512 admissions at most 4 changes per 10,000 (the declared criterion).
+    a.reset(2'000'000, 64);
+    a.last = now = target = 1;
+    std::uint64_t late = 0;
+    for (std::uint64_t k = 0; k < 20'000; ++k) {
+        x = x * 6364136223846793005ULL + 1442695040888963407ULL;
+        now += 333'333 * (700 + (x >> 33) % 600) / 1000;
+        const std::uint64_t next = a.observe(now, target);
+        late += k >= 512 && next != target;
+        target = next;
+    }
+    CHECK(late <= 7 && target >= 2 && target <= 6);
+}
+
+// Both SHA-256 paths give the FIPS 180-4 example digests, and the same digest for
+// every length around the block and padding limits, however the data is split.
+void sha256_paths() {
+    const auto digest = [](bool accelerate, std::string_view data, std::size_t split) {
+        pb::Sha256 hash(accelerate);
+        hash.update(data.data(), split);
+        hash.update(data.data() + split, data.size() - split);
+        const auto hex = hash.finish_hex();
+        return std::string(hex.data(), hex.size());
+    };
+    CHECK(!pb::Sha256(false).accelerated_);
+    CHECK(pb::Sha256().accelerated_ == pb::sha256_accelerated());
+    for (const bool accelerate : {false, true}) {
+        CHECK(digest(accelerate, "", 0) == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+        CHECK(digest(accelerate, "abc", 1) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        CHECK(digest(accelerate, "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq", 7) ==
+              "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1");
+    }
+    std::string data(700, '\0');
+    std::uint32_t x = 1;
+    for (char& byte : data) byte = static_cast<char>((x = x * 1664525U + 1013904223U) >> 24);
+    for (std::size_t size = 0; size <= data.size(); ++size) {
+        const std::string_view part(data.data(), size);
+        const std::size_t split = size == 0 ? 0 : (size * 37) % size;
+        CHECK(digest(true, part, split) == digest(false, part, size - split));
+    }
+    std::printf("sha256 instructions: %s\n", pb::sha256_accelerated() ? "used" : "not available, portable path only");
+}
+
 int main(int argc, char** argv) {
     CHECK(argc == 3);
     directory = argv[1];
@@ -955,6 +1369,8 @@ int main(int argc, char** argv) {
     header.assign(std::istreambuf_iterator<char>(input), {});
     CHECK(!header.empty());
     const std::pair<const char*, void (*)()> checks[] = {
+        {"sha256_paths", sha256_paths},
+        {"host_allocator_is_unchanged", host_allocator_is_unchanged},  // First: nothing large was freed yet.
         {"invalid_configuration", invalid_configuration},
         {"start_failures", start_failures},
         {"offers_never_allocate", offers_never_allocate},
@@ -966,6 +1382,7 @@ int main(int argc, char** argv) {
         {"write_faults", write_faults},
         {"transient_write_failure", transient_write_failure},
         {"flush_failure_inside_a_batch", flush_failure_inside_a_batch},
+        {"flush_deadline_inside_a_batch", flush_deadline_inside_a_batch},
         {"sync_and_close_faults", sync_and_close_faults},
         {"cancel_during_a_batch", cancel_during_a_batch},
         {"late_cancel_after_a_timed_out_stop", late_cancel_after_a_timed_out_stop},
@@ -979,7 +1396,11 @@ int main(int argc, char** argv) {
         {"many_lifecycles", many_lifecycles},
         {"concurrent_use", concurrent_use},
         {"wake_policies", wake_policies},
-        {"concurrent_use_with_wake_policies", concurrent_use_with_wake_policies}};
+        {"wake_default", wake_default},
+        {"concurrent_use_with_wake_policies", concurrent_use_with_wake_policies},
+        {"colocated_immediate", colocated_immediate},
+        {"adaptive_controller", adaptive_controller},
+        {"faults_under_every_policy", faults_under_every_policy}};
     for (const auto& [name, run] : checks) {
         run();
         std::printf("ok %s\n", name);

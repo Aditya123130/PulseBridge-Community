@@ -1,8 +1,8 @@
 # V8.5 resource budget
 
-> **Later change (stage A0, commit 0c4dcbf):** the owner chose option B. The Python engine now defaults to
-> `batch` (64 records, 10 ms); the native engine keeps `immediate`. This document describes the
-> state before that. See the [O2 findings](V85_A0_O2_D18_FINDINGS.md).
+> **Later change (owner decision of 2026-12-24):** both capture engines now default to batches of 16
+> records (native 2 ms, Python 10 ms); from stage A0 until then the Python engine used 64. This document
+> describes the state before both changes. See the [A4 closure report](V85_A4_CLOSURE_REPORT.md).
 
 Status: development branch; measurements are provisional (one WSL2 host, not a dedicated
 benchmark host).

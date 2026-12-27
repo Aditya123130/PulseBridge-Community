@@ -18,6 +18,7 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 ENGINE, ADAPTER, JSON = 'native/capture_engine.cpp', 'pi/_capture_native.py', 'native/json.h'
+SHA = 'native/sha256.h'
 NATIVE, PROGRAM = 'NativeEngineTests.', 'NativeFaultTests.test_fault_injection_program'
 PY, PYTHON = 'PythonEngineTests.', 'pi/capture.py'
 SELECTED = ''  # --select: only defects whose name contains this text
@@ -42,6 +43,12 @@ DEFECTS = (
     # record' has no site. These plant the ways the bounded queue buffers can be wrong.
     ('queue buffers not reserved', ENGINE, '            incoming_.bytes.reserve(room);\n            outgoing_.bytes.reserve(room);\n',
      '', PROGRAM),
+    # A4-F6: freeing the buffers with free() changes glibc's mmap threshold for the whole host process.
+    ('queue buffers from the host heap', ENGINE, 'using QueueBytes = std::basic_string<char, std::char_traits<char>, Mapped<char>>;',
+     'using QueueBytes = std::string;', PROGRAM),
+    ('queue mapping leaked', ENGINE, '        (void)::munmap(memory, n * sizeof(T));\n', '        (void)memory, (void)n;\n', PROGRAM),
+    ('run logger registered for good', 'pi/transport.py', 'logging.Logger("pulsebridge.run."', 'logging.getLogger("pulsebridge.run."',
+     'test_resource_ownership.RunLoggerLifetime.test_runs_leave_no_logger_registered'),
     ('bounded encoder grows the buffer', ENGINE, 'if (!over_ && n <= bytes_.capacity() - bytes_.size())',
      'if (!over_)', PROGRAM),
     ('writer named only when it runs', ENGINE, '            pthread_setname_np(writer_.native_handle(), "pb-capture");\n',
@@ -54,19 +61,34 @@ DEFECTS = (
      NATIVE + 'test_file_budget_is_never_exceeded'),
     ('hash chain without separator', ENGINE, '        hash.update("\\n", 1);\n', '',
      NATIVE + 'test_complete_capture_is_canonical_and_verifies'),
-    ('writer not woken', ENGINE, '            wake_.notify_one();\n', '',
+    ('writer not woken', ENGINE, '            else wake_.notify_one();\n', '',
      NATIVE + 'test_flush_interval_runs_from_the_previous_flush'),
     # Wake policies (V8.5 M08): each defect is a lost or late wakeup a named test must notice.
     ('unarmed writer not woken for a held record', ENGINE,
-     'policy_.policy == PB_WAKE_IMMEDIATE || !armed_ ||', 'policy_.policy == PB_WAKE_IMMEDIATE ||',
+     'immediate() || !armed_ ||', 'immediate() ||',
      NATIVE_WAKE + 'test_a_partial_batch_is_written_within_the_budget'),
     ('held records ignore queue pressure', ENGINE, 'incoming_.sizes.size() >= target_ || pressure();',
      'incoming_.sizes.size() >= target_;', NATIVE_WAKE + 'test_pressure_wakes_before_the_batch_fills'),
     ('stop waits for a partial batch', ENGINE, 'if (closed_ || take_queued_ ||', 'if (take_queued_ ||', NATIVE_WAKE + 'test_stop_writes_a_partial_batch_at_once'),
     ('policy change holds earlier records', ENGINE, 'take_queued_ = !incoming_.sizes.empty();',
      'take_queued_ = false;', NATIVE_WAKE + 'test_a_new_policy_never_holds_records_admitted_before_it'),
-    ('adaptive size never collapses', ENGINE, 'const bool collapse = wanted == 1 && target_ != 1;',
-     'const bool collapse = false;', NATIVE_WAKE + 'test_adaptive_grows_at_high_rate_and_collapses_when_idle'),
+    ('adaptive size never collapses', ENGINE, 'if (gap >= budget && gap >= 16 * ewma) {',
+     'if (false) {', NATIVE_WAKE + 'test_adaptive_grows_at_high_rate_and_collapses_when_idle'),
+    # V8.5 A4 corrective (A4-F1): the stabilised controller.
+    ('adaptive changes without dwell', ENGINE, 'if (since < kDwell) return target;', '', PROGRAM),
+    ('adaptive without hysteresis', ENGINE, 'if (q4 >= 6 * target + 2 && target < max_batch)',
+     'if (q4 >= 4 * target + 4 && target < max_batch)', PROGRAM),
+    # Owner decision of 2026-12-24: batches of 16 until pb_engine_set_wake.
+    ('default policy wakes per record', ENGINE, "policy_{PB_WAKE_BATCH, 16, 2'000'000}",
+     "policy_{PB_WAKE_IMMEDIATE, 16, 2'000'000}", PROGRAM),
+    ('default policy takes other batches', ENGINE, "policy_{PB_WAKE_BATCH, 16, 2'000'000}",
+     "policy_{PB_WAKE_BATCH, 64, 2'000'000}", PROGRAM),
+    ('default policy holds past a short flush interval', ENGINE,
+     '        policy_.budget_ns = std::min(policy_.budget_ns, config_.flush_interval_ns);\n', '', PROGRAM),
+    ('default policy holds the lifecycle record', ENGINE, 'bool take_queued_ = true;', 'bool take_queued_ = false;',
+     PROGRAM),
+    ('adaptive never restores after idle', ENGINE, 'if (target == 1 && 3 * q4 + 6 > 8 * remembered)',
+     'if (false)', PROGRAM),
     ('flush times not kept', ENGINE, 'if (unflushed_.size() < PB_STAGE_FLUSH_CAPACITY) unflushed_.push_back(admitted);',
      'if (false) unflushed_.push_back(admitted);', NATIVE_STAGE + 'test_every_written_record_is_timed_once_per_stage'),
     ('flush times past capacity not counted', ENGINE, 'else ++stages_.dropped;', 'else {}',
@@ -75,6 +97,13 @@ DEFECTS = (
      NATIVE_STAGE + 'test_turning_timing_off_discards_what_was_measured'),
     ('flush interval runs from the record', ENGINE, 'return last_flush_ + nanoseconds', 'return oldest_ + nanoseconds',
      NATIVE + 'test_flush_interval_runs_from_the_previous_flush'),
+    # V8.5 A4-F8: a deadline inside a batch must flush all of it, not the first record after it.
+    ('flush deadline served inside a batch', ENGINE, 'if (since_flush_ >= config_.flush_records && !flush()) {',
+     'if (flush_due() && !flush()) {', PROGRAM),
+    ('batch taken late flushed one record at a time', ENGINE, 'if (since_flush_ >= config_.flush_records && !flush()) {',
+     'if (flush_due() && !flush()) {', NATIVE + 'test_a_batch_taken_after_the_flush_deadline_is_flushed_whole'),
+    ('Python: flush deadline served inside a batch', PYTHON, 'self.config.flush_records or not left and',
+     'self.config.flush_records or', PY + 'test_a_flush_deadline_at_any_position_of_a_batch_flushes_the_batch'),
     ('stale generation admitted', ENGINE, 'generation != config_.generation || closed_', 'generation == 0 || closed_',
      NATIVE + 'test_direct_stale_generation_is_refused'),
     ('late cancel rewrites a finished result', ENGINE, '        if (exited_) return;\n', '', PROGRAM),
@@ -165,8 +194,18 @@ DEFECTS = (
     ('Python: stop waits for a partial batch', PYTHON,
      'if self._wake_mode == 0 or self._closed or len(self._queue) >= self._target',
      'if self._wake_mode == 0 or len(self._queue) >= self._target', PY_WAKE + 'test_stop_writes_a_partial_batch_at_once'),
-    ('Python: adaptive size never collapses', PYTHON, 'collapse = wanted == 1 and self._target != 1',
-     'collapse = False', PY_WAKE + 'test_adaptive_grows_at_high_rate_and_collapses_when_idle'),
+    ('Python: adaptive size never collapses', PYTHON, 'if gap >= self.budget and gap >= 16 * self.ewma:',
+     'if False:', PY_WAKE + 'test_adaptive_grows_at_high_rate_and_collapses_when_idle'),
+    ('Python: adaptive changes without dwell', PYTHON, '        if self.since < self.DWELL:\n            return target\n',
+     '', 'test_capture_wake_policy.AdaptiveControllerTests.test_the_dwell_applies_to_growth_and_reduction'),
+    ('Python: adaptive without hysteresis', PYTHON, 'if q4 >= 6 * target + 2 and target < self.max_batch:',
+     'if q4 >= 4 * target + 4 and target < self.max_batch:',
+     # Uniformly jittered stationary rates do not oscillate even without the band; the
+     # shared trace (identical to the native check) notices any change of arithmetic.
+     'test_capture_wake_policy.AdaptiveControllerTests.test_the_native_engine_gives_the_same_trace'),
+    ('Python: adaptive never restores after idle', PYTHON, 'if target == 1 and 3 * q4 + 6 > 8 * remembered:',
+     'if False:', 'test_capture_wake_policy.AdaptiveControllerTests.'
+     'test_an_idle_gap_collapses_at_once_and_a_burst_cycle_costs_two_changes'),
     ('Python: flush times kept past capacity', PYTHON, 'if len(self._unflushed) < STAGE_FLUSH_CAPACITY:', 'if True:',
      PY_STAGE + 'test_records_beyond_the_flush_capacity_are_counted_as_dropped'),
     ('unmeasured sync reported as zero', MODELS, "sync_ns=raw['sync_ns'] if raw['synced'] else None",
@@ -174,6 +213,24 @@ DEFECTS = (
     ('time stamps truncated', ENGINE, 'number(",\\"received_ns\\":", s.received_ns);',
      'number(",\\"received_ns\\":", static_cast<std::uint32_t>(s.received_ns));',
      'DifferentialTests.test_engines_agree_on_random_captures'),
+    # V8.5 A4: the co-located immediate policy and the budget of partial batches.
+    ('A4: co-located notify dropped', ENGINE,
+     '        if (notify) wake_.notify_one();  // Only IMMEDIATE_COLOCATED defers it; see admit.\n', '', PROGRAM),
+    ('A4: writer keeps its placement under another policy', ENGINE,
+     'placeable_ = pthread_setaffinity_np(pthread_self(), sizeof own_cpus_, &own_cpus_) == 0;',
+     'placeable_ = true;', PROGRAM),
+    ('A4: partial batch not woken at its budget', ENGINE, '                auto until = std::min(due, limit);',
+     '                auto until = limit;', PROGRAM),
+    ('SHA-256: portable schedule wrong', SHA, 'std::rotr(y, 19) ^ (y >> 10)', 'std::rotr(y, 19) ^ (y >> 11)', PROGRAM),
+    ('SHA-256: padding limit wrong', SHA, 'if (used_ > 56) {', 'if (used_ > 64) {', PROGRAM),
+)
+# These change only the path that needs the x86 SHA extensions, so elsewhere no test can notice them.
+ACCELERATED_DEFECTS = (
+    ('SHA-256: accelerated schedule wrong', SHA, '_mm_alignr_epi8(last, w[(group + 2) % 4], 4)',
+     '_mm_alignr_epi8(last, w[(group + 2) % 4], 8)', PROGRAM),
+    ('SHA-256: accelerated state order wrong', SHA, '_mm_alignr_epi8(dchg, feba, 8)', '_mm_alignr_epi8(feba, dchg, 8)', PROGRAM),
+    ('SHA-256: portable path cannot be forced', SHA, 'accelerated_(accelerate && sha256_accelerated())',
+     'accelerated_(accelerate || sha256_accelerated())', PROGRAM),
 )
 
 
@@ -187,7 +244,12 @@ def tests(root, names, env=None, timeout=900):
 
 
 def defects(results):
-    chosen = [defect for defect in DEFECTS if SELECTED in defect[0]]
+    cpuinfo = Path('/proc/cpuinfo')
+    accelerated = cpuinfo.exists() and ' sha_ni' in cpuinfo.read_text()
+    chosen = [defect for defect in DEFECTS + (ACCELERATED_DEFECTS if accelerated else ()) if SELECTED in defect[0]]
+    results['defects_not_applicable'] = [] if accelerated else [defect[0] for defect in ACCELERATED_DEFECTS]
+    if not accelerated:
+        print('not applicable (no SHA instructions):', results['defects_not_applicable'], flush=True)
     if not chosen:
         raise SystemExit(f'No planted defect name contains {SELECTED!r}')
     results['defects_selected'] = SELECTED or 'all'
@@ -243,7 +305,8 @@ def sanitizers(results):
             preload = subprocess.run(['g++', f'-print-file-name={runtime}'], capture_output=True, text=True,
                                      check=True).stdout.strip()
             # CPython itself keeps allocations until exit, so leaks are checked by the program above.
-            contract = tests(ROOT, ['NativeEngineTests', 'NativeBatchEngineTests', 'NativeAdaptiveEngineTests',
+            contract = tests(ROOT, ['NativeEngineTests', 'NativeImmediateEngineTests', 'NativeBatch64EngineTests',
+                                    'NativeAdaptiveEngineTests',
                                     'DifferentialTests', 'test_capture_wake_policy.NativeWakeTests',
                                     'test_capture_stage_timing.NativeStageTests'], {
                 **env, 'ASAN_OPTIONS': 'detect_leaks=0:halt_on_error=1', 'LD_PRELOAD': preload,

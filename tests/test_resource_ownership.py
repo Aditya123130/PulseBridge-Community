@@ -1,5 +1,5 @@
 """Promoted independent lifecycle and real-client regression checks."""
-import sys, signal, socket, tempfile, threading, time, unittest
+import gc, logging, sys, signal, socket, tempfile, threading, time, unittest, weakref
 from pathlib import Path
 from unittest.mock import patch
 from pi import app
@@ -78,6 +78,44 @@ class FollowupChecks(unittest.TestCase):
         finally:
             client.close();server.shutdown();server.server_close();thread.join(2)
         self.assertEqual(server.telemetry()['active'],0)
+
+
+class RunLoggerLifetime(unittest.TestCase):
+    """V8.5 A4-F7: a run's logger lives as long as its worker, not as long as the process."""
+    def worker(self, name):
+        directory = Path(self.directory) / name
+        directory.mkdir()
+        args = app.arguments(['--quiet'])
+        args.run_dir = directory
+        return SerialWorker(State(), args, threading.Event())
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.directory = temporary.name
+
+    def test_runs_leave_no_logger_registered(self):
+        before = set(logging.Logger.manager.loggerDict)
+        for number in range(20):
+            self.worker(f'run-{number}').close_outputs()
+        self.assertEqual(set(logging.Logger.manager.loggerDict), before)
+
+    def test_logger_and_handler_are_freed_with_the_worker(self):
+        worker = self.worker('freed')
+        references = [weakref.ref(worker.logger), weakref.ref(worker.log_handler)]
+        worker.close_outputs()
+        del worker
+        gc.collect()
+        self.assertEqual([reference() for reference in references], [None, None])
+
+    def test_records_still_reach_only_the_run_file(self):
+        worker = self.worker('written')
+        self.assertEqual((worker.logger.name, worker.logger.level, worker.logger.propagate, worker.logger.parent),
+                         ('pulsebridge.run.written', logging.INFO, False, None))
+        worker.logger.info('kept')
+        worker.logger.debug('dropped')
+        worker.close_outputs()
+        self.assertEqual((Path(self.directory) / 'written/signals.jsonl').read_text(), 'kept\n')
 
 
 class ConcurrentSinkOwnership(unittest.TestCase):

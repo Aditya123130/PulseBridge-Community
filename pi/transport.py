@@ -160,7 +160,9 @@ class SerialWorker(threading.Thread):
         self.output_close_lock = threading.Lock()
         self.outputs_closed = False
         self.last_print = self.last_log = 0
-        self.logger = logging.getLogger("pulsebridge.run." + args.run_dir.name)
+        # V8.5 A4-F7: not from getLogger, which keeps every name, and so one logger per run
+        # directory, until the process ends. This one is freed with its worker.
+        self.logger = logging.Logger("pulsebridge.run." + args.run_dir.name)
         self.logger.setLevel(logging.INFO)
         self.logger.propagate = False
         try:

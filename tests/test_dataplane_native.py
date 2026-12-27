@@ -7,6 +7,7 @@ failure instead of a skip. Test switches avoid the PULSEBRIDGE_* names, which th
 client reads as its configuration. Every comparison is exact: floats are compared by their bit patterns.
 """
 import binascii
+import gc
 import os
 from pathlib import Path
 import random
@@ -17,6 +18,7 @@ import threading
 import time
 import unittest
 import uuid
+import weakref
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -651,6 +653,42 @@ class Selection(unittest.TestCase):
         self.assertEqual(bits(native.process('INFY', .5)), bits(python.process('INFY', .5)))
         self.assertEqual(native.windows['INFY'][0], python.windows['INFY'].values[0] / 10000)
         self.assertEqual(native.windows['INFY'][-1], python.windows['INFY'].values[-1] / 10000)
+
+    @needs_native
+    def test_a_released_analyzer_frees_its_native_plane_without_the_garbage_collector(self):
+        freed, library = [], DefensivePaths.library_with(destroy=lambda handle: (freed.append(1), LIBRARY.destroy(handle)))
+        self.stop_garbage_collection()
+        native = dp.NativeAnalyzer(library)
+        window = native.windows['TCS']
+        window.append(.5)
+        native.process('TCS', .25)
+        released = weakref.ref(native)
+        del native
+        self.assertIsNone(released(), 'a reference cycle keeps the analyzer')
+        self.assertEqual((freed, len(window), window[-1]), ([], 2, .25))  # a view still in use keeps the plane
+        del window
+        self.assertEqual(freed, [1])
+
+    @needs_native
+    def test_closed_clients_leave_no_analyzer_behind(self):
+        from pi import Client, ClientConfig
+        self.stop_garbage_collection()
+        before = {id(x) for x in gc.get_objects() if type(x) is dp.NativeAnalyzer}
+        for _ in range(3):
+            client = Client(ClientConfig(backend='simulator', boot_wait=0, profile='fast')).open()
+            client.read_sample(10)
+            during = [x for x in gc.get_objects() if type(x) is dp.NativeAnalyzer and id(x) not in before]
+            self.assertEqual(len(during), 1)
+            del during
+            client.close()
+            del client
+        self.assertEqual([x for x in gc.get_objects() if type(x) is dp.NativeAnalyzer and id(x) not in before], [])
+
+    def stop_garbage_collection(self):
+        gc.collect()
+        if gc.isenabled():
+            gc.disable()
+            self.addCleanup(gc.enable)
 
 
 @needs_native

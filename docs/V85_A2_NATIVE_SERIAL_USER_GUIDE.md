@@ -38,7 +38,7 @@ build/runtime/pulsebridge-pty-device --seed 7 --fragment 5 --corrupt-every 20 --
 pulsebridge-runtime --port /dev/ttyUSB0 --periodic 10000000 --duration-ms 60000 --capture run.jsonl
 ```
 
-A capture costs less CPU with `--wake batch`; see the [baseline](V85_A2_PERFORMANCE_BASELINE.md#cost-of-a-capture).
+A capture takes batches of 16 by default. `--wake immediate` wakes the writer for every record and costs more CPU; see the [baseline](V85_A2_PERFORMANCE_BASELINE.md#cost-of-a-capture).
 
 | Option | Meaning |
 |---|---|

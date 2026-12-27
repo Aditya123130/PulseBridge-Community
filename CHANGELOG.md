@@ -6,6 +6,25 @@ unpublished candidates or corrective work folded into a later release. See
 
 ## 8.5.0.dev1 — Unpublished V8.5 development campaign
 
+- **Default changed:** both capture engines, the C interface and `pulsebridge-runtime` now wake the
+  writer for batches of 16 records (budget 2 ms native, 10 ms Python). V8.4 did so for every
+  record; `wake_policy='immediate'`, `--wake immediate` or `PB_WAKE_IMMEDIATE` keeps that. Explicit
+  policies, file format, structures and symbols are unchanged. This replaces the per-engine defaults
+  described further down. See [CAPTURE.md](docs/CAPTURE.md#writer-wake-policy-and-stage-timing-v85).
+- Fix recovery and replay on Windows, which refused almost every unchanged capture that had been
+  open for a tenth of a second or more with "source changed during validation". No data was altered.
+- Fix flushing under the `batch` and `adaptive` capture policies in both engines: a flush
+  deadline that passed while a batch was waiting flushed only its first record. It now
+  flushes the whole batch. No API, default or format change.
+- Fix memory growth in a process that opens and closes clients: the native data plane of a
+  closed client was kept until Python's garbage collector ran, which is rare. It is now
+  freed when the client is released. No API, default or format change.
+- Fix two causes of memory growth in a process that repeats captures or connections: the
+  native engine returns its capture buffers to the system when a capture ends, and an
+  opened client no longer leaves a named logger behind. No API, default or format change.
+- The native capture engine computes its SHA-256 chain with the x86 SHA instructions
+  when the CPU has them, checked at run time. Digests, capture format and API are
+  unchanged; other CPUs, including ARM64, keep the portable code.
 - Development identity for the revised V8.5 native-first campaign (stages A0–A9).
   Not published. Commit `13ec681` remains the qualified checkpoint of the original
   M01–M16 campaign; `8.5.0rc1` is reserved for the completed revised candidate.

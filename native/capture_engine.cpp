@@ -23,7 +23,9 @@
 
 #include <fcntl.h>
 #include <pthread.h>
+#include <sched.h>
 #include <signal.h>
+#include <sys/mman.h>
 #include <unistd.h>
 
 #include "json.h"
@@ -43,6 +45,7 @@ constexpr std::string_view kOpen = "{\"data\":";
 constexpr std::string_view kDigest = ",\"sha256\":\"";
 constexpr std::string_view kClose = "\"}\n";
 constexpr std::size_t kEnvelope = kOpen.size() + kDigest.size() + 64 + kClose.size();
+constexpr std::chrono::milliseconds kPlacementDwell{10};  // Least time between two moves of the writer.
 
 std::uint64_t elapsed_ns(Clock::time_point from, Clock::time_point to) noexcept {
     const auto value = std::chrono::duration_cast<nanoseconds>(to - from).count();
@@ -113,11 +116,46 @@ private:
     std::string buffer_;
 };
 
+// Memory for the queue buffers, mapped and unmapped directly (V8.5 A4-F6).
+//
+// The engine lives in a host process and uses that process's malloc. glibc raises its mmap
+// threshold for the whole process when a large mapped block is freed, up to 32 MiB. One freed
+// engine then made every later large block come from the host's main heap, where a small block
+// above it keeps its touched pages resident. A mapping of its own returns every page at destroy
+// and leaves the host's allocator as it was. AddressSanitizer builds keep the checked allocator,
+// which has no such threshold and sees reads past the end.
+template <typename T>
+struct Mapped {
+    using value_type = T;
+    Mapped() noexcept = default;
+    template <typename U>
+    Mapped(const Mapped<U>&) noexcept {}
+    [[nodiscard]] T* allocate(std::size_t n) {
+#if defined(__SANITIZE_ADDRESS__)
+        return std::allocator<T>().allocate(n);
+#else
+        if (n > std::numeric_limits<std::size_t>::max() / sizeof(T)) throw std::bad_alloc();
+        void* const memory = ::mmap(nullptr, n * sizeof(T), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (memory == MAP_FAILED) throw std::bad_alloc();
+        return static_cast<T*>(memory);
+#endif
+    }
+    void deallocate(T* memory, std::size_t n) noexcept {
+#if defined(__SANITIZE_ADDRESS__)
+        std::allocator<T>().deallocate(memory, n);
+#else
+        (void)::munmap(memory, n * sizeof(T));
+#endif
+    }
+    friend bool operator==(const Mapped&, const Mapped&) noexcept { return true; }
+};
+using QueueBytes = std::basic_string<char, std::char_traits<char>, Mapped<char>>;
+
 // Encoded bodies back to back, with their lengths in admission order.
 struct Batch {
-    std::string bytes;
-    std::vector<std::uint32_t> sizes;
-    std::vector<std::uint64_t> admitted;  // Logical admission time of each record.
+    QueueBytes bytes;
+    std::vector<std::uint32_t, Mapped<std::uint32_t>> sizes;
+    std::vector<std::uint64_t, Mapped<std::uint64_t>> admitted;  // Logical admission time of each record.
     void clear() noexcept {
         bytes.clear();
         sizes.clear();
@@ -131,7 +169,7 @@ struct Batch {
 // max_record_bytes and admission rejects it (RECORD_LIMIT) by its counted length.
 class Bounded {
 public:
-    explicit Bounded(std::string& bytes) noexcept : bytes_(bytes), base_(bytes.size()) {}
+    explicit Bounded(QueueBytes& bytes) noexcept : bytes_(bytes), base_(bytes.size()) {}
     void push_back(char c) noexcept { append(&c, 1); }
     void append(const char* text, std::size_t n) noexcept {
         if (!over_ && n <= bytes_.capacity() - bytes_.size()) bytes_.append(text, n);
@@ -148,7 +186,7 @@ public:
     void discard() noexcept { bytes_.resize(base_); }  // Shrinks only: never allocates.
 
 private:
-    std::string& bytes_;
+    QueueBytes& bytes_;
     std::size_t base_, length_ = 0;
     bool over_ = false;
 };
@@ -191,6 +229,68 @@ private:
     bool active_ = false;
 };
 
+// Adaptive batch size from admission times (V8.5 A4 corrective, A4-F1); see
+// pb_wake_config. pi/capture.py _AdaptiveTarget mirrors this arithmetic exactly.
+//
+// The EWMA of admission gaps has weight 1/64. A gap of at least the budget and
+// at least 16 times the EWMA is idleness, not rate: the first such gap drops the
+// target to 1 at once without entering the EWMA and remembers the target; a
+// second one in a row is a low rate, enters the EWMA and forgets it. Every other
+// change waits 32 admissions. Then a remembered target is restored if the rate
+// still supports it; otherwise q = budget / 2 / EWMA (in quarters, q4) moves the
+// target up when q >= 1.5 target + 0.5 and down when q <= target / 1.5 - 0.5,
+// at most doubling or halving it. State is fixed size and nothing allocates.
+struct AdaptiveTarget {
+    static constexpr std::uint64_t kSecond = 1'000'000'000, kDwell = 32;
+    std::uint64_t budget = 1, max_batch = 1, ewma = 1, last = 0, since = 0, resume = 1;
+    bool idle = false;
+
+    void reset(std::uint64_t budget_ns, std::uint64_t max) noexcept {
+        budget = budget_ns;
+        max_batch = max;
+        ewma = budget_ns;
+        since = 0;
+        resume = 1;
+        idle = false;
+    }
+
+    // Returns the new target for an admission at logical (ns); counts nothing.
+    [[nodiscard]] std::uint64_t observe(std::uint64_t logical, std::uint64_t target) noexcept {
+        const std::uint64_t gap = std::min(logical - std::min(logical, last), kSecond);
+        last = logical;
+        ++since;
+        if (gap >= budget && gap >= 16 * ewma) {
+            if (!idle) {
+                idle = true;
+                resume = target;
+                return change(target, 1);
+            }
+            resume = 1;
+        } else {
+            idle = false;
+        }
+        const auto current = static_cast<std::int64_t>(ewma);
+        ewma = static_cast<std::uint64_t>(current + (static_cast<std::int64_t>(gap) - current) / 64);
+        if (since < kDwell) return target;
+        const std::uint64_t q4 = budget * 2 / std::max<std::uint64_t>(ewma, 1);
+        if (resume > 1) {
+            const std::uint64_t remembered = std::exchange(resume, 1);
+            if (target == 1 && 3 * q4 + 6 > 8 * remembered) return change(target, remembered);
+        }
+        if (q4 >= 6 * target + 2 && target < max_batch)
+            return change(target, std::min({q4 / 4, 2 * target, max_batch}));
+        if (target > 1 && 3 * q4 + 6 <= 8 * target)
+            return change(target, std::max<std::uint64_t>({q4 / 4, (target + 1) / 2, 1}));
+        return target;
+    }
+
+private:
+    std::uint64_t change(std::uint64_t from, std::uint64_t to) noexcept {
+        if (to != from) since = 0;
+        return to;
+    }
+};
+
 }  // namespace
 
 struct pb_engine final {
@@ -203,6 +303,7 @@ public:
           output_(config.fd) {
         // The strings above are owned copies; drop the borrowed pointers.
         config_.capture_id = config_.session_id = config_.header_body = nullptr;
+        policy_.budget_ns = std::min(policy_.budget_ns, config_.flush_interval_ns);
         previous_.fill('0');
     }
 
@@ -241,7 +342,17 @@ public:
     }
 
     bool offer(std::uint64_t generation, const pb_sample* sample) noexcept {
-        const std::lock_guard lock(mutex_);
+        bool result, notify;
+        {
+            const std::lock_guard lock(mutex_);
+            result = offer_locked(generation, sample);
+            notify = std::exchange(notify_after_unlock_, false);
+        }
+        if (notify) wake_.notify_one();  // Only IMMEDIATE_COLOCATED defers it; see admit.
+        return result;
+    }
+
+    bool offer_locked(std::uint64_t generation, const pb_sample* sample) noexcept {
         if (generation != config_.generation || closed_) return false;
         std::uint64_t logical = 0;
         if (!open_offer(logical)) return false;
@@ -292,15 +403,14 @@ public:
     }
 
     bool set_wake(const pb_wake_config& wake) noexcept {
-        if (wake.policy > PB_WAKE_ADAPTIVE || wake.max_batch < 1 || wake.max_batch > 65536 ||
+        if (wake.policy > PB_WAKE_IMMEDIATE_COLOCATED || wake.max_batch < 1 || wake.max_batch > 65536 ||
             wake.budget_ns < 1 || wake.budget_ns > config_.flush_interval_ns)
             return false;
         const std::lock_guard lock(mutex_);
         policy_ = wake;
         // Adaptive starts as immediate and grows only from measured gaps.
         target_ = wake.policy == PB_WAKE_BATCH ? wake.max_batch : 1;
-        ewma_gap_ = wake.budget_ns;
-        since_target_ = 0;
+        adaptive_.reset(wake.budget_ns, wake.max_batch);
         linger_until_ = {};
         // A new policy applies to records admitted after it: those already
         // queued (the lifecycle record, at least) were admitted under the old one and
@@ -327,7 +437,7 @@ public:
         const std::lock_guard lock(mutex_);
         out = wake_stats_;
         out.target_batch = target_;
-        out.ewma_gap_ns = ewma_gap_;
+        out.ewma_gap_ns = adaptive_.ewma;
     }
 
 private:
@@ -337,28 +447,23 @@ private:
         return pending_ * 2 >= config_.max_pending_records || pending_bytes_ * 2 >= config_.max_pending_bytes;
     }
 
-    // Adaptive batch size from admission gaps; see pb_wake_config.
+    // Adaptive batch size from admission times; see AdaptiveTarget.
     void observe_gap(std::uint64_t logical) noexcept {
-        constexpr std::uint64_t kSecond = 1'000'000'000;
-        const std::uint64_t gap = std::min(logical - std::min(logical, last_admit_), kSecond);
-        last_admit_ = logical;
-        const auto ewma = static_cast<std::int64_t>(ewma_gap_);
-        ewma_gap_ = static_cast<std::uint64_t>(ewma + (static_cast<std::int64_t>(gap) - ewma) / 16);
-        const std::uint64_t expected = policy_.budget_ns / 2 / std::max<std::uint64_t>(ewma_gap_, 1);
-        const std::uint64_t wanted = std::clamp<std::uint64_t>(expected, 1, policy_.max_batch);
-        ++since_target_;
-        const std::uint64_t step = std::max<std::uint64_t>(1, target_ / 4);
-        const bool collapse = wanted == 1 && target_ != 1;
-        if (collapse || (since_target_ >= 32 && (wanted >= target_ + step || wanted + step <= target_))) {
-            target_ = wanted;
-            since_target_ = 0;
+        const std::uint64_t next = adaptive_.observe(logical, target_);
+        if (next != target_) {
+            target_ = next;
             ++wake_stats_.target_changes;
         }
     }
 
+    // IMMEDIATE and its co-located form take every record at once.
+    [[nodiscard]] bool immediate() const noexcept {
+        return policy_.policy == PB_WAKE_IMMEDIATE || policy_.policy == PB_WAKE_IMMEDIATE_COLOCATED;
+    }
+
     // Whether a waiting writer must run now for this admission.
     [[nodiscard]] bool must_wake() const noexcept {
-        return policy_.policy == PB_WAKE_IMMEDIATE || !armed_ || incoming_.sizes.size() >= target_ || pressure();
+        return immediate() || !armed_ || incoming_.sizes.size() >= target_ || pressure();
     }
 
     bool open_offer(std::uint64_t& logical) noexcept {
@@ -466,11 +571,16 @@ private:
         if (policy_.policy == PB_WAKE_ADAPTIVE) observe_gap(logical);
         last_logical_ = logical;
         if (incoming_.sizes.size() == 1) first_queued_ = logical;
+        const bool colocated = policy_.policy == PB_WAKE_IMMEDIATE_COLOCATED;
+        if (colocated) producer_cpu_ = sched_getcpu();
         if (waiting_ && must_wake()) {
             // One notify per wait: the writer re-reads the queue when it runs.
             waiting_ = false;
             ++wake_stats_.notifies;
-            wake_.notify_one();
+            // A co-located writer runs on this CPU: woken under the lock, it would only
+            // block on it, so offer notifies it once the lock is released.
+            if (colocated) notify_after_unlock_ = true;
+            else wake_.notify_one();
         }
         return true;
     }
@@ -484,6 +594,8 @@ private:
         out += "\"state\":\"active\"";
         encode_suffix(out);
         admit(out, logical);
+        // Never left deferred: no later offer is certain to consume it.
+        if (std::exchange(notify_after_unlock_, false)) wake_.notify_one();
     }
 
     // --- writer thread ---
@@ -544,6 +656,7 @@ private:
     // One wait of the writer. armed says whether the writer will wake by itself
     // in time for every record already queued; until it is, admission notifies.
     void wait_locked(std::unique_lock<std::mutex>& lock, Clock::time_point until, bool armed, bool held) {
+        if (writer_cpu_ >= 0 || policy_.policy == PB_WAKE_IMMEDIATE_COLOCATED) place_writer();
         waiting_ = true;
         armed_ = armed;
         ++waits_;
@@ -551,6 +664,31 @@ private:
         const bool timed = wake_.wait_until(lock, until) == std::cv_status::timeout;
         ++(timed ? wake_stats_.wakes_timed : wake_stats_.wakes_notified);
         waiting_ = armed_ = false;
+    }
+
+    // IMMEDIATE_COLOCATED: the writer waits on the CPU of the last admission, within its own
+    // CPU set and at most once per kPlacementDwell, so a notify wakes a thread on the
+    // producer's CPU. Under any other policy it gets its own CPU set back. A failed call
+    // leaves the writer where it is; it never runs outside its own set.
+    void place_writer() noexcept {
+        if (!placeable_) return;
+        if (policy_.policy != PB_WAKE_IMMEDIATE_COLOCATED) {
+            placeable_ = pthread_setaffinity_np(pthread_self(), sizeof own_cpus_, &own_cpus_) == 0;
+            writer_cpu_ = -1;
+            return;
+        }
+        const int cpu = producer_cpu_;
+        if (cpu < 0 || cpu >= CPU_SETSIZE || cpu == writer_cpu_ || !CPU_ISSET(static_cast<std::size_t>(cpu), &own_cpus_))
+            return;
+        const auto now = Clock::now();
+        if (writer_cpu_ >= 0 && now < placed_ + kPlacementDwell) return;
+        cpu_set_t one;
+        CPU_ZERO(&one);
+        CPU_SET(static_cast<std::size_t>(cpu), &one);
+        if (pthread_setaffinity_np(pthread_self(), sizeof one, &one) != 0) return;
+        writer_cpu_ = cpu;
+        placed_ = now;
+        ++placements_;
     }
 
     // Waits for work. Returns false once admission is closed and nothing is left.
@@ -563,7 +701,7 @@ private:
             if (const std::size_t queued = incoming_.sizes.size(); queued != 0) {
                 const auto first = origin_ + nanoseconds(first_queued_);
                 const auto due = first + nanoseconds(policy_.budget_ns);
-                if (closed_ || take_queued_ || policy_.policy == PB_WAKE_IMMEDIATE || queued >= target_ ||
+                if (closed_ || take_queued_ || immediate() || queued >= target_ ||
                     pressure() || now >= due || now >= limit) {
                     take_queued_ = false;
                     batch_first_ = first;
@@ -576,7 +714,7 @@ private:
                     // Two or more records within a budget suggest more are coming:
                     // stay armed for one budget, so the next record needs no notify,
                     // before sleeping without a deadline.
-                    linger_until_ = policy_.policy != PB_WAKE_IMMEDIATE && queued >= 2
+                    linger_until_ = !immediate() && queued >= 2
                                         ? now + nanoseconds(policy_.budget_ns) : Clock::time_point{};
                     std::swap(incoming_, outgoing_);
                     return true;
@@ -638,7 +776,10 @@ private:
                 }
                 // Only for the reported delay: a batch's first record counts from admission.
                 if (since_flush_++ == 0) oldest_ = i == 0 ? batch_first_ : Clock::now();
-                if (flush_due() && !flush()) {
+                // Only the record count is checked here. A deadline that passes inside a batch is
+                // served after its last record: a flush in between would restart the interval and
+                // leave the rest of the batch waiting for another one (V8.5 A4-F8).
+                if (since_flush_ >= config_.flush_records && !flush()) {
                     const std::lock_guard lock(mutex_);
                     fail(PB_FLUSH_FAILED);
                     discard_locked(i + 1);
@@ -700,6 +841,7 @@ private:
 
     void run() noexcept {
         pthread_setname_np(pthread_self(), "pb-capture");
+        placeable_ = pthread_getaffinity_np(pthread_self(), sizeof own_cpus_, &own_cpus_) == 0;
         bool complete = false;
         std::uint32_t code;
         try {
@@ -741,11 +883,14 @@ private:
     std::uint64_t last_logical_ = 0, first_queued_ = 0, reserved_ = 0;
     std::uint64_t waits_ = 0, flushes_ = 0, os_writes_ = 0, os_bytes_ = 0, max_flush_delay_ = 0;
     std::uint32_t primary_ = PB_OK, shutdown_ = PB_OK, cleanup_ = PB_OK, os_error_ = 0;
-    bool take_queued_ = false;
+    bool take_queued_ = true;  // Whatever start queues (the lifecycle record) is never held.
     bool closed_ = false, cancelled_ = false, waiting_ = false, exited_ = false, decided_ = false;
     bool armed_ = false;  // The waiting writer has a deadline covering every queued record.
-    pb_wake_config policy_{PB_WAKE_IMMEDIATE, 1, 1};
-    std::uint64_t target_ = 1, ewma_gap_ = 0, last_admit_ = 0, since_target_ = 0;
+    bool notify_after_unlock_ = false;  // Set by admit, consumed by offer (IMMEDIATE_COLOCATED).
+    int producer_cpu_ = -1;  // CPU of the last admission under IMMEDIATE_COLOCATED.
+    pb_wake_config policy_{PB_WAKE_BATCH, 16, 2'000'000};  // The default, until set_wake.
+    std::uint64_t target_ = policy_.max_batch;
+    AdaptiveTarget adaptive_;
     pb_wake_stats wake_stats_{};
     bool timing_ = true;
     pb_stage_stats stages_{};
@@ -762,6 +907,11 @@ private:
     std::uint64_t since_flush_ = 0, taken_ = 0;
     bool time_batch_ = false;
     Clock::time_point oldest_{}, batch_first_{}, last_flush_{};
+    cpu_set_t own_cpus_{};  // The writer's CPU set when it started.
+    bool placeable_ = false;  // own_cpus_ is known, so the writer can be moved and moved back.
+    int writer_cpu_ = -1;  // The one CPU the writer is placed on, or -1 for its own set.
+    std::uint64_t placements_ = 0;
+    Clock::time_point placed_{};
 
     std::mutex join_mutex_;
     std::thread writer_;

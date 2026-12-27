@@ -1,8 +1,8 @@
 # V8.5 capture writer wake policy: specification and queue contract
 
-> **Later change (stage A0, commit 0c4dcbf):** the owner chose option B. The Python engine now defaults to
-> `batch` (64 records, 10 ms); the native engine keeps `immediate`. This document describes the
-> state before that. See the [O2 findings](V85_A0_O2_D18_FINDINGS.md).
+> **Later change (owner decision of 2026-12-24):** both capture engines now default to batches of 16
+> records (native 2 ms, Python 10 ms); from stage A0 until then the Python engine used 64. This document
+> describes the state before both changes. See the [A4 closure report](V85_A4_CLOSURE_REPORT.md).
 
 Status: implemented in both capture engines, opt-in. The default stays `immediate`, the V8.4
 behaviour. Changing the default needs owner approval (master plan M08 gate). `adaptive` is
@@ -88,14 +88,25 @@ or the duration limit, and the next record notifies it.
 
 **Adaptive batch size.**
 
-- The EWMA of the admission gap has weight 1/16, with the gap capped at 1 s.
-- The batch size is `clamp(budget / 2 / ewma, 1, max_batch)`, the records expected in half the
-  budget.
-- Hysteresis: the size changes only after 32 admissions, and only by at least a quarter.
-- Collapse: when the expected count drops to 1, the size drops to 1 at once, so a slowing stream
-  never waits for a batch.
+Revised in the V8.5 A4 corrective stage (A4-F1: the A3 rules changed the size 272 times in
+9,000 admissions at 3,000 records/s). See the
+[A4 adaptive policy specification](V85_A4_ADAPTIVE_POLICY_SPECIFICATION.md) for the criteria and
+evidence.
+
+- The EWMA of the admission gap has weight 1/64, with the gap capped at 1 s.
+- `q = budget / 2 / ewma` is the records expected in half the budget, computed in quarters.
+- Idle gap: a gap of at least the budget and at least 16 times the EWMA drops the size to 1 at
+  once, so a record never waits for a batch that cannot fill within its budget. The first such gap
+  in a row does not enter the EWMA and the size before it is remembered. A second in a row is a
+  low rate: it enters the EWMA and nothing is remembered.
+- Dwell: every other change waits 32 admissions after the previous one.
+- Restore: after the dwell, a remembered size is restored if `q` is still inside its hold band.
+- Hysteresis: the size grows when `q >= 1.5 x size + 0.5` and shrinks when
+  `q <= size / 1.5 - 0.5`, and each change at most doubles or halves it (clamped to 1..max_batch).
 - Each change is counted (`target_changes`).
-- The arithmetic is integer and identical in both engines.
+- The arithmetic is integer and identical in both engines (`AdaptiveTarget` in
+  `native/capture_engine.cpp`, `_AdaptiveTarget` in `pi/capture.py`). A shared admission trace
+  checks the two give the same result.
 
 **Cancel, failure, stop.** These set `closed`. Any waiting writer is woken with `notify_all`, and
 the take rule above includes `closed`, so a partial batch is never held after a stop. A cancel
