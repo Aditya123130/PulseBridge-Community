@@ -163,7 +163,10 @@ def make_worker(engine: str, directory: Path, capture: str | None):
 def accept(worker, state, buffer, row):
     """The run loop's accepted path for one row (transport.py SerialWorker.run)."""
     histories = {s: len(w) for s, w in worker.analyzer.windows.items()}
-    buffer.publish(state, row, histories, state.connection_kind)
+    accepted_ns = buffer.publish(state, row, histories, state.connection_kind)
+    stage_times = getattr(worker, 'stage_times', None)  # Absent before V8.5 A5.
+    if stage_times is not None:
+        stage_times.record(row['received_ns'], worker.validated_ns, row['classified_ns'], accepted_ns)
     worker.output(row)
 
 

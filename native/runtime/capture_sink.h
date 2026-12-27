@@ -27,6 +27,8 @@ public:
     void request_stop(bool cancel) noexcept;
     [[nodiscard]] bool join(std::int64_t timeout_ns) noexcept;
     [[nodiscard]] pb_status status() const noexcept;
+    // The engine's own snapshots, all zero without a capture.
+    void observe(pb_progress& progress, pb_wake_stats& wake, pb_stage_stats& stages) const noexcept;
     // For a session that never ran: ends the engine and removes the file it created.
     void abandon(const std::string& path) noexcept;
 

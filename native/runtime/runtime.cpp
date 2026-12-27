@@ -159,8 +159,17 @@ void Runtime::exchange_finished(const Exchange& e) noexcept {
     m.out_of_order_replies += e.out_of_order;
     m.sequence_gaps += e.sequence_gap;
     m.boot_changes += e.boot_changes;
+    auto& o = observed_;
+    if (e.epoch != o.epoch) {
+        o.epoch = e.epoch;
+        o.epoch_started_ns = e.epoch_started_ns;
+        o.epoch_nonce = e.epoch_nonce;
+        o.epoch_requests = o.epoch_samples = 0;
+    }
+    ++o.epoch_requests;
+    o.frames += e.frames;
     if (config_.values.workload.kind != PB_RT_WORKLOAD_CLOSED_LOOP)
-        record(m.lateness, e.sample.request_started_ns - e.sample.due_ns);
+        record_between(m.lateness, e.sample.due_ns, e.sample.request_started_ns, o.clock_anomalies);
     if (e.result == Exchange::Result::kTimeout) {
         if (++m.timeouts == 1) events_.add(PB_RT_EVENT_FIRST_TIMEOUT);
         return;
@@ -171,16 +180,24 @@ void Runtime::exchange_finished(const Exchange& e) noexcept {
         return;
     }
     ++m.responses;
-    record(m.exchange, e.sample.classified_ns - e.sample.request_started_ns);
-    record(m.host, e.sample.classified_ns - e.sample.received_ns);
+    ++o.epoch_samples;
+    record_between(m.exchange, e.sample.request_started_ns, e.sample.classified_ns, o.clock_anomalies);
+    record_between(m.host, e.sample.received_ns, e.sample.classified_ns, o.clock_anomalies);
+    record_stage(o.validate, e.sample.received_ns, e.validated_ns, o.clock_anomalies);
+    record_stage(o.process, e.validated_ns, e.sample.classified_ns, o.clock_anomalies);
     pb_rt_sample sample = e.sample;
     sample.index = ++samples_;  // From 1, as in the Python SDK.
-    if (capture_.started() && !capture_.offer(sample, transport_->source()) && !capture_ended_) {
-        // The capture has ended by its own rules. Acquisition goes on, as in the Python SDK.
-        const auto status = capture_.status();
-        if (status.closed) {
-            capture_ended_ = true;
-            events_.add(PB_RT_EVENT_CAPTURE_ENDED, status.primary_error, status.os_error);
+    if (capture_.started()) {
+        if (capture_.offer(sample, transport_->source())) {
+            // T3 exists only for a record the capture admitted.
+            record_stage(o.accept, e.sample.classified_ns, now_ns(), o.clock_anomalies);
+        } else if (!capture_ended_) {
+            // The capture has ended by its own rules. Acquisition goes on, as in the Python SDK.
+            const auto status = capture_.status();
+            if (status.closed) {
+                capture_ended_ = true;
+                events_.add(PB_RT_EVENT_CAPTURE_ENDED, status.primary_error, status.os_error);
+            }
         }
     }
     if (!queue_.push(sample)) {
@@ -329,6 +346,21 @@ void Runtime::metrics(pb_rt_metrics_data& out) noexcept {
     const Lock lock(mutex_);
     out = metrics_;
     if (state_ == PB_RT_RUNNING) out.running_ns = now_ns() - running_since_ns_;
+}
+
+void Runtime::observe(pb_rt_observation& out) noexcept {
+    const Lock lock(mutex_);
+    out = observed_;
+    out.version = PB_RT_OBSERVATION_VERSION;
+    out.state = state_;
+    out.capture_state = capture_state(capture_.started(), capture_.status());
+    out.samples = samples_;
+    out.queue_capacity = queue_.capacity();
+    out.queue_high_water = queue_.high_water();
+    out.queued = queue_.size();
+    capture_.observe(out.capture, out.wake, out.stages);
+    out.snapshot_ns = now_ns();
+    if (out.queued != 0) out.oldest_queued_ns = out.snapshot_ns - std::min(out.snapshot_ns, queue_.oldest_ns());
 }
 
 std::uint32_t Runtime::events(std::uint64_t after, pb_rt_event* out, std::uint32_t capacity) noexcept {

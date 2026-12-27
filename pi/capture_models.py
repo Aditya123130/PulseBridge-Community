@@ -54,7 +54,7 @@ STAGE_NAMES = ('queue_wait', 'write', 'flush')
 STAGE_BUCKETS = 65
 STAGE_FLUSH_CAPACITY = 4096
 # A percentile is reported only from enough samples to contain it.
-_STAGE_PERCENTILES = (('p50', .5, 1), ('p99', .99, 100), ('p999', .999, 1000))
+_STAGE_PERCENTILES = (('p50', .5, 1), ('p95', .95, 20), ('p99', .99, 100), ('p999', .999, 1000))
 
 
 def summarize_stages(raw):
@@ -68,7 +68,8 @@ def summarize_stages(raw):
     stages = {}
     for name in STAGE_NAMES:
         count, total, longest, buckets = (raw[name][key] for key in ('count', 'sum_ns', 'max_ns', 'buckets'))
-        stage = dict(count=count, mean_ns=total / count if count else None, max_ns=longest if count else None)
+        stage = dict(count=count, mean_ns=total / count if count else None, max_ns=longest if count else None,
+                     min_ns=raw[name].get('min_ns') if count else None)
         for label, fraction, needed in _STAGE_PERCENTILES:
             value = None
             if count >= needed:
@@ -84,6 +85,27 @@ def summarize_stages(raw):
     return dict(enabled=bool(raw['enabled']), clock_resolution_ns=raw['clock_resolution_ns'] or None,
                 dropped=raw['dropped'], sync_ns=raw['sync_ns'] if raw['synced'] else None,
                 flush_capacity=STAGE_FLUSH_CAPACITY, stages=stages)
+
+
+PROGRESS_VERSION = 1
+# The counters of one progress snapshot, as pb_progress in native/pb_capture.h.
+PROGRESS_COUNTERS = (
+    'snapshot_ns', 'origin_ns', 'offered', 'admitted', 'rejected', 'written', 'failed', 'discarded', 'pending',
+    'pending_bytes', 'high_water_records', 'high_water_bytes', 'refused_closed', 'refused_generation', 'flushed',
+    'pressure_episodes', 'pressure_ns', 'clock_anomalies')
+
+
+def summarize_progress(raw, *, durable, durable_ns, oldest_pending_ns, under_pressure, writer_alive):
+    """One coherent progress snapshot from either engine; None is a value that does not exist.
+
+    offered == admitted + rejected, admitted == written + failed + discarded + pending and
+    durable <= flushed <= written. "unflushed" records were written to the writer's buffer
+    only: after a failure they may or may not be in the file.
+    """
+    result = dict(version=PROGRESS_VERSION, **{name: raw[name] for name in PROGRESS_COUNTERS})
+    result.update(unflushed=raw['written'] - raw['flushed'], durable=durable, durable_ns=durable_ns,
+                  oldest_pending_ns=oldest_pending_ns, under_pressure=under_pressure, writer_alive=writer_alive)
+    return result
 
 
 @dataclass(frozen=True, slots=True)

@@ -116,6 +116,16 @@ pb_status CaptureSink::status() const noexcept {
     return status;
 }
 
+void CaptureSink::observe(pb_progress& progress, pb_wake_stats& wake, pb_stage_stats& stages) const noexcept {
+    progress = {};
+    wake = {};
+    stages = {};
+    if (engine_ == nullptr) return;
+    pb_engine_progress(engine_, &progress, sizeof progress);
+    pb_engine_wake_stats(engine_, &wake, sizeof wake);
+    pb_engine_stage_stats(engine_, &stages, sizeof stages);
+}
+
 void CaptureSink::abandon(const std::string& path) noexcept {
     if (engine_ == nullptr) return;
     request_stop(true);

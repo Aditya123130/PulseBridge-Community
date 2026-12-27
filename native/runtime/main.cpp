@@ -2,6 +2,7 @@
 // docs/V85_A1_STANDALONE_RUNTIME_GUIDE.md describes the options and the output.
 #include <signal.h>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cerrno>
@@ -11,6 +12,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <exception>
+#include <iterator>
 #include <memory>
 #include <optional>
 #include <string>
@@ -263,7 +265,50 @@ std::string histogram(const pb_rt_histogram& h) {
         .raw("buckets", buckets + ']').close();
 }
 
-std::string summary_line(const char* source_kind, const pb_rt_status_data& s, const pb_rt_metrics_data& m) {
+std::string stage(const pb_rt_histogram& h, std::uint64_t min_ns) {
+    Json out;
+    out.raw("durations", histogram(h));
+    if (h.count == 0) return out.raw("min_ns", "null").close();
+    return out.number("min_ns", min_ns).close();
+}
+
+pb_rt_histogram engine_stage(const pb_stage_histogram& h) {
+    pb_rt_histogram out{h.count, h.sum_ns, h.max_ns, {}};
+    std::copy(std::begin(h.buckets), std::end(h.buckets), out.buckets);
+    return out;
+}
+
+// What a session measured of itself: epochs, stage timing, queue pressure and the writer's
+// wakes. A time that was not measured is null, never 0.
+std::string observation(const pb_rt_observation& o) {
+    const auto& p = o.capture;
+    Json out;
+    out.number("version", o.version).number("snapshot_ns", o.snapshot_ns).number("epoch", o.epoch)
+        .number("epoch_requests", o.epoch_requests).number("epoch_samples", o.epoch_samples)
+        .number("frames", o.frames).number("clock_anomalies", o.clock_anomalies + p.clock_anomalies)
+        .number("queue_capacity", o.queue_capacity).number("queue_high_water", o.queue_high_water)
+        .raw("validate", stage(o.validate.durations, o.validate.min_ns))
+        .raw("process", stage(o.process.durations, o.process.min_ns))
+        .raw("accept", stage(o.accept.durations, o.accept.min_ns));
+    if (p.version == 0) return out.raw("capture", "null").close();
+    Json capture;
+    capture.number("flushed", p.flushed).number("refused_closed", p.refused_closed)
+        .number("high_water_records", p.high_water_records).number("high_water_bytes", p.high_water_bytes)
+        .number("pressure_episodes", p.pressure_episodes).number("pressure_ns", p.pressure_ns);
+    if ((p.flags & PB_PROGRESS_DURABLE) != 0) capture.number("durable", p.durable).number("durable_ns", p.durable_ns);
+    else capture.raw("durable", "null").raw("durable_ns", "null");
+    capture.raw("queue_wait", stage(engine_stage(o.stages.queue_wait), p.queue_wait_min_ns))
+        .raw("write", stage(engine_stage(o.stages.write), p.write_min_ns))
+        .raw("flush", stage(engine_stage(o.stages.flush), p.flush_min_ns))
+        .number("timing_dropped", o.stages.dropped).number("notifies", o.wake.notifies)
+        .number("wakes_notified", o.wake.wakes_notified).number("wakes_timed", o.wake.wakes_timed)
+        .number("batches", o.wake.batches).number("batched_records", o.wake.batched_records)
+        .number("max_batch_taken", o.wake.max_batch_taken).number("max_queue_wait_ns", o.wake.max_queue_wait_ns);
+    return out.raw("capture", capture.close()).close();
+}
+
+std::string summary_line(const char* source_kind, const pb_rt_status_data& s, const pb_rt_metrics_data& m,
+                         const pb_rt_observation& o) {
     Json capture;
     capture.text("state", pb_rt_name(PB_RT_NAME_CAPTURE_STATE, s.capture_state)).text("capture_id", s.capture_id)
         .text("primary_error", pb_rt_name(PB_RT_NAME_CAPTURE_ERROR, s.capture_primary_error))
@@ -286,7 +331,7 @@ std::string summary_line(const char* source_kind, const pb_rt_status_data& s, co
         .text("outcome", pb_rt_name(PB_RT_NAME_OUTCOME, s.outcome)).text("reason", pb_rt_name(PB_RT_NAME_REASON, s.reason))
         .number("os_error", s.os_error).number("samples", s.samples).number("delivered", s.delivered)
         .number("dropped", s.dropped).number("discarded", s.discarded).raw("capture", capture.close())
-        .raw("metrics", metrics.close()).close() + '\n';
+        .raw("metrics", metrics.close()).raw("observation", observation(o)).close() + '\n';
 }
 
 const char* source_name(std::uint32_t kind) {
@@ -362,8 +407,10 @@ int run(int argc, char** argv) {
     pb_rt_metrics_data metrics;
     pb_rt_status(runtime, &status, sizeof status);
     pb_rt_metrics(runtime, &metrics, sizeof metrics);
+    pb_rt_observation observed;
+    pb_rt_observe(runtime, &observed, sizeof observed);
     pb_rt_destroy(runtime);
-    output_ok = output_ok && put(summary_line(source_kind, status, metrics));
+    output_ok = output_ok && put(summary_line(source_kind, status, metrics, observed));
     if (std::fflush(stdout) != 0 || !output_ok) {
         std::fprintf(stderr, "pulsebridge-runtime: could not write the output\n");
         return kOutputFailed;

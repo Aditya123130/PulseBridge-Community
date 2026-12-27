@@ -33,6 +33,8 @@ End Session::run(const Peer& peer, const StopToken& stop, ExchangeSink& sink) no
     identity_.expected_mode = PB_DP_BOOT_EQUAL;
     identity_.expected_boot = peer.boot_id;
     const std::uint64_t begin = now_ns();
+    epoch_ = 1;
+    epoch_started_ns_ = begin;
     const std::uint64_t end = config_.max_duration_ns == 0 ? kNever : add_saturating(begin, config_.max_duration_ns);
     int silent = 0;
     for (std::uint64_t request = 0;; ++request) {
@@ -55,6 +57,9 @@ End Session::run(const Peer& peer, const StopToken& stop, ExchangeSink& sink) no
         sample.request_started_ns = now_ns();
         if (sample.request_started_ns >= end) return {PB_RT_REASON_DURATION_LIMIT};
         if (!workload_.paced()) sample.due_ns = sample.request_started_ns;
+        result.epoch = epoch_;
+        result.epoch_started_ns = epoch_started_ns_;
+        result.epoch_nonce = identity_.nonce;
         const auto answer_by = add_saturating(sample.request_started_ns, config_.response_timeout_ns);
         const int rc = exchange(std::min(answer_by, end), stop, result);
         const bool session_over = rc == ETIMEDOUT && end < answer_by;  // Not the reply's deadline.
@@ -85,6 +90,8 @@ int Session::renew(std::uint64_t at, std::uint64_t end, const StopToken& stop) n
     identity_.sequence_valid = 0;  // The device counts from the start again.
     identity_.expected_boot = peer.boot_id;
     pb_dp_reset_frames(plane_.get());
+    ++epoch_;
+    epoch_started_ns_ = now_ns();
     return 0;
 }
 
@@ -105,6 +112,7 @@ int Session::exchange(std::uint64_t deadline, const StopToken& stop, Exchange& o
         ++out.reads;
         out.bytes_rx += count;
         if (const int rc = pb_dp_feed_binary(plane_.get(), buffer_.data(), count, &identity_, &r); rc != 0) return rc;
+        out.frames += r.frames;
         out.format_errors += r.format_errors;
         out.crc_errors += r.crc_errors;
         out.parser_overflows += r.parser_overflows;
@@ -116,6 +124,7 @@ int Session::exchange(std::uint64_t deadline, const StopToken& stop, Exchange& o
         if (r.accepted != 0) break;
         if (s.received_ns >= deadline) return ETIMEDOUT;  // A chattering link cannot hold the request open.
     }
+    out.validated_ns = r.analysis_start_ns;
     out.sequence_gap = r.sequence_gap;
     out.boot_changes = r.boot_changed;
     s.classified_ns = r.analysis_end_ns;

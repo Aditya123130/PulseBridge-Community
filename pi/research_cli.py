@@ -1,9 +1,11 @@
 """Bounded CLI adapters over the public research SDK; no transport backend here."""
 import argparse
 from collections.abc import Mapping
+from contextlib import contextmanager
 from dataclasses import fields, is_dataclass
 import math
 from pathlib import Path
+import signal
 import sys
 import threading
 import time
@@ -178,8 +180,45 @@ def _capture_window(seconds):
     return window, window + _CAPTURE_MARGIN_S
 
 
-def _acquire(args, recording, cancelled, *, event_mode=False):
-    from . import Client, ClientConfig, CaptureConfig, SampleTimeout, ShutdownError
+class _StopRequest:
+    """A flag that a signal handler may set at any moment.
+
+    threading.Event.set() takes a lock: a second signal inside it would wait for itself.
+    """
+    _set = False
+
+    def set(self):
+        self._set = True
+
+    def is_set(self):
+        return self._set
+
+
+@contextmanager
+def _interrupts_ask_for_a_stop(stop):
+    """Let every Ctrl-C ask for a stop, and raise none of them as KeyboardInterrupt.
+
+    Python can raise KeyboardInterrupt between taking a lock and entering its with block. The
+    lock then stays taken, and closing the client would wait for it without end. Every wait
+    inside is bounded or repeated until the writer has ended, so no Ctrl-C is needed to break
+    one; reading the configuration can wait without end and stays outside. SIGTERM still ends the process at once and leaves a recoverable file.
+    """
+    if (threading.current_thread() is not threading.main_thread()
+            or signal.getsignal(signal.SIGINT) is not signal.default_int_handler):
+        yield
+        return
+
+    def request(number, frame):
+        stop.set()
+    signal.signal(signal.SIGINT, request)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGINT, signal.default_int_handler)
+
+
+def _acquisition_config(args, recording):
+    from . import ClientConfig
     overrides = {key: getattr(args, key) for key in
                  ('backend', 'port', 'profile', 'board_profile', 'rate', 'warmup_rate', 'threshold', 'boot_wait')
                  if hasattr(args, key)}
@@ -188,6 +227,11 @@ def _acquire(args, recording, cancelled, *, event_mode=False):
         from . import capture_engines
         if not capture_engines()['native']:
             raise CommandError('capture_engine_unavailable', 3)
+    return config
+
+
+def _acquire(args, config, recording, cancelled, *, event_mode=False):
+    from . import Client, CaptureConfig, SampleTimeout, ShutdownError
     client = Client(config)
     handle = None
     status = None
@@ -202,7 +246,7 @@ def _acquire(args, recording, cancelled, *, event_mode=False):
         client.open(timeout=min(args.timeout, 5))
         if event_mode:
             subscription = client.events(capacity=16)
-        if recording:
+        if recording and not cancelled.is_set():  # A stop during the opening leaves no file.
             seconds, limit = _capture_window(args.seconds)
             handle = client.start_capture(args.output, config=CaptureConfig(max_file_bytes=args.max_bytes,
                                                                           max_duration_s=limit), engine=args.engine)
@@ -236,8 +280,12 @@ def _acquire(args, recording, cancelled, *, event_mode=False):
         cancelled.set()
         interrupted = True
     except BaseException as exc:
-        failure = exc
+        if cancelled.is_set() and handle is None:
+            interrupted = True  # Stopped by the user before anything was recorded.
+        else:
+            failure = exc
     finally:
+        interrupted = interrupted or cancelled.is_set()
         if subscription is not None:
             subscription.close()
         if handle is not None:
@@ -246,6 +294,7 @@ def _acquire(args, recording, cancelled, *, event_mode=False):
                     # Polling keeps ownership until the writer ends. SDK stop()
                     # would record the first elapsed poll as a permanent
                     # shutdown failure, although this loop never gives up.
+                    interrupted = interrupted or cancelled.is_set()
                     handle._request_stop(interrupted or failure is not None)
                     status = handle._poll(.5)
                     if not status.writer_alive:
@@ -262,6 +311,7 @@ def _acquire(args, recording, cancelled, *, event_mode=False):
                 print('cleanup_pending: acquisition remains owned', file=sys.stderr)
                 cancelled.set()
                 interrupted = True
+        interrupted = interrupted or cancelled.is_set()
     if failure is not None:
         raise failure
     if event_mode:
@@ -293,7 +343,12 @@ def _run(command, args, cancelled):
             _require(args, 'output')
         if args.session_id is not None and (command != 'events' or not 1 <= len(args.session_id) <= 128):
             raise CommandError('invalid_session_filter')
-        result = _acquire(args, command == 'capture', cancelled, event_mode=command == 'events')
+        stop = _StopRequest()
+        config = _acquisition_config(args, command == 'capture')
+        with _interrupts_ask_for_a_stop(stop):
+            result = _acquire(args, config, command == 'capture', stop, event_mode=command == 'events')
+        if stop.is_set():  # Too late to shorten the acquisition; the result is reported, not published.
+            raise CommandError('interrupted', 130, result)
         return result if command == 'capture' else _publish(args, result, cancel_event=cancelled)
     if command == 'capture' and action == 'engines':
         from . import capture_engines

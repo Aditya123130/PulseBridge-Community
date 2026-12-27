@@ -17,7 +17,8 @@ import uuid
 from ._sample_snapshot import _CAPTURE_KEYS, _SampleSnapshot
 from .capture import CaptureHandle, _capture_values_valid, _open_output, _remove_unused_output, _timeout
 from .capture_format import _canonical_body, make_header
-from .capture_models import STAGE_BUCKETS, STAGE_NAMES, WAKE_POLICIES, CaptureConfig, CaptureStatus, summarize_stages
+from .capture_models import (PROGRESS_COUNTERS, PROGRESS_VERSION, STAGE_BUCKETS, STAGE_NAMES, WAKE_POLICIES,
+                             CaptureConfig, CaptureStatus, summarize_progress, summarize_stages)
 
 ABI_VERSION = 2
 LIBRARY = Path(__file__).with_name('libpulsebridge_capture.so')
@@ -75,6 +76,17 @@ class _StageStats(ctypes.Structure):
         (name, _StageHistogram) for name in STAGE_NAMES]
 
 
+class _Progress(ctypes.Structure):
+    _fields_ = [('version', c_uint32), ('flags', c_uint32)] + [(name, c_uint64) for name in (
+        'snapshot_ns', 'origin_ns', 'offered', 'admitted', 'rejected', 'written', 'failed', 'discarded', 'pending',
+        'pending_bytes', 'high_water_records', 'high_water_bytes', 'refused_closed', 'refused_generation', 'flushed',
+        'durable', 'durable_ns', 'oldest_pending_ns', 'pressure_episodes', 'pressure_ns', 'clock_anomalies',
+        'queue_wait_min_ns', 'write_min_ns', 'flush_min_ns')]
+
+
+_OLDEST, _DURABLE, _PRESSURE, _WRITER_ALIVE = 2, 4, 8, 16  # PB_PROGRESS_* flags
+
+
 class EngineUnavailable(Exception):
     """The native engine cannot be used here; the argument is a finite code."""
 
@@ -107,6 +119,7 @@ class Library:
             self.wake_stats = bind(held, 'pb_engine_wake_stats', c_int, c_void_p, c_void_p, c_size_t)
             self.set_timing = bind(held, 'pb_engine_set_timing', c_int, c_void_p, c_int)
             self.stage_stats = bind(held, 'pb_engine_stage_stats', c_int, c_void_p, c_void_p, c_size_t)
+            self.progress = bind(held, 'pb_engine_progress', c_int, c_void_p, c_void_p, c_size_t)
         except AttributeError:  # Some other shared library.
             raise EngineUnavailable('incompatible') from None
 
@@ -215,7 +228,7 @@ class NativeCaptureHandle(CaptureHandle):
     def _offer_sample(self, row, source_kind, generation):
         if type(row) is _SampleSnapshot:
             if row.generation != generation:
-                return False
+                return self._refuse_generation()
             values = row.capture_values if row.capture_valid else None
         else:
             values = self._mapping_values(row, source_kind)
@@ -252,6 +265,27 @@ class NativeCaptureHandle(CaptureHandle):
         self._library.status(self._engine, ctypes.byref(status))
         return status
 
+    def _refuse_generation(self):
+        # No capture has generation 0, so the engine counts this as a refused generation.
+        return bool(self._library.offer(self._engine, 0, None))
+
+    def _native_progress(self):
+        progress = _Progress()
+        if (self._library.progress(self._engine, ctypes.byref(progress), ctypes.sizeof(progress)) or
+                progress.version != PROGRESS_VERSION):
+            raise RuntimeError('native capture engine refused a progress snapshot')
+        return progress
+
+    def progress(self):
+        """One coherent snapshot of the engine, as CaptureHandle.progress."""
+        p = self._native_progress()
+        durable = bool(p.flags & _DURABLE)
+        return summarize_progress(
+            {name: getattr(p, name) for name in PROGRESS_COUNTERS},
+            durable=p.durable if durable else None, durable_ns=p.durable_ns if durable else None,
+            oldest_pending_ns=p.oldest_pending_ns if p.flags & _OLDEST else None,
+            under_pressure=bool(p.flags & _PRESSURE), writer_alive=bool(p.flags & _WRITER_ALIVE))
+
     def wake_counters(self):
         """Writer wake policy counters, as CaptureHandle.wake_counters."""
         stats = _WakeStats()
@@ -265,9 +299,11 @@ class NativeCaptureHandle(CaptureHandle):
         stats = _StageStats()
         self._library.stage_stats(self._engine, ctypes.byref(stats), ctypes.sizeof(stats))
         raw = {name: getattr(stats, name) for name in ('enabled', 'clock_resolution_ns', 'dropped', 'synced', 'sync_ns')}
+        least = self._native_progress()  # Taken later, so no stage counted above lacks its minimum.
         for name in STAGE_NAMES:
             h = getattr(stats, name)
-            raw[name] = dict(count=h.count, sum_ns=h.sum_ns, max_ns=h.max_ns, buckets=list(h.buckets))
+            raw[name] = dict(count=h.count, sum_ns=h.sum_ns, max_ns=h.max_ns, buckets=list(h.buckets),
+                             min_ns=getattr(least, f'{name}_min_ns'))
         return summarize_stages(raw)
 
     def native_counters(self):

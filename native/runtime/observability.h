@@ -16,6 +16,25 @@ inline void record(pb_rt_histogram& histogram, std::uint64_t duration_ns) noexce
     ++histogram.buckets[std::bit_width(duration_ns)];
 }
 
+// One stage from its first to its last clock reading, both CLOCK_MONOTONIC. A stage that
+// would end before it began is a clock error: it is counted and never becomes a duration.
+inline void record_stage(pb_rt_stage& stage, std::uint64_t from, std::uint64_t to, std::uint64_t& anomalies) noexcept {
+    if (to < from) {
+        ++anomalies;
+        return;
+    }
+    const std::uint64_t duration = to - from;
+    if (stage.durations.count == 0 || duration < stage.min_ns) stage.min_ns = duration;
+    record(stage.durations, duration);
+}
+
+// For the histograms of pb_rt_metrics_data, which have no minimum.
+inline void record_between(pb_rt_histogram& histogram, std::uint64_t from, std::uint64_t to,
+                           std::uint64_t& anomalies) noexcept {
+    if (to < from) ++anomalies;
+    else record(histogram, to - from);
+}
+
 class EventLog {
 public:
     void add(std::uint32_t code, std::uint64_t detail = 0, std::uint32_t os_error = 0) noexcept {

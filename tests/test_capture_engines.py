@@ -399,6 +399,20 @@ class EngineContract:
 
     # --- real operating-system faults ---
 
+    def test_a_directory_without_permission_starts_nothing(self):
+        if os.geteuid() == 0:
+            self.skipTest('root ignores the permissions of a directory')
+        closed = Path(self.directory.name) / 'closed'
+        closed.mkdir()
+        closed.chmod(0o500)
+        before = len(os.listdir('/proc/self/fd'))
+        try:
+            with self.assertRaises(PermissionError):
+                self.create(closed / 'capture', session_id=SID, generation=3, config=CaptureConfig())
+        finally:
+            closed.chmod(0o700)
+        self.assertEqual((list(closed.iterdir()), len(os.listdir('/proc/self/fd'))), ([], before))
+
     def test_full_device(self):
         handle = self.make(_fd=os.open('/dev/full', os.O_WRONLY))
         for i in range(200):
@@ -1112,6 +1126,10 @@ class InterfaceTests(unittest.TestCase):
             # V8.5 A4: CaptureConfig's 'colocated' is PB_WAKE_IMMEDIATE_COLOCATED.
             self.assertEqual(codes.pop('WAKE_' + ('IMMEDIATE_COLOCATED' if name == 'colocated' else name.upper())),
                              str(number))
+        # V8.5 A5: the flags of pb_progress, which the adapter names too.
+        self.assertEqual(codes.pop('PROGRESS_TIMING'), '1')  # The adapter has stage_timing()['enabled'].
+        for flag in ('OLDEST', 'DURABLE', 'PRESSURE', 'WRITER_ALIVE'):
+            self.assertEqual(codes.pop('PROGRESS_' + flag), str(getattr(native, '_' + flag)))
         self.assertEqual(len(codes), len(native._ERRORS) + len(native._SOURCES))
 
 
@@ -1478,13 +1496,14 @@ class InterpreterExitTests(unittest.TestCase):
         """
         # The held policy keeps every record queued for 30 s: exit must write them without waiting.
         held = dict(wake_policy='batch', wake_batch_records=1000, wake_budget_s=30, flush_interval_s=30)
+        library = str(fixture.library_path())  # May compile it, which is not part of the time measured below.
         endings = (('', 0), ('raise SystemExit(7)', 7), ('1 / 0', 1), ('handle.cycle = handle', 0))
         for number, ((ending, status), config) in enumerate([(e, {}) for e in endings] + [(e, held) for e in endings]):
             with self.subTest(ending=ending, config=config), tempfile.TemporaryDirectory() as tmp:
                 path = Path(tmp) / str(number)
                 started = time.monotonic()
                 result = subprocess.run([sys.executable, '-c', code % ending, str(ROOT), str(ROOT / 'tests'),
-                                         str(fixture.library_path()), str(path), repr(config)],
+                                         library, str(path), repr(config)],
                                         capture_output=True, text=True, timeout=60)
                 self.assertEqual(result.returncode, status, result.stderr)
                 self.assertLess(time.monotonic() - started, 15)

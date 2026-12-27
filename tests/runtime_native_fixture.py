@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import tempfile
 
+from pi._capture_native import _Progress, _StageStats, _WakeStats
 from tests.capture_native_fixture import ROOT, builder
 
 # Calls the check programs replace (tests/native/check_support.h), and those only serial_check.cpp replaces.
@@ -59,7 +60,12 @@ Metrics = _struct('Metrics', *_many(
               'duplicate_replies out_of_order_replies sequence_gaps boot_changes reads bytes_rx bytes_tx start_ns '
               'stop_ns running_ns acquire_cpu_ns'), *_many(Histogram, 'exchange host lateness'))
 Event = _struct('Event', *_many(c_uint64, 'sequence time_ns detail'), *_many(c_uint32, 'code os_error'))
-STRUCTS = dict(pb_rt_workload=Workload, pb_rt_synthetic=Synthetic, pb_rt_serial=Serial, pb_rt_capture=Capture,
+Stage = _struct('Stage', ('durations', Histogram), ('min_ns', c_uint64))
+Observation = _struct('Observation', *_many(c_uint32, 'version state capture_state epoch_nonce'), *_many(
+    c_uint64, 'snapshot_ns epoch epoch_started_ns epoch_requests epoch_samples samples frames clock_anomalies queued '
+              'queue_capacity queue_high_water oldest_queued_ns'), *_many(Stage, 'validate process accept'),
+    ('capture', _Progress), ('wake', _WakeStats), ('stages', _StageStats))
+STRUCTS = dict(pb_rt_stage=Stage, pb_rt_observation=Observation, pb_rt_workload=Workload, pb_rt_synthetic=Synthetic, pb_rt_serial=Serial, pb_rt_capture=Capture,
                pb_rt_config=Config, pb_rt_sample=Sample, pb_rt_status_data=Status, pb_rt_histogram=Histogram,
                pb_rt_metrics_data=Metrics, pb_rt_event=Event)
 
@@ -102,6 +108,7 @@ def runtime_library():
             ('wait', c_int, (c_void_p, c_int64)), ('destroy', c_int, (c_void_p,)),
             ('status', c_int, (c_void_p, pointers['pb_rt_status_data'], c_size_t)),
             ('metrics', c_int, (c_void_p, pointers['pb_rt_metrics_data'], c_size_t)),
+            ('observe', c_int, (c_void_p, pointers['pb_rt_observation'], c_size_t)),
             ('read', c_int, (c_void_p, pointers['pb_rt_sample'], c_size_t, c_uint32, c_int64, POINTER(c_uint32))),
             ('events', c_int, (c_void_p, c_uint64, pointers['pb_rt_event'], c_size_t, c_uint32, POINTER(c_uint32))),
             ('name', c_char_p, (c_uint32, c_uint32))):
@@ -165,6 +172,12 @@ class Session:
         out = Metrics()
         if self.lib.pb_rt_metrics(self.handle, out, ctypes.sizeof(out)):
             raise AssertionError('pb_rt_metrics failed')
+        return out
+
+    def observe(self):
+        out = Observation()
+        if self.lib.pb_rt_observe(self.handle, out, ctypes.sizeof(out)):
+            raise AssertionError('pb_rt_observe failed')
         return out
 
     def read(self, capacity=1024, timeout_ns=20 * SECOND):

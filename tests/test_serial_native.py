@@ -389,6 +389,18 @@ class SerialProgramTests(SerialCase):
         self.assertTrue(300 <= metrics['stale_replies'] <= 300 + 375, metrics['stale_replies'])
         self.assertEqual((metrics['sequence_gaps'], again['metrics']['responses']), (15, 1500))
 
+    def test_a_renewed_session_is_a_new_epoch(self):
+        # The device forgets a session after 2 s without a request, so each of these needs its own.
+        with Device() as device:
+            code, lines, errors = self.run_program('--port', device.path, '--events', 3, '--samples', '--periodic', 2_300_000_000)
+            report = device.report()
+        self.assertEqual((code, errors), (0, ''))
+        summary, seen = lines[-1], lines[-1]['observation']
+        self.assertEqual((seen['epoch'], report['handshakes']), (report['handshakes'], 3))
+        self.assertEqual((seen['epoch_requests'], seen['epoch_samples'], summary['metrics']['responses']), (1, 1, 3))
+        self.assertEqual([line['request_id'] for line in lines[:-1]], [1, 1, 1])
+        self.assertEqual((summary['metrics']['sequence_gaps'], summary['metrics']['stale_replies'], seen['clock_anomalies']), (0, 0, 0))
+
     def test_failures_have_their_exit_status(self):
         missing = self.directory / 'missing'
         cases = [('--port', '/dev/pb-missing', 'open_failed', errno.ENOENT), ('--port', '/dev/null', 'open_failed', errno.ENOTTY)]

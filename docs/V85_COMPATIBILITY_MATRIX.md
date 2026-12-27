@@ -21,6 +21,10 @@ The software version string is still `8.4.0` (`pi/version.py`). Changing it to a
 development identity is an open owner decision. Until then, built packages and capture
 headers say `8.4.0`.
 
+Stage A5 adds, and changes nothing that existed: `pb_engine_progress` (capture ABI still 2), `pb_rt_observe` (runtime ABI
+still 1; `pb_runtime.h` now includes `pb_capture.h`), `CaptureHandle.progress()`, and the key `observation` in the runtime's
+JSON summary. See the [A5 closure report](V85_A5_CLOSURE_REPORT.md#6-compatibility).
+
 ## Capture files between versions
 
 Each version must read every file the other writes as complete and intact, and count the

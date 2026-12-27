@@ -1,6 +1,6 @@
 name: V8.5 development checks
 
-# Hosted checks for the V8.5 native data plane and runtime on its development branch. Results
+# Hosted checks for the V8.5 native data plane and runtime on its development branches. Results
 # are "hosted-verified" development evidence: shared runners are not a controlled
 # host, so nothing here is a performance acceptance, and nothing here is a release
 # qualification (that stays in software-qualification.yml). It never publishes.
@@ -10,6 +10,7 @@ on:
   push:
     branches:
       - development/v8.5-low-latency-architecture
+      - development/v8.5-a5-timing-overload-recovery
   workflow_dispatch:
     inputs:
       seeds:

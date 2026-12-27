@@ -19,6 +19,7 @@ public:
         }
         slots_[(head_ + size_) % slots_.size()] = sample;
         ++size_;
+        high_water_ = std::max(high_water_, size_);
         return true;
     }
     [[nodiscard]] std::uint32_t pop(pb_rt_sample* out, std::uint32_t capacity) noexcept {
@@ -35,6 +36,10 @@ public:
         discarded_ += size_;
         size_ = 0;
     }
+    // When the oldest queued sample was received. Requires size() != 0.
+    [[nodiscard]] std::uint64_t oldest_ns() const noexcept { return slots_[head_].received_ns; }
+    [[nodiscard]] std::size_t capacity() const noexcept { return slots_.size(); }
+    [[nodiscard]] std::size_t high_water() const noexcept { return high_water_; }
     [[nodiscard]] std::size_t size() const noexcept { return size_; }
     [[nodiscard]] std::uint64_t delivered() const noexcept { return delivered_; }
     [[nodiscard]] std::uint64_t dropped() const noexcept { return dropped_; }
@@ -42,7 +47,7 @@ public:
 
 private:
     std::vector<pb_rt_sample> slots_;
-    std::size_t head_ = 0, size_ = 0;
+    std::size_t head_ = 0, size_ = 0, high_water_ = 0;
     std::uint64_t delivered_ = 0, dropped_ = 0, discarded_ = 0;
 };
 

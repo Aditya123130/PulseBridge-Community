@@ -47,7 +47,9 @@ class CaptureQueueModelTests(unittest.TestCase):
         """If one of these lines changes, re-derive the model before trusting it."""
         source = (ROOT / 'pi/capture.py').read_text(encoding='utf-8')
         for line in (
-            'if generation != self.generation or self._closed:',
+            # A5 counts the two refusals apart; together they are still the model's one refusal.
+            'if generation != self.generation:\n                self._refused_generation += 1\n                return False',
+            'if self._closed:\n                self._refused_closed += 1\n                return False',
             'elif self._pending >= self.config.max_pending_records:',
             "self._cancelled = self._cancelled or (cancel and not self._decided)",
             'if self._cancelled or self._primary is not None:\n                        self._discard_locked()',

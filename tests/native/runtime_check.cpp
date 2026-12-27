@@ -5,6 +5,7 @@
 //
 //   runtime_check DIRECTORY [ROUNDS]
 #include "check_support.h"
+#include "runtime/observability.h"
 
 using namespace check;
 
@@ -423,12 +424,29 @@ void concurrent_hosts(int rounds) {
 
 }  // namespace
 
+// A clock that goes back is counted. It gives no duration, not even zero.
+void clock_anomalies() {
+    std::uint64_t anomalies = 0;
+    pb_rt_stage stage{};
+    pbrt::record_stage(stage, 200, 100, anomalies);
+    CHECK(anomalies == 1 && stage.durations.count == 0 && stage.durations.max_ns == 0 && stage.min_ns == 0);
+    pbrt::record_stage(stage, 100, 100, anomalies);  // Zero is a duration.
+    pbrt::record_stage(stage, 100, 107, anomalies);
+    CHECK(anomalies == 1 && stage.durations.count == 2 && stage.durations.max_ns == 7 && stage.min_ns == 0);
+    pb_rt_histogram plain{};
+    pbrt::record_between(plain, 200, 100, anomalies);
+    CHECK(anomalies == 2 && plain.count == 0 && plain.max_ns == 0);
+    pbrt::record_between(plain, 100, 107, anomalies);
+    CHECK(anomalies == 2 && plain.count == 1 && plain.max_ns == 7);
+}
+
 int main(int argc, char** argv) {
     role = Role::kHost;
     CHECK(argc >= 2);
     directory = argv[1];
     std::thread([] {}).join();  // A sanitizer starts its own thread with the first one.
     const int rounds = argc > 2 ? std::atoi(argv[2]) : 200;
+    balanced("clock anomalies", clock_anomalies);
     balanced("start failures", start_failures);
     balanced("allocation failures", allocation_failures);
     balanced("stop during start", stop_during_start);

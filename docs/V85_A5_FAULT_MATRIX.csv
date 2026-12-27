@@ -1,0 +1,30 @@
+fault,where,observed result,test,status
+Queue saturation,both capture engines,Refused with queue_limit or byte_limit; capture ends; written records kept and waiting records counted as discarded,test_stalled_writer_hits_queue_limit_without_blocking_acquisition; test_every_small_queue_limit_makes_progress; native exact_limits and queue_fills_to_its_byte_limit,TESTED
+Slow producer,both capture engines,Partial batch is written within its budget,test_a_partial_batch_is_written_within_the_budget; test_samples_of_a_slow_session_are_not_held_back,TESTED
+Slow consumer of samples,Python SDK and native runtime,Newest sample dropped and counted; capture unaffected,test_a_full_queue_drops_the_newest_sample_and_counts_it; test_every_loss_is_in_one_counter,TESTED
+Burst traffic,native runtime and capture,All records accounted,test_named_workloads_and_the_event_limit_in_any_order; benchmark load burst,TESTED
+Sustained overload,both capture engines,Counted once; ends visibly; high water at the limit,test_overload_is_counted_once_and_ends_visibly; native progress_under_pressure,TESTED
+Transport disconnection,serial,LINK_LOST and EIO; accepted records written,serial_check hangup and hangup in an idle wait; test_repeated_open_failure_never_fabricates_rows,TESTED
+Partial read,serial,Frame completed over several reads,serial_check wrap (9-byte fragments),TESTED
+Partial frame at disconnect,serial,Request abandoned; no sample made,serial_check hangup in a frame and stop in a partial frame,TESTED
+Malformed frame,serial and capture,Counted; no sample,serial_check read_faults; test_faults_are_counted_and_do_not_change_the_samples; native malformed_samples,TESTED
+CRC failure,serial,Counted; no later time stamp,test_faults_are_counted_and_do_not_change_the_samples; test_missing_is_not_zero,TESTED
+Sequence wraparound,serial,No gap reported,serial_check wrap; WRAP cases of the serial defects,TESTED
+Device reset,serial,Three timeouts end the native session; Python opens a new epoch,serial_check device restart; test_three_timeouts_close_connection_before_reopen_and_stop,TESTED
+Reconnect while capture runs,serial,New epoch and nonce; capture continues in the same generation,serial_check renewal; test_a_renewed_session_is_a_new_epoch; test_an_idle_renewal_is_a_new_epoch_with_a_new_nonce,TESTED
+Reconnect while stopping or cancelling,serial,No new epoch after the stop,test_a_stop_during_the_renewal_begins_no_epoch; serial_check stop and hangup together,TESTED
+Capture write failure,both capture engines,write_failed; written prefix verifies,native write_faults and transient_write_failure; test_broken_pipe_and_slow_reader,TESTED
+Partial file write,both capture engines,Failure at the size limit; prefix recoverable,test_partial_file_then_size_limit,TESTED
+Disk full (ENOSPC),both capture engines,write_failed or flush_failed through /dev/full; no disk was filled,test_full_device,TESTED
+Permission failure,start of a capture,Start refused; no file and no descriptor left,test_a_directory_without_permission_starts_nothing; test_start_failure_leaves_no_file_or_descriptor,TESTED
+Synchronization failure,both capture engines,sync_failed; durable stays absent,test_sync_failure_on_pipe; test_a_sync_failure_is_not_durability; native sync_and_close_faults,TESTED
+File close failure,both capture engines,close_failed in cleanup_error,test_full_device; native sync_and_close_faults,TESTED
+Writer stall,both capture engines,Backlog and oldest age visible; stop bounded by its timeout,test_a_stalled_writer_shows_its_backlog_and_a_reader_never_waits_for_it; native blocked_disk,TESTED
+Control-channel saturation,native runtime and session,Repeated requests change nothing; no queue of requests exists,serial_check stop in traffic (three requests); test_concurrent_waiters_all_return,TESTED
+Diagnostic consumer stall,Python session,Session and capture continue,test_readers_that_stall_do_not_stop_the_session,TESTED
+Clock discontinuity (simulated),all engines,Counted as an anomaly; never in a histogram,native clock_anomalies; test_a_negative_stage_is_counted_and_never_recorded; test_a_clock_that_goes_back_gives_no_duration,TESTED
+Process termination,both capture engines,Readable prefix without a footer; reported as interrupted,test_killed_process_leaves_a_recoverable_prefix,TESTED
+Concurrent stop and cancel,capture and runtime,One terminal state; discards counted,test_late_cancel_after_a_timed_out_stop_changes_nothing; native concurrent_use and concurrent_hosts,TESTED
+Repeated start and stop,all,No thread; descriptor or memory left,native many_lifecycles and repeated_lifecycles; test_no_thread_or_descriptor_is_left,TESTED
+Destruction during a failure,native,Refused with EBUSY while the writer runs,test_destroy_refuses_a_running_writer; native failed_thread_join and destroy defects,TESTED
+Loss of power,file system,No claim is made,not possible on this computer,NOT TESTED

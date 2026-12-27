@@ -187,8 +187,8 @@ jobs:
           grep -q 'runtime error' "$OUT/ubsan-control.txt"
       - name: Complete suite with this compiler's library
         run: python -m unittest discover -s tests -p 'test_*.py' 2>&1 | tee "$OUT/suite.log"
-      - name: All 58 planted defects must be detected
-        run: python tools/capture_engine_checks.py --only defects --out "$OUT/defects.json" 2>&1 | tee "$OUT/defects.log"
+      - name: All planted defects must be detected
+        run: python tools/capture_engine_checks.py --only defects --jobs 2 --out "$OUT/defects.json" 2>&1 | tee "$OUT/defects.log"
       - name: Sanitizers with positive controls (ASan+UBSan, TSan), engine coverage and sketch profiles
         if: matrix.compiler == 'g++'
         env:

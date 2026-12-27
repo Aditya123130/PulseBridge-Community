@@ -1,7 +1,8 @@
 # V8.5: recommendations for stages A5 to A9
 
 **Planning only.** Nothing here is started or approved. The V8.5 Revised Engineering Master Plan stays the governing specification; each
-item below supports a requirement that is already in it. A5 stays on hold until the owner closes A4 and approves the start.
+item below supports a requirement that is already in it. **Update:** A5 was authorised and is implemented locally ([closure report](V85_A5_CLOSURE_REPORT.md)); its rows
+below are kept as they were written. The bulk access for Python's consumer thread was not added. A6 to A9 are not approved.
 
 | Stage | Plan scope | Recommendation from A4 | Upstream evidence | Needs approval |
 |---|---|---|---|---|
