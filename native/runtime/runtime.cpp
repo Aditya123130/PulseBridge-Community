@@ -10,6 +10,7 @@
 #include <new>
 #include <system_error>
 
+#include "serial_transport.h"
 #include "synthetic_transport.h"
 
 namespace pbrt {
@@ -17,7 +18,7 @@ namespace pbrt {
 namespace {
 
 std::unique_ptr<Transport> make_transport(const Config& config) {
-    // Stage A2 adds PB_RT_TRANSPORT_SERIAL here; validate() refuses it until then.
+    if (config.values.transport == PB_RT_TRANSPORT_SERIAL) return std::make_unique<SerialTransport>(config);
     return std::make_unique<SyntheticTransport>(config.values.synthetic);
 }
 
@@ -110,12 +111,11 @@ void Runtime::log(std::uint32_t code) noexcept {
 }
 
 End Runtime::start_and_run() {
-    const auto deadline = add_saturating(now_ns(), config_.values.response_timeout_ns);
     const auto ended = [](std::uint32_t reason, int error) { return error == ECANCELED ? End{} : End{reason, error}; };
     if (const int rc = transport_->open(stop_); rc != 0) return ended(PB_RT_REASON_OPEN_FAILED, rc);
     log(PB_RT_EVENT_LINK_OPEN);
     Peer peer;
-    if (const int rc = transport_->establish(config_.values.nonce, deadline, stop_, peer); rc != 0)
+    if (const int rc = transport_->establish(config_.values.nonce, config_.values.response_timeout_ns, kNever, stop_, peer); rc != 0)
         return ended(PB_RT_REASON_HANDSHAKE_FAILED, rc);
     log(PB_RT_EVENT_LINK_READY);
     if (stop_.requested()) return {};

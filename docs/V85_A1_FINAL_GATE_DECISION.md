@@ -1,7 +1,10 @@
 # V8.5 stage A1: gate decision
 
 **Stage A1 meets its acceptance criteria. Recommendation: GO for stage A2, subject to the owner's
-review.** Stage A2 has not started. This is not a release decision.
+review.** This is not a release decision.
+
+**The owner accepted stage A1 and authorised stage A2 on 21 December 2026**
+([record](V85_A1_OWNER_ACCEPTANCE_RECORD.md)). The text below is as it was at the gate.
 
 Qualified source: `8469c3d9fe680feaab54faf8a574298348253267`, on
 `development/v8.5-low-latency-architecture`. Checksums: [manifest](V85_A1_EVIDENCE_MANIFEST.md).

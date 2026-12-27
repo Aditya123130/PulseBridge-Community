@@ -12,7 +12,9 @@ class SyntheticTransport final : public Transport {
 public:
     explicit SyntheticTransport(const pb_rt_synthetic& config) noexcept;
     int open(const StopToken& stop) noexcept override;
-    int establish(std::uint32_t nonce, std::uint64_t deadline, const StopToken& stop, Peer& peer) noexcept override;
+    int establish(std::uint32_t nonce, std::uint64_t timeout_ns, std::uint64_t end, const StopToken& stop,
+                  Peer& peer) noexcept override;
+    [[nodiscard]] bool expired(std::uint64_t) const noexcept override { return false; }
     int write(std::span<const std::uint8_t> data, std::uint64_t deadline, const StopToken& stop) noexcept override;
     int read(std::span<std::uint8_t> buffer, std::uint64_t deadline, const StopToken& stop,
              std::size_t& count) noexcept override;

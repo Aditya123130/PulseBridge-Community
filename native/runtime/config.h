@@ -8,7 +8,7 @@
 
 namespace pbrt {
 
-constexpr std::uint64_t kCapabilities = PB_RT_CAP_CAPTURE | PB_RT_CAP_SYNTHETIC | PB_RT_CAP_SCHEDULE;
+constexpr std::uint64_t kCapabilities = PB_RT_CAP_SERIAL | PB_RT_CAP_CAPTURE | PB_RT_CAP_SYNTHETIC | PB_RT_CAP_SCHEDULE;
 
 void set_defaults(pb_rt_config& config) noexcept;
 // 0, EINVAL or ENOTSUP. Reads every borrowed pointer, keeps none.
@@ -21,6 +21,7 @@ struct Config {
     pb_rt_config values;
     std::vector<std::uint64_t> schedule;
     std::string session_id, capture_id, capture_path;  // The last two are empty without a capture.
+    std::string serial_port;  // Empty with the synthetic device.
 };
 
 }  // namespace pbrt

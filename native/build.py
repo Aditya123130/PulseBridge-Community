@@ -4,11 +4,13 @@ libpulsebridge_capture.so is the capture engine (pb_capture.h, ABI 2) and
 libpulsebridge_dataplane.so the V8.5 data plane (pb_dataplane.h, ABI 1).
 --runtime builds the V8.5 native runtime instead: libpulsebridge_runtime.so
 (pb_runtime.h, ABI 1) and the program pulsebridge-runtime. No package contains it.
+--device builds pulsebridge-pty-device, a software device behind a pseudo-terminal
+for tests and for the demonstration without hardware.
 
     python native/build.py               # into pi/, for a source checkout
     python native/build.py --out DIR     # somewhere else
     python native/build.py --sanitize address,undefined --out DIR
-    python native/build.py --runtime --out DIR
+    python native/build.py --runtime --device --out DIR
 
 The output depends only on the sources, compiler and flags: no path or time is
 embedded, so two builds with the same toolchain are byte-identical.
@@ -29,8 +31,9 @@ LIBRARY = 'libpulsebridge_capture.so'
 DATAPLANE = 'libpulsebridge_dataplane.so'
 RUNTIME = 'libpulsebridge_runtime.so'
 PROGRAM = 'pulsebridge-runtime'
+DEVICE = 'pulsebridge-pty-device'
 RUNTIME_SOURCES = ['dataplane.cpp', 'capture_engine.cpp', *(f'runtime/{name}.cpp' for name in (
-    'support', 'config', 'synthetic_transport', 'capture_sink', 'session', 'runtime', 'c_api'))]
+    'support', 'config', 'synthetic_transport', 'serial_transport', 'capture_sink', 'session', 'runtime', 'c_api'))]
 # Bit-identical results with the Python reference need unfused multiply-add.
 DATAPLANE_FLAGS = ['-ffp-contract=off', '-fno-fast-math']
 WARNINGS = ('-Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wsign-conversion -Wnon-virtual-dtor '
@@ -117,16 +120,27 @@ def build_runtime(directory, *, sanitize=None, source=HERE):
         return link_runtime(directory, objects, main, sanitize=sanitize, source=source)
 
 
+def build_device(directory, *, sanitize=None, source=HERE):
+    """Compile the pseudo-terminal device into directory and return its path."""
+    if not sys.platform.startswith('linux'):
+        raise RuntimeError('the pseudo-terminal device is only built for Linux')
+    program = [flag for flag in LINK if flag != '-shared' and 'exports.map' not in flag] + ['-pie']
+    return _compile(directory, DEVICE, ['fixture/main.cpp', 'dataplane.cpp'], DATAPLANE_FLAGS, sanitize, source, program)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--out', type=Path, default=HERE.parent / 'pi')
     parser.add_argument('--sanitize', help='GCC sanitizer list, for test builds only.')
     parser.add_argument('--runtime', action='store_true', help='Build the native runtime instead; needs --out.')
+    parser.add_argument('--device', action='store_true', help='Build the pseudo-terminal device instead; needs --out.')
     args = parser.parse_args()
-    if args.runtime:
+    if args.runtime or args.device:
         if args.out == HERE.parent / 'pi':
-            parser.error('--runtime needs --out: the package does not contain the runtime')
-        outputs = build_runtime(args.out, sanitize=args.sanitize)
+            parser.error('--runtime and --device need --out: the package does not contain them')
+        outputs = build_runtime(args.out, sanitize=args.sanitize) if args.runtime else ()
+        if args.device:
+            outputs = (*outputs, build_device(args.out, sanitize=args.sanitize))
     else:
         output = build(args.out, sanitize=args.sanitize)
         outputs = (output, output.with_name(DATAPLANE))

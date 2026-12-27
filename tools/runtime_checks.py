@@ -3,6 +3,7 @@
 
     python tools/runtime_checks.py --only sanitizers --out DIR [--rounds 60]
     python tools/runtime_checks.py --only defects --out DIR
+    python tools/runtime_checks.py --only serial-defects --out DIR
 
 sanitizers: builds the runtime, its C++ check and the C consumer with ASan+UBSan
 and with TSan. Each build must first report a planted fault of its kind (positive
@@ -12,7 +13,8 @@ GCC's ASan+UBSan the Python tests also run against the library.
 defects: each planted defect is one exact replacement in a temporary copy of
 native/. The Python tests or the C++ check must fail for every one, and both must
 pass for the unchanged copy. A defect whose site is not unique, or that does not
-build, fails the check: it would otherwise prove nothing.
+build, fails the check: it would otherwise prove nothing. serial-defects does the
+same for the serial transport and the serial tests, with an unchanged device.
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -33,6 +35,8 @@ sys.path.insert(0, str(ROOT))
 from tests import runtime_native_fixture as fixture  # noqa: E402
 
 TESTS = [f'tests.test_runtime_native.{name}Tests' for name in ('ABI', 'Lifecycle', 'Conformance', 'Program')]
+# Run side by side: they mostly wait, 2.2 s for every handshake.
+SERIAL_TESTS = [f'tests.test_serial_native.{name}Tests' for name in ('Transport', 'Differential', 'SerialProgram', 'DeviceProgram')]
 WORKERS = min(6, max(2, (os.cpu_count() or 1) // 2))  # Bounded memory, and timing tests are not starved.
 TIMEOUT = 60  # A planted defect may hang; unchanged code needs about ten seconds.
 
@@ -75,13 +79,65 @@ DEFECTS = {
     'capture_latency_wrong': ('capture_sink.cpp', 's.classified_ns - s.request_started_ns', 's.received_ns - s.request_started_ns'),
     'descriptor_leak': ('support.h', '~Descriptor() { reset(); }', '~Descriptor() {}'),
     'output_error_hidden': ('main.cpp', 'std::fflush(stdout) != 0 || !output_ok', 'false'),
-    'second_signal_ignored': ('main.cpp', '    while (pb_rt_wait(runtime, 50\'000\'000) == ETIMEDOUT) {\n        const timespec '
-                              'poll{};\n        if (::sigtimedwait(&stop_signals, nullptr, &poll) > 0) '
-                              'pb_rt_request_stop(runtime, stops++ != 0);\n    }',
-                              '    while (pb_rt_wait(runtime, 50\'000\'000) == ETIMEDOUT) {\n    }'),
+    'second_signal_ignored': ('main.cpp', 'pb_rt_request_stop(runtime, stops++ != 0);',
+                              'if (stops++ == 0) pb_rt_request_stop(runtime, 0);'),
 }
 
 # Planted faults that prove a sanitizer build reports.
+SERIAL_DEFECTS = {
+    # Bytes and frames.
+    'partial_reads_forgotten': ('session.cpp', '        if (r.accepted != 0) break;\n',
+                                '        if (r.accepted != 0) break;\n        pb_dp_reset_frames(plane_.get());\n'),
+    'last_byte_dropped': ('serial_transport.cpp', 'count = static_cast<std::size_t>(received);',
+                          'count = static_cast<std::size_t>(received > 1 ? received - 1 : received);'),
+    'last_byte_doubled': ('serial_transport.cpp', 'count = static_cast<std::size_t>(received);',
+                          'count = static_cast<std::size_t>(received);\n'
+                          '            if (count < buffer.size()) { buffer[count] = buffer[count - 1]; ++count; }'),
+    'one_read_is_one_frame': ('session.cpp', '        if (count == 0) return EIO;\n',
+                              '        if (count == 0) return EIO;\n        if (count != wire::kResponse) continue;\n'),
+    'crc_not_checked': ('../dataplane.cpp', 'if (crc16(frame, kResponse - 2) != stored) {',
+                        'if (false && crc16(frame, kResponse - 2) != stored) {'),
+    'bad_frame_skipped_whole': ('../dataplane.cpp', 'feed.error(PB_DP_CRC_ERRORS);\n            ++offset;',
+                                'feed.error(PB_DP_CRC_ERRORS);\n            offset += kResponse;'),
+    'old_sequence_accepted': ('../dataplane.cpp', 'if (difference == 0 || difference >= 0x80000000u) {', 'if (difference == 0) {'),
+    'frames_kept_after_timeout': ('session.cpp', '|| ++silent == kSilentRequests) return {PB_RT_REASON_LINK_LOST, rc};\n'
+                                  '        pb_dp_reset_frames(plane_.get());\n',
+                                  '|| ++silent == kSilentRequests) return {PB_RT_REASON_LINK_LOST, rc};\n'),
+    'partial_write_lost': ('serial_transport.cpp', 'data = data.subspan(static_cast<std::size_t>(written));', 'data = {};'),
+    # Ownership.
+    'descriptor_leaked': ('serial_transport.cpp', '    port_fd_.reset();\n',
+                          '    [[maybe_unused]] const int leaked = ::dup(port_fd_.get());\n    port_fd_.reset();\n'),
+    'port_not_locked': ('serial_transport.cpp', 'if (::flock(fd.get(), LOCK_EX | LOCK_NB) != 0)',
+                        'if (::flock(fd.get(), LOCK_SH | LOCK_NB) != 0)'),
+    # Cancellation.
+    'read_not_woken_by_stop': ('serial_transport.cpp', 'stop.wait(deadline, port_fd_.get(), POLLIN)',
+                               'StopToken().wait(stop.requested() ? 0 : deadline, port_fd_.get(), POLLIN)'),
+    'write_not_woken_by_stop': ('serial_transport.cpp', 'stop.wait(deadline, port_fd_.get(), POLLOUT)',
+                                'StopToken().wait(stop.requested() ? 0 : deadline, port_fd_.get(), POLLOUT)'),
+    'recovery_not_woken_by_stop': ('serial_transport.cpp', 'stop.wait(std::min(idle_at, end)); rc',
+                                   'StopToken().wait(std::min(idle_at, end)); rc'),
+    # End and errors.
+    'hangup_ends_normally': ('session.cpp', 'sink.exchange_finished(result);\n        if (rc == ECANCELED) return {};\n',
+                             'sink.exchange_finished(result);\n        if (rc == ECANCELED || rc == EIO) return {};\n'),
+    'hangup_is_a_timeout': ('serial_transport.cpp', 'if (received == 0) return EIO;', 'if (received == 0) return ETIMEDOUT;'),
+    'interrupted_read_is_fatal': ('serial_transport.cpp', 'if (errno != EINTR && errno != EAGAIN) return errno;',
+                                  'if (errno != EAGAIN) return errno;'),
+    'read_error_retried': ('serial_transport.cpp', 'if (errno != EINTR && errno != EAGAIN) return errno;\n        ++empty;',
+                           '++empty;'),
+    'empty_reads_unbounded': ('serial_transport.cpp', 'empty < kEmptyReads;', 'empty < kEmptyReads + 1000000;'),
+    'busy_port_misnamed': ('serial_transport.cpp', 'errno == EWOULDBLOCK ? EBUSY : errno', 'errno'),
+    'refused_settings_ignored': ('serial_transport.cpp', 'return same ? 0 : ENOTSUP;', 'return same ? 0 : 0;'),
+    # Handshake and sessions.
+    'acknowledgement_crc_ignored': ('serial_transport.cpp', ' || check != crc(body)) return false;', ') return false;'),
+    'any_board_accepted': ('serial_transport.cpp', 'return EPROTO;', '{}'),
+    'no_wait_for_old_session': ('serial_transport.cpp', 'add_saturating(last_write_ns_, timing_.recovery_ns)', 'last_write_ns_'),
+    'session_never_renewed': ('serial_transport.cpp', 'add_saturating(last_read_ns_, timing_.renew_ns)', 'kNever'),
+    'renewed_with_old_nonce': ('session.cpp', 'if (++identity_.nonce == 0) identity_.nonce = 1;', ''),
+    'terminal_not_raw': ('serial_transport.cpp', '    ::cfmakeraw(&wanted);\n', ''),
+    'session_rate_not_set': ('serial_transport.cpp', 'if (const int rc = configure(config_.baud); rc != 0) return rc;', ''),
+    'fixture_called_physical': ('serial_transport.cpp', 'return PB_SOURCE_SOFTWARE_FIXTURE;', 'return PB_SOURCE_PHYSICAL_USB;'),
+}
+
 CONTROLS = {
     'address': ('c_api.cpp', '    runtime->runtime.status(*out);\n',
                 '    runtime->runtime.status(*out);\n    volatile std::size_t end = 1;\n    volatile char* volatile p = new char[1];\n    p[end] = 1;\n    delete[] p;\n',
@@ -118,10 +174,10 @@ def run(command, *, timeout=TIMEOUT, **options):
         return 'timeout', out
 
 
-def tests(build, timeout=TIMEOUT, **environment):
-    return run([sys.executable, '-m', 'unittest', *TESTS], cwd=ROOT,
+def tests(build, timeout=TIMEOUT, names=TESTS, **environment):
+    return run([sys.executable, '-m', 'unittest', *names], cwd=ROOT,
                env=dict(os.environ, PB_TEST_RUNTIME_DIRECTORY=str(build), PB_TEST_REQUIRE_NATIVE='1',
-                        PB_TEST_RUNTIME_SEEDS='4', **environment), timeout=timeout)
+                        PB_TEST_RUNTIME_SEEDS='4', PB_TEST_SERIAL_SEEDS='40', **environment), timeout=timeout)
 
 
 def work(directory, name):
@@ -131,18 +187,19 @@ def work(directory, name):
 
 
 # Planted defects.
-def defect(name, scratch, unchanged):
+def defect(name, scratch, unchanged, serial):
     """Build one planted defect, reusing every object it does not change, and test it."""
     module, directory = fixture.builder(), work(scratch, name)
     sources = [*module.RUNTIME_SOURCES, 'runtime/main.cpp']
-    file, old, new = DEFECTS.get(name, ('', '', ''))
+    file, old, new = (SERIAL_DEFECTS if serial else DEFECTS).get(name, ('', '', ''))
     objects = list(unchanged)
     source = ROOT / 'native'
     if file:
         source = plant(directory, file, old, new)
         if source is None:
             return dict(outcome='site_not_unique', detected=False)
-        changed = [s for s in sources if s.startswith('runtime/')] if file.endswith('.h') else [f'runtime/{file}']
+        changed = [s for s in sources if s.startswith('runtime/')] if file.endswith('.h') else [
+            os.path.normpath(f'runtime/{file}')]
         try:
             built = module.compile_objects(directory, changed, module.runtime_flags(), source)
         except subprocess.CalledProcessError:
@@ -151,37 +208,50 @@ def defect(name, scratch, unchanged):
             objects[sources.index(s)] = path
     build = directory / 'build'
     module.link_runtime(build, objects[:-1], objects[-1], source=source)
-    fixture.link_runtime_check(build / 'check', objects[:-1], source=source)
-    consumer = fixture.build_consumer(build / 'consumer', build / module.RUNTIME)
-    with ThreadPoolExecutor(3) as pool:
-        python = pool.submit(tests, build)
-        programs = {'check': pool.submit(run, [build / 'check', work(directory, 'check-work'), 20]),
-                    'consumer': pool.submit(run, [consumer, work(directory, 'consumer-work')])}
-        code, out = python.result()
+    programs = {}
+    if serial:
+        fixture.link_runtime_check(build / 'serial_check', objects[:-1], source=source, name='serial_check')
+        os.link(Path(scratch) / module.DEVICE, build / module.DEVICE)
+    else:
+        fixture.link_runtime_check(build / 'check', objects[:-1], source=source)
+        consumer = fixture.build_consumer(build / 'consumer', build / module.RUNTIME)
+    with ThreadPoolExecutor(4) as pool:
+        python = [pool.submit(tests, build, names=names) for names in ([[name] for name in SERIAL_TESTS] if serial else [TESTS])]
+        if not serial:
+            programs = {'check': pool.submit(run, [build / 'check', work(directory, 'check-work'), 20]),
+                        'consumer': pool.submit(run, [consumer, work(directory, 'consumer-work')])}
+        results = [future.result() for future in python]
         ends = {program: future.result() for program, future in programs.items()}
-    failing = [line for line in out.splitlines() if line.startswith(('FAIL:', 'ERROR:'))]
-    if code != 0 and not failing:
-        failing = [f'the tests ended with {code}']
+    failing = []
+    for code, out in results:
+        lines = [line for line in out.splitlines() if line.startswith(('FAIL:', 'ERROR:'))]
+        failing += lines or ([f'the tests ended with {code}'] if code != 0 else [])
     failing += [f'{program} ended with {end}: ' + (text.strip().splitlines() or [''])[-1]
                 for program, (end, text) in ends.items() if end != 0]
     shutil.rmtree(directory)
     return dict(outcome='detected' if failing else 'survived', detected=bool(failing), failing_tests=failing)
 
 
-def defects(out, _rounds):
+def defects(out, _rounds, serial=False):
     module = fixture.builder()
     with tempfile.TemporaryDirectory(prefix='pulsebridge-runtime-defects-') as scratch:
         unchanged = module.compile_objects(scratch, [*module.RUNTIME_SOURCES, 'runtime/main.cpp'], module.runtime_flags())
+        if serial:
+            module.build_device(scratch)
 
         def one(name):
-            result = defect(name, scratch, unchanged)
+            result = defect(name, scratch, unchanged, serial)
             print(name, result['outcome'], len(result.get('failing_tests', ())), flush=True)
             return name, result
         with ThreadPoolExecutor(WORKERS) as pool:
-            results = dict(pool.map(one, ['unchanged', *DEFECTS]))
+            results = dict(pool.map(one, ['unchanged', *(SERIAL_DEFECTS if serial else DEFECTS)]))
     baseline = results.pop('unchanged')
     return dict(unchanged_passes=baseline['outcome'] == 'survived', unchanged=baseline, defects=results,
                 passed=baseline['outcome'] == 'survived' and all(r['detected'] for r in results.values()))
+
+
+def serial_defects(out, rounds):
+    return defects(out, rounds, serial=True)
 
 
 # Sanitizers.
@@ -215,9 +285,13 @@ def sanitizer(sanitize, out, scratch, rounds):
     build, environment = out / name, dict(os.environ, **OPTIONS)
     library, program = module.build_runtime(build, sanitize=sanitize)
     check = fixture.build_runtime_check(build / 'check', sanitize=sanitize)
+    serial = fixture.build_runtime_check(build / 'serial_check', sanitize=sanitize, name='serial_check')
+    module.build_device(build, sanitize=sanitize)
     consumer = fixture.build_consumer(build / 'consumer', library, sanitize=sanitize)
     capture = work(scratch, f'{name}-program') / 'capture'
     commands = dict(check=[check, work(scratch, f'{name}-check'), rounds],
+                    serial=[serial, work(scratch, f'{name}-serial'), rounds],
+                    serial_differential=[serial, '--differential', 1, 200],
                     consumer=[consumer, work(scratch, f'{name}-consumer')],
                     # Both queues hold the whole session: a slow machine must not end the capture by its limit.
                     program=[program, '--events', 3000, '--samples', '--queue', 4096, '--capture-queue', 4096,
@@ -225,12 +299,13 @@ def sanitizer(sanitize, out, scratch, rounds):
     result = {}
     for step, command in commands.items():
         code, text = run(command, env=environment, timeout=600)
-        (out / f'{name}-{step}.log').write_text(text)
+        (out / f'{name}-{step}.log').write_text(text if step != 'serial_differential' or code != 0 else
+                                                f'{len(text.splitlines())} sessions, exit status 0\n')
         result[step] = code == 0 and 'Sanitizer' not in text and 'runtime error' not in text
     if name == 'asan' and 'clang' not in module.compiler()[0]:
         # clang links ASan into the program itself, which cannot run under a preloaded copy.
         # Python itself keeps memory until exit, so only here leaks are not looked for; the check above does.
-        code, text = tests(build, 600, LD_PRELOAD=preload(), ASAN_OPTIONS='detect_leaks=0:halt_on_error=1',
+        code, text = tests(build, 600, [*TESTS, *SERIAL_TESTS], LD_PRELOAD=preload(), ASAN_OPTIONS='detect_leaks=0:halt_on_error=1',
                            UBSAN_OPTIONS=OPTIONS['UBSAN_OPTIONS'])
         (out / 'asan-tests.log').write_text(text)
         result['python_tests'] = code == 0 and 'AddressSanitizer' not in text and 'runtime error' not in text
@@ -254,14 +329,15 @@ def sanitizers(out, rounds):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('--only', choices=('sanitizers', 'defects'), required=True)
+    parser.add_argument('--only', choices=('sanitizers', 'defects', 'serial-defects'), required=True)
     parser.add_argument('--out', type=Path, required=True)
     parser.add_argument('--rounds', type=int, default=60, help='rounds of the repeated and concurrent sections')
     args = parser.parse_args()
     if not sys.platform.startswith('linux'):
         raise SystemExit('the runtime checks need Linux')
     args.out.mkdir(parents=True, exist_ok=True)
-    result = (sanitizers if args.only == 'sanitizers' else defects)(args.out.resolve(), args.rounds)
+    checks = {'sanitizers': sanitizers, 'defects': defects, 'serial-defects': serial_defects}
+    result = checks[args.only](args.out.resolve(), args.rounds)
     result.update(check=args.only, compiler=shlex.join(fixture.builder().compiler()), machine=platform.machine())
     text = json.dumps(result, indent=2, sort_keys=True)
     (args.out / f'{args.only}.json').write_text(text + '\n')

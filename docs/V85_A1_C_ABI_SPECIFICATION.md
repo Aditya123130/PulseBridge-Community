@@ -39,10 +39,11 @@ function with one name.
 6. A host names the capabilities it needs in `required_capabilities`. A missing one is `ENOTSUP`,
    never a silent substitute.
 
-| Capability | A1 |
-|---|---|
-| `CAPTURE`, `SYNTHETIC`, `SCHEDULE` | Present |
-| `SERIAL`, `REPLAY` | Absent |
+| Capability | A1 | A2 |
+|---|---|---|
+| `CAPTURE`, `SYNTHETIC`, `SCHEDULE` | Present | Present |
+| `SERIAL` | Absent | Present ([configuration](V85_A2_SERIAL_CONFIGURATION_SPEC.md)) |
+| `REPLAY` | Absent | Absent |
 
 Struct sizes on LP64 (x86-64 and ARM64):
 

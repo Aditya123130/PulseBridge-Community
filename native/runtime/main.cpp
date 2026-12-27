@@ -3,6 +3,7 @@
 #include <signal.h>
 
 #include <array>
+#include <atomic>
 #include <cerrno>
 #include <charconv>
 #include <cmath>
@@ -14,6 +15,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 #include "../json.h"
@@ -26,8 +28,8 @@ enum Exit { kComplete = 0, kOutputFailed = 1, kUsage = 2, kCancelled = 3, kFaile
 
 constexpr char kHelp[] =
     "Usage: pulsebridge-runtime [options]\n"
-    "Runs one acquisition session against the synthetic device and prints a JSON summary.\n"
-    "Its samples come from a software fixture. They are not hardware measurements.\n"
+    "Runs one acquisition session and prints a JSON summary. Without --port the device is\n"
+    "synthetic: its samples come from a software fixture, not from hardware.\n"
     "\n"
     "Workload\n"
     "  --workload NAME       closed (default), low-rate, burst or overload\n"
@@ -47,7 +49,12 @@ constexpr char kHelp[] =
     "  --capture-queue N     capture queue records (1024)\n"
     "  --wake POLICY         immediate (default), batch or adaptive\n"
     "  --fsync               sync the file before the capture is complete\n"
-    "Synthetic device\n"
+    "Serial device\n"
+    "  --port PATH           a serial port with a PulseBridge device, such as /dev/ttyUSB0\n"
+    "  --baud N              session rate: 460800 (default) or 921600\n"
+    "  --board N             accept only this board profile, 1 to 5; 0 is any\n"
+    "  --device-seed N       seed of the device's samples; 0 is the firmware's default\n"
+    "Synthetic device, without --port\n"
     "  --seed N  --reply-delay-us N  --read-chunk N  --corrupt-every N  --drop-every N\n"
     "  --stale-every N  --duplicate-every N  --disconnect-after N\n"
     "Output\n"
@@ -117,6 +124,7 @@ void select_workload(pb_rt_config& config, std::string_view name) {
 Options parse(int argc, char** argv) {
     Options options;
     auto& c = options.config;
+    bool serial = false, synthetic = false;  // Options that only one of the devices has.
     std::optional<std::uint64_t> events;  // Wins over the number a named workload has, in any order.
     if (pb_rt_config_init(&c, sizeof c) != 0) usage("the runtime rejected its own defaults");
     for (int i = 1; i < argc; ++i) {
@@ -164,7 +172,15 @@ Options parse(int argc, char** argv) {
             else if (policy == "adaptive") c.capture.wake_policy = PB_WAKE_ADAPTIVE;
             else usage("--wake: unknown policy " + std::string(policy));
         }
-        else if (name == "--seed") c.synthetic.seed = small(name, value);
+        else if (name == "--port") {
+            c.transport = PB_RT_TRANSPORT_SERIAL;
+            c.serial.port = value;
+            c.serial.port_length = static_cast<std::uint32_t>(std::strlen(value));
+        }
+        else if (name == "--baud") serial = true, c.serial.baud = small(name, value);
+        else if (name == "--board") serial = true, c.serial.board_profile = small(name, value);
+        else if (name == "--device-seed") serial = true, c.serial.device_seed = small(name, value);
+        else if (synthetic = true; name == "--seed") c.synthetic.seed = small(name, value);
         else if (name == "--reply-delay-us") c.synthetic.reply_delay_ns = number(name, value, 1000);
         else if (name == "--read-chunk") c.synthetic.read_chunk = small(name, value);
         else if (name == "--corrupt-every") c.synthetic.corrupt_every = number(name, value);
@@ -174,6 +190,8 @@ Options parse(int argc, char** argv) {
         else if (name == "--disconnect-after") c.synthetic.disconnect_after = number(name, value);
         else usage("unknown option " + std::string(name));
     }
+    if (synthetic && c.transport == PB_RT_TRANSPORT_SERIAL) usage("--port: a synthetic device option is present");
+    if (serial && c.transport != PB_RT_TRANSPORT_SERIAL) usage("--baud, --board and --device-seed need --port");
     if (!options.schedule.empty())
         c.workload = {PB_RT_WORKLOAD_SCHEDULE, 0, 0, 0, 0, options.schedule.data(), options.schedule.size()};
     if (events) c.max_events = *events;
@@ -231,7 +249,7 @@ std::string histogram(const pb_rt_histogram& h) {
         .raw("buckets", buckets + ']').close();
 }
 
-std::string summary_line(const pb_rt_status_data& s, const pb_rt_metrics_data& m) {
+std::string summary_line(const char* source_kind, const pb_rt_status_data& s, const pb_rt_metrics_data& m) {
     Json capture;
     capture.text("state", pb_rt_name(PB_RT_NAME_CAPTURE_STATE, s.capture_state)).text("capture_id", s.capture_id)
         .text("primary_error", pb_rt_name(PB_RT_NAME_CAPTURE_ERROR, s.capture_primary_error))
@@ -250,12 +268,38 @@ std::string summary_line(const pb_rt_status_data& s, const pb_rt_metrics_data& m
         .number("running_ns", m.running_ns).number("stop_ns", m.stop_ns).number("acquire_cpu_ns", m.acquire_cpu_ns)
         .raw("exchange", histogram(m.exchange)).raw("host", histogram(m.host)).raw("lateness", histogram(m.lateness));
     return Json().text("kind", "summary").text("software_version", pb_rt_software_version())
-        .text("source_kind", "software_fixture").text("session_id", s.session_id)
+        .text("source_kind", source_kind).text("session_id", s.session_id)
         .text("outcome", pb_rt_name(PB_RT_NAME_OUTCOME, s.outcome)).text("reason", pb_rt_name(PB_RT_NAME_REASON, s.reason))
         .number("os_error", s.os_error).number("samples", s.samples).number("delivered", s.delivered)
         .number("dropped", s.dropped).number("discarded", s.discarded).raw("capture", capture.close())
         .raw("metrics", metrics.close()).close() + '\n';
 }
+
+const char* source_name(std::uint32_t kind) {
+    return kind == PB_SOURCE_PHYSICAL_USB ? "physical_usb" : kind == PB_SOURCE_SOFTWARE_FIXTURE ? "software_fixture" : "custom";
+}
+
+// Turns SIGINT and SIGTERM into stop requests, also while pb_rt_start is waiting for a
+// device. Every thread has the two signals blocked; this one collects them.
+class SignalThread {
+public:
+    SignalThread(const sigset_t& signals, pb_runtime* runtime)
+        : thread_([this, signals, runtime] {
+              for (int number = 0, stops = 0; ::sigwait(&signals, &number) == 0 && !done_;)
+                  pb_rt_request_stop(runtime, stops++ != 0);
+          }) {}
+    SignalThread(const SignalThread&) = delete;
+    SignalThread& operator=(const SignalThread&) = delete;
+    ~SignalThread() {
+        done_ = true;
+        ::pthread_kill(thread_.native_handle(), SIGTERM);  // Wakes sigwait of this thread only.
+        thread_.join();
+    }
+
+private:
+    std::atomic<bool> done_{false};
+    std::thread thread_;  // Last: it uses done_.
+};
 
 bool put(const std::string& text) { return std::fwrite(text.data(), 1, text.size(), stdout) == text.size(); }
 
@@ -270,12 +314,12 @@ int exit_status(std::uint32_t outcome) {
 
 int run(int argc, char** argv) {
     const Options options = parse(argc, argv);
-    // Signals are collected by sigtimedwait below, and a closed pipe is a write error.
+    // A SignalThread collects the signals, and a closed pipe is a write error.
     sigset_t stop_signals;
     sigemptyset(&stop_signals);
     sigaddset(&stop_signals, SIGINT);
     sigaddset(&stop_signals, SIGTERM);
-    sigprocmask(SIG_BLOCK, &stop_signals, nullptr);
+    ::pthread_sigmask(SIG_BLOCK, &stop_signals, nullptr);
     ::signal(SIGPIPE, SIG_IGN);
 
     pb_runtime* runtime = nullptr;
@@ -284,27 +328,28 @@ int run(int argc, char** argv) {
         return rc == EINVAL || rc == ENOTSUP ? kUsage : kFailed;
     }
     bool output_ok = true;
-    int stops = 0;
-    int rc = pb_rt_start(runtime);  // Its result is in the status too.
-    std::array<pb_rt_sample, 64> samples;
-    while (rc == 0 || rc == ETIMEDOUT) {
-        std::uint32_t count = 0;
-        rc = pb_rt_read(runtime, samples.data(), sizeof samples[0], samples.size(), 50'000'000, &count);
-        for (std::uint32_t i = 0; options.samples && output_ok && i < count; ++i) output_ok = put(sample_line(samples[i]));
-        if (!output_ok) pb_rt_request_stop(runtime, 1);
-        const timespec poll{};
-        if (::sigtimedwait(&stop_signals, nullptr, &poll) > 0) pb_rt_request_stop(runtime, stops++ != 0);
-    }
-    while (pb_rt_wait(runtime, 50'000'000) == ETIMEDOUT) {
-        const timespec poll{};
-        if (::sigtimedwait(&stop_signals, nullptr, &poll) > 0) pb_rt_request_stop(runtime, stops++ != 0);
+    const char* source_kind = options.config.transport == PB_RT_TRANSPORT_SERIAL ? "unknown" : "software_fixture";
+    {
+        const SignalThread signals(stop_signals, runtime);
+        int rc = pb_rt_start(runtime);  // Its result is in the status too.
+        std::array<pb_rt_sample, 64> samples;
+        while (rc == 0) {
+            std::uint32_t count = 0;
+            rc = pb_rt_read(runtime, samples.data(), sizeof samples[0], samples.size(), -1, &count);
+            if (count != 0) source_kind = source_name(samples[0].source_kind);
+            for (std::uint32_t i = 0; options.samples && output_ok && i < count; ++i) output_ok = put(sample_line(samples[i]));
+            // A reader of a slow session sees each sample at once, a fast session writes in blocks.
+            if (options.samples && output_ok && count < samples.size()) output_ok = std::fflush(stdout) == 0;
+            if (!output_ok) pb_rt_request_stop(runtime, 1);
+        }
+        pb_rt_wait(runtime, -1);
     }
     pb_rt_status_data status;
     pb_rt_metrics_data metrics;
     pb_rt_status(runtime, &status, sizeof status);
     pb_rt_metrics(runtime, &metrics, sizeof metrics);
     pb_rt_destroy(runtime);
-    output_ok = output_ok && put(summary_line(status, metrics));
+    output_ok = output_ok && put(summary_line(source_kind, status, metrics));
     if (std::fflush(stdout) != 0 || !output_ok) {
         std::fprintf(stderr, "pulsebridge-runtime: could not write the output\n");
         return kOutputFailed;

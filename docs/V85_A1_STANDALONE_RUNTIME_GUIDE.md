@@ -3,8 +3,9 @@
 `pulsebridge-runtime` runs one session and prints a JSON summary. It needs Linux and the C library.
 It does not need Python.
 
-**Stage A1 has no serial port.** The device is synthetic: a software fixture in the same process.
-Its samples are not hardware measurements, and every output says `software_fixture`.
+This guide uses the synthetic device: a software fixture in the same process. Its samples are not
+hardware measurements, and every output says `software_fixture`. **For a serial port, see the
+[serial guide](V85_A2_NATIVE_SERIAL_USER_GUIDE.md)** (stage A2).
 
 ## Build
 
@@ -64,8 +65,7 @@ A workload other than `closed` keeps its schedule. A late request is sent at onc
 ## Stop
 
 The first SIGINT or SIGTERM stops the session and writes what is queued. The second cancels it.
-A signal that arrives while the session is still starting takes effect when the start ends, which
-`--timeout-ms` limits.
+A signal that arrives while the session is still starting ends the start at once (since stage A2).
 
 | Exit status | Meaning |
 |---|---|
@@ -105,7 +105,7 @@ cc -std=c11 -Inative host.c build/runtime/libpulsebridge_runtime.so -Wl,-rpath,b
 `tests/native/runtime_consumer.c` is a complete example. The rules are in the
 [ABI specification](V85_A1_C_ABI_SPECIFICATION.md).
 
-## Limits of stage A1
+## Limits
 
-No serial port, no reconnect, no replay input, one session per runtime, Linux only, not packaged,
+No reconnect, no replay input, one session per runtime, Linux only, not packaged,
 and no independent review.

@@ -3,6 +3,7 @@
 #include <cerrno>
 #include <cmath>
 #include <cstring>
+#include <string_view>
 
 #include "../pb_capture.h"
 #include "../pb_dataplane.h"
@@ -41,6 +42,16 @@ bool valid_synthetic(const pb_rt_synthetic& s) noexcept {
     return s.read_chunk <= 4096 && s.reply_delay_ns <= kHour && s.fail_open < 4096 && s.fail_handshake < 4096;
 }
 
+// 0, EINVAL, or ENOTSUP for a rate Protocol 3 does not use in binary.
+int check_serial(const pb_rt_serial& s) noexcept {
+    constexpr std::string_view kDevices = "/dev/";
+    if (s.port == nullptr || !within(s.port_length, kDevices.size() + 1, 4095) ||
+        std::memchr(s.port, 0, s.port_length) != nullptr || s.board_profile > 5 ||
+        !std::string_view(s.port, s.port_length).starts_with(kDevices))
+        return EINVAL;
+    return s.baud == 460800 || s.baud == 921600 ? 0 : ENOTSUP;
+}
+
 bool valid_capture(const pb_rt_capture& c) noexcept {
     if (c.path_length == 0) return c.path == nullptr;  // A path without a length is a mistake.
     return c.path != nullptr && c.path_length <= 4095 && std::memchr(c.path, 0, c.path_length) == nullptr &&
@@ -62,6 +73,7 @@ void set_defaults(pb_rt_config& config) noexcept {
     config.response_timeout_ns = kSecond;
     config.threshold = 2.0;
     config.ready_n = PB_DP_WINDOW;
+    config.serial.baud = 460800;
     config.sample_capacity = 256;
     config.generation = 1;
     // CaptureConfig's defaults, with the native engine's wake policy.
@@ -81,12 +93,13 @@ void set_defaults(pb_rt_config& config) noexcept {
 int validate(const pb_rt_config& c) noexcept {
     if (c.abi_version != PB_RT_ABI_VERSION) return ENOTSUP;
     if (c.transport != PB_RT_TRANSPORT_SYNTHETIC && c.transport != PB_RT_TRANSPORT_SERIAL) return EINVAL;
-    if ((c.required_capabilities & ~kCapabilities) != 0 || c.transport == PB_RT_TRANSPORT_SERIAL) return ENOTSUP;
+    if ((c.required_capabilities & ~kCapabilities) != 0) return ENOTSUP;
     const bool valid = within(c.response_timeout_ns, 1, kHour) && std::isfinite(c.threshold) && c.threshold > 0 &&
                        within(c.ready_n, 2, PB_DP_WINDOW) && within(c.sample_capacity, 1, 65536) &&
                        c.reserved == 0 && c.generation != 0 && (c.session_id == nullptr || is_uuid(c.session_id)) &&
                        valid_workload(c.workload) && valid_synthetic(c.synthetic) && valid_capture(c.capture);
-    return valid ? 0 : EINVAL;
+    if (!valid) return EINVAL;
+    return c.transport == PB_RT_TRANSPORT_SERIAL ? check_serial(c.serial) : 0;
 }
 
 Config::Config(const pb_rt_config& config)
@@ -97,6 +110,7 @@ Config::Config(const pb_rt_config& config)
         capture_path.assign(config.capture.path, config.capture.path_length);
         capture_id = config.capture.capture_id ? std::string(config.capture.capture_id, kUuid) : random_uuid();
     }
+    if (config.transport == PB_RT_TRANSPORT_SERIAL) serial_port.assign(config.serial.port, config.serial.port_length);
     if (values.nonce == 0) values.nonce = random_nonce();
     values.session_id = values.capture.path = values.capture.capture_id = values.serial.port = nullptr;
     values.workload.schedule_ns = nullptr;

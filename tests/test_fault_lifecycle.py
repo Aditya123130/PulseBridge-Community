@@ -1,11 +1,13 @@
 from pathlib import Path
 import tempfile
 import threading
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 from pi import (FaultCampaign,FaultSession,ReplaySession,ReplaySource,ReplayConfig,
                 ReplayError,ReplayTimeout,Client,ClientConfig)
 import pi.faults as faults
+import pi.replay as replay
 from replay_fixtures import capture
 
 
@@ -136,9 +138,11 @@ class FaultLifecycleTests(unittest.TestCase):
             if not release.wait(2):raise AssertionError('release timeout')
             return original(*args)
         def short(owner):return prepare(owner,.01)
+        # The deadline passes only once the worker is blocked, however slowly it gets there.
+        clock=SimpleNamespace(monotonic=lambda:float(entered.is_set()))
         self.addCleanup(release.set)
         with patch.object(faults,'event_bytes',blocked),patch.object(ReplaySession,'prepare',short):
-            with self.assertRaises(ReplayTimeout):
+            with patch.object(replay,'time',clock),self.assertRaises(ReplayTimeout):
                 with s:pass
             self.assertTrue(entered.wait(1))
             self.assertTrue(s._cancel.is_set(),'failed __enter__ must not orphan a ready worker')

@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import random
 import re
+import select
 import shutil
 import signal
 import struct
@@ -121,7 +122,7 @@ class RuntimeCase(unittest.TestCase):
 class ABITests(RuntimeCase):
     def test_versions_capabilities_and_defaults(self):
         self.assertEqual(self.lib.pb_rt_abi_version(), 1)
-        self.assertEqual(self.lib.pb_rt_capabilities(), 0b11010)  # Capture, synthetic, schedule: no serial, no replay.
+        self.assertEqual(self.lib.pb_rt_capabilities(), 0b11011)  # Serial, capture, synthetic, schedule: no replay.
         if not PREBUILT:
             self.assertEqual(self.lib.pb_rt_software_version().decode(), __version__)
         config, capture = default_config(), CaptureConfig()
@@ -178,7 +179,7 @@ class ABITests(RuntimeCase):
         path = str(self.directory / 'never').encode()
         cases = [
             (errno.ENOTSUP, dict(abi_version=0)), (errno.ENOTSUP, dict(abi_version=2)),
-            (errno.ENOTSUP, dict(transport=2)), (errno.ENOTSUP, dict(required_capabilities=1)),
+            (errno.EINVAL, dict(transport=2)), (errno.ENOTSUP, dict(required_capabilities=0b100)),
             (errno.ENOTSUP, dict(required_capabilities=1 << 40)),
             *((errno.EINVAL, fields) for fields in (
                 dict(transport=0), dict(transport=3), dict(response_timeout_ns=0), dict(response_timeout_ns=big),
@@ -517,6 +518,16 @@ class ProgramTests(RuntimeCase):
         # While it is starting, a stop is a cancelled start only if no session ran; here the link never answers.
         code, summary = self.signalled('--periodic', 3600 * SECOND, signals=[signal.SIGTERM])
         self.assertEqual((code, summary['reason']), (0, 'stop'))
+
+    def test_samples_of_a_slow_session_are_not_held_back(self):
+        process = subprocess.Popen([self.program, '--samples', '--periodic', str(3600 * SECOND)], stdout=subprocess.PIPE,
+                                   env=self.environment())
+        with process:
+            ready, _, _ = select.select([process.stdout], [], [], 30)
+            first = process.stdout.readline() if ready else b'{}'
+            process.send_signal(signal.SIGTERM)
+            process.communicate(timeout=30)
+        self.assertEqual(json.loads(first).get('kind'), 'sample')
 
     def test_a_second_signal_cancels_a_drain_that_the_disk_holds_up(self):
         self.skip_if_sanitized()  # The replaced write() must be loaded before everything else.

@@ -66,7 +66,8 @@ static void check_versions_and_arguments(void) {
 
     CHECK(pb_rt_abi_version() == PB_RT_ABI_VERSION);
     CHECK((pb_rt_capabilities() & PB_RT_CAP_SYNTHETIC) != 0);
-    CHECK((pb_rt_capabilities() & PB_RT_CAP_SERIAL) == 0);
+    CHECK((pb_rt_capabilities() & PB_RT_CAP_SERIAL) != 0);
+    CHECK((pb_rt_capabilities() & PB_RT_CAP_REPLAY) == 0);
     CHECK(strlen(pb_rt_software_version()) > 0);
     CHECK(pb_rt_config_init(NULL, sizeof config) == EINVAL);
     CHECK(pb_rt_config_init(&config, sizeof config - 1) == EINVAL);
@@ -77,11 +78,11 @@ static void check_versions_and_arguments(void) {
     config.abi_version = PB_RT_ABI_VERSION + 1; /* a host built for a later version */
     CHECK(pb_rt_create(&config, sizeof config, &runtime) == ENOTSUP && runtime == NULL);
     config = defaults();
-    config.required_capabilities = PB_RT_CAP_SERIAL;
+    config.required_capabilities = PB_RT_CAP_REPLAY;
     CHECK(pb_rt_create(&config, sizeof config, &runtime) == ENOTSUP && runtime == NULL);
     config = defaults();
-    config.transport = PB_RT_TRANSPORT_SERIAL;
-    CHECK(pb_rt_create(&config, sizeof config, &runtime) == ENOTSUP && runtime == NULL);
+    config.transport = PB_RT_TRANSPORT_SERIAL; /* without a port */
+    CHECK(pb_rt_create(&config, sizeof config, &runtime) == EINVAL && runtime == NULL);
 
     CHECK(pb_rt_start(NULL) == EINVAL);
     CHECK(pb_rt_request_stop(NULL, 0) == EINVAL);
