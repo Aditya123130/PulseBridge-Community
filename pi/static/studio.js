@@ -5,7 +5,7 @@ import * as runtime from "/studio-runtime.js";
 import * as table from "/studio-table.js";
 
 const api = "/api/studio/v1/";
-const PERIOD = 1000, HIDDEN_PERIOD = 5000, STATUS_EVERY = 5;
+const PERIOD = 1000, HIDDEN_PERIOD = 5000, STATUS_EVERY = 5, DELIVERY_LIMIT = 4000;
 const workspaces = {
   session: ["Session workspace", "Connect to the simulator or a device, see what is really running, and end it. The chosen engine is shown as the server reports it."],
   live: ["Live signal lab", "Rate, latency and movement of the present session. Pausing the display stops this page only; acquisition and recording go on."],
@@ -158,6 +158,17 @@ async function request(path, body) {
     throw error;
   } finally { clearTimeout(deadline); active = null; settle(); }
 }
+// The server may still be at a reading that this page gave up for the command. It refuses the
+// command then before it does anything, so the same request can be sent again.
+async function deliver(body) {
+  const token = session, end = Date.now() + DELIVERY_LIMIT;
+  for (;;) {
+    try { return await request("action", body); }
+    catch (error) { if (error.message !== "request_in_progress" || Date.now() >= end) throw error; }
+    await new Promise(resolve => setTimeout(resolve, 50));
+    if (session !== token) throw new Error("superseded");  // Locked meanwhile.
+  }
+}
 function decimal(id, signed = false) {
   const value = $(id).value;
   if (!(signed ? /^(0|[1-9][0-9]*|-[1-9][0-9]*)$/ : /^(0|[1-9][0-9]*)$/).test(value)) throw new Error("Enter a canonical decimal integer.");
@@ -251,7 +262,7 @@ async function command(action, build = () => ({})) {
     write("command-status", `Sending ${name}…`);
     await pausePoll();
     const id = crypto.randomUUID();
-    const data = await request("action", {request_id: id, action, arguments: values});
+    const data = await deliver({request_id: id, action, arguments: values});
     if (action === "logout") { lock(); return; }
     if (longActions.includes(action)) {
       tracked = id;

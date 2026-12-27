@@ -6,6 +6,7 @@ import re
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from unittest import mock
 
@@ -338,8 +339,8 @@ class WorkspaceTests(unittest.TestCase):
         client = self.runtime.client
         real = client._runtime_snapshot
 
-        def closed():
-            raw = real()
+        def closed(**options):
+            raw = real(**options)
             return dict(raw, queue=dict(raw["queue"], dropped=3000, discarded=256))
 
         client._runtime_snapshot = closed
@@ -351,7 +352,7 @@ class WorkspaceTests(unittest.TestCase):
         self.connect()
         client = self.runtime.client
         real = client._runtime_snapshot
-        client._runtime_snapshot = lambda: dict(real(), connected=False)
+        client._runtime_snapshot = lambda **options: dict(real(**options), connected=False)
         expect(self.page.locator("#lifecycle")).to_have_text("link lost", timeout=WAIT)
         expect(self.page.locator("#top-session")).to_have_text("link lost")
         expect(self.term("acquisition-identity", "Error")).to_contain_text("The device does not answer.")
@@ -439,6 +440,25 @@ class WorkspaceTests(unittest.TestCase):
                 expect(self.page.locator("#command-status")).to_contain_text(re.compile("done|failed"), timeout=WAIT)
                 expect(self.page.locator("#command-status")).not_to_contain_text("failed")
                 expect(button).to_be_disabled(timeout=WAIT)
+
+    def test_a_command_waits_for_a_reading_that_the_server_still_makes(self):
+        # The page gives its reading up for the command, but the server is still at it and refuses a second request.
+        self.login()
+        self.nav("Capture and replay")
+        self.page.locator("#capture-select").select_option(label="verified.jsonl")
+        real, began = self.runtime.view, threading.Event()
+
+        def slow(*args, **options):
+            began.set()
+            time.sleep(.8)
+            return real(*args, **options)
+
+        for name, done in (("Prepare replay", "prepare: done"), ("Close experiment", "close: done")):
+            began.clear()
+            with mock.patch.object(self.runtime, "view", side_effect=slow):
+                self.assertTrue(began.wait(10))
+                self.press(name, re.compile("done|failed|not finished"))
+            expect(self.page.locator("#command-status")).to_contain_text(done)
 
     def test_a_slow_close_says_that_it_must_be_asked_for_again(self):
         self.login()
