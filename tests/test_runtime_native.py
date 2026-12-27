@@ -1,0 +1,641 @@
+"""The native runtime (V8.5 A1): C ABI, lifecycle, conformance with the Python reference, and the program.
+
+Needs Linux and a C++20 compiler; PB_TEST_REQUIRE_NATIVE=1 turns a skip into a failure.
+PB_TEST_RUNTIME_DIRECTORY names a prebuilt library and program (sanitizer and planted-defect
+runs). PB_TEST_RUNTIME_SEEDS sets the seeds of the differential test (default 20).
+"""
+from concurrent.futures import ThreadPoolExecutor
+import ctypes
+import errno
+import importlib.util
+import json
+import math
+import os
+from pathlib import Path
+import random
+import re
+import shutil
+import signal
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from pi import CaptureConfig  # noqa: E402
+from pi._capture_native import _ERRORS  # noqa: E402
+from pi.capture_format import CaptureReader, _canonical_body, make_header  # noqa: E402
+from pi.engine import Analyzer  # noqa: E402
+from pi.protocol import REQUEST, RESPONSE, SYMBOLS  # noqa: E402
+from pi.simulator import ProtocolSimulator  # noqa: E402
+from pi.version import __version__  # noqa: E402
+from tests import runtime_native_fixture as fixture  # noqa: E402
+from tests.runtime_native_fixture import CREATED, SECOND, TERMINAL, Session, default_config  # noqa: E402
+
+SESSION = '12345678-1234-4678-8234-567812345678'
+CAPTURE = '87654321-4321-4765-8321-876543218765'
+SEEDS = int(os.environ.get('PB_TEST_RUNTIME_SEEDS', '20'))
+UNLIMITED = {'interval_ns': 3600 * SECOND, 'kind': 1}  # Periodic: one request, then an hour's wait.
+PREBUILT = bool(os.environ.get('PB_TEST_RUNTIME_DIRECTORY'))
+
+
+def load_tool(name):
+    # Loaded by path so tools/ never goes on sys.path (V85-D14).
+    spec = importlib.util.spec_from_file_location(name, ROOT / f'tools/{name}.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def bits(value):
+    return None if value is None else struct.pack('<d', value)
+
+
+def reference(seed, nonce, count, *, threshold=2.0, dropped=()):
+    """The samples the Python simulator and analyzer produce for the same requests."""
+    device = ProtocolSimulator(threading.Event())
+    device.active = device.binary = True
+    device.nonce, device.rng = nonce, seed or 42
+    analyzer, out = Analyzer(threshold), []
+    try:
+        for request in range(1, count + 1):
+            reply = device.reply(nonce, request)
+            if request in dropped:
+                continue
+            _, _, _, got_nonce, got_request, boot, sequence, _, ppm, symbol, _, _ = RESPONSE.unpack(reply[:-2])
+            out.append(dict(nonce=got_nonce, request_id=got_request, boot_id=boot, sequence=sequence, movement_ppm=ppm,
+                            symbol=symbol, **analyzer.process(SYMBOLS[symbol], ppm / 10000)))
+    finally:
+        device.close()
+    return out
+
+
+def observed(sample, name):
+    def optional(value, flag):
+        return value if sample.flags & flag else None
+    return dict(nonce=sample.nonce, request_id=sample.request_id, boot_id=sample.boot_id, sequence=sample.sequence,
+                movement_ppm=sample.movement_ppm, symbol=sample.symbol, history_n=sample.history_n,
+                mean_pct=optional(sample.mean_pct, 1), std_pct=optional(sample.std_pct, 2), z=optional(sample.z, 4),
+                stats_valid=bool(sample.flags & 8), decision=name(8, sample.decision).decode())
+
+
+def exact(row):
+    return {k: bits(v) if k in ('mean_pct', 'std_pct', 'z') else v for k, v in row.items()}
+
+
+class RuntimeCase(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.lib = fixture.runtime_library()
+        cls.program = str(fixture.runtime_paths()[1])
+
+    def skip_if_sanitized(self):
+        symbols = subprocess.run(['nm', '-D', fixture.runtime_paths()[0]], capture_output=True, text=True, check=True)
+        if re.search(r'__[at]san_', symbols.stdout):
+            self.skipTest('a sanitizer build has further symbols and dependencies')
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.directory = Path(directory.name)
+
+    def name(self, kind, code):
+        text = self.lib.pb_rt_name(kind, code)
+        return text and text.decode()
+
+    def run_session(self, config):
+        with Session(config) as session:
+            started = session.start()
+            end, rows = session.read_all() if started == 0 else (None, [])
+            self.assertEqual(session.wait(), 0)
+            if started == 0:
+                self.assertEqual(end, errno.ENODATA)
+            return started, rows, session.status(), session.metrics()
+
+
+class ABITests(RuntimeCase):
+    def test_versions_capabilities_and_defaults(self):
+        self.assertEqual(self.lib.pb_rt_abi_version(), 1)
+        self.assertEqual(self.lib.pb_rt_capabilities(), 0b11010)  # Capture, synthetic, schedule: no serial, no replay.
+        if not PREBUILT:
+            self.assertEqual(self.lib.pb_rt_software_version().decode(), __version__)
+        config, capture = default_config(), CaptureConfig()
+        self.assertEqual((config.abi_version, config.transport, config.threshold, config.ready_n), (1, 1, 2.0, 128))
+        for field in ('max_pending_records', 'max_pending_bytes', 'max_record_bytes', 'max_file_bytes', 'flush_records'):
+            self.assertEqual(getattr(config.capture, field), getattr(capture, field), field)
+        self.assertEqual(config.capture.flush_interval_ns, round(capture.flush_interval_s * 1e9))
+        self.assertEqual(config.capture.max_duration_ns, round(capture.max_duration_s * 1e9))
+        self.assertEqual(bool(config.capture.fsync), capture.fsync)
+
+    @unittest.skipIf(PREBUILT, 'the consumer is built and run by tools/runtime_checks.py')
+    def test_a_c_program_uses_the_runtime(self):
+        for standard in ('c11', 'c17'):
+            with self.subTest(standard=standard):
+                program = fixture.build_consumer(self.directory / standard, fixture.runtime_paths()[0], standard=standard)
+                work = self.directory / f'work-{standard}'
+                work.mkdir()
+                done = subprocess.run([program, work], capture_output=True, text=True, timeout=120, env={})
+                self.assertEqual((done.returncode, done.stderr), (0, ''))
+                self.assertIn('all checks passed', done.stdout)
+        # The structs of the test binding are the structs of the C header.
+        layout = dict(line.rsplit(' ', 1) for line in subprocess.run(
+            [program, '--layout'], capture_output=True, text=True, check=True).stdout.splitlines())
+        self.assertGreater(len(layout), 30)
+        for name, kind in fixture.STRUCTS.items():
+            self.assertEqual(int(layout[name]), ctypes.sizeof(kind), name)
+        for key, value in layout.items():
+            if '.' in key:
+                name, member = key.split('.')
+                self.assertEqual(int(value), getattr(fixture.STRUCTS[name], member).offset, key)
+
+    def test_the_library_exports_its_abi_and_nothing_else(self):
+        self.skip_if_sanitized()
+        header = (ROOT / 'native/pb_runtime.h').read_text()
+        declared = set(re.findall(r'^[a-z].*?\b(pb_rt_\w+)\(', header, re.M))
+        symbols = subprocess.run(['nm', '-D', '--defined-only', fixture.runtime_paths()[0]], capture_output=True,
+                                 text=True, check=True).stdout
+        exported = {line.split()[-1].split('@')[0] for line in symbols.splitlines()}
+        self.assertEqual(len(declared), 14)
+        self.assertEqual(exported, declared)
+
+    def test_library_and_program_depend_on_the_c_library_only(self):
+        self.skip_if_sanitized()
+        for path in fixture.runtime_paths():
+            needed = re.findall(r'NEEDED.*\[(.*?)\]', subprocess.run(
+                ['readelf', '-d', path], capture_output=True, text=True, check=True).stdout)
+            self.assertTrue(needed)
+            for name in needed:
+                self.assertRegex(name, r'^(libc|libm|libpthread|ld-linux[-\w]*)\.so')
+            self.assertNotIn(b'Py_Initialize', path.read_bytes())
+
+    def test_invalid_configurations_are_rejected_without_a_runtime(self):
+        nan, big = math.nan, 1 << 63
+        path = str(self.directory / 'never').encode()
+        cases = [
+            (errno.ENOTSUP, dict(abi_version=0)), (errno.ENOTSUP, dict(abi_version=2)),
+            (errno.ENOTSUP, dict(transport=2)), (errno.ENOTSUP, dict(required_capabilities=1)),
+            (errno.ENOTSUP, dict(required_capabilities=1 << 40)),
+            *((errno.EINVAL, fields) for fields in (
+                dict(transport=0), dict(transport=3), dict(response_timeout_ns=0), dict(response_timeout_ns=big),
+                dict(threshold=0.0), dict(threshold=-1.0), dict(threshold=nan), dict(threshold=math.inf),
+                dict(ready_n=1), dict(ready_n=129), dict(sample_capacity=0), dict(sample_capacity=65537),
+                dict(reserved=1), dict(generation=0), dict(session_id=SESSION.upper().replace('1', 'A').encode()),
+                dict(session_id=b'x' * 36),
+                dict(workload=dict(kind=4)), dict(workload=dict(reserved=1)), dict(workload=dict(kind=1)),
+                dict(workload=dict(kind=1, interval_ns=big)), dict(workload=dict(kind=2)),
+                dict(workload=dict(kind=2, period_ns=10, burst_events=3, interval_ns=6)),
+                dict(workload=dict(kind=2, period_ns=10, burst_events=1 << 40, interval_ns=0)),
+                dict(workload=dict(kind=3)), dict(workload=dict(kind=3, schedule_length=1)),
+                dict(workload=dict(kind=3, schedule_ns=(ctypes.c_uint64 * 2)(5, 4), schedule_length=2)),
+                dict(synthetic=dict(read_chunk=4097)), dict(synthetic=dict(reply_delay_ns=big)),
+                dict(synthetic=dict(fail_open=4096)), dict(synthetic=dict(fail_handshake=1 << 31)))),
+            *((errno.EINVAL, dict(capture=dict(path=path, **fields))) for fields in (
+                dict(capture_id=b'0' * 36), dict(fsync=2), dict(stage_timing=2), dict(reserved=1),
+                dict(max_pending_records=0), dict(max_pending_records=65537), dict(max_pending_bytes=0),
+                dict(max_record_bytes=255), dict(max_file_bytes=1), dict(max_duration_ns=0), dict(flush_records=0),
+                dict(flush_interval_ns=0), dict(wake_policy=3), dict(wake_max_batch=0), dict(wake_budget_ns=0),
+                dict(wake_budget_ns=60 * SECOND)))]
+        for expected, fields in cases:
+            with self.subTest(**{k: str(v) for k, v in fields.items()}):
+                session = Session(default_config(**fields))
+                self.assertEqual(session.created, expected)
+                self.assertFalse(session.handle)
+        config = default_config()
+        config.capture.path = path  # Without a length.
+        self.assertEqual(Session(config).created, errno.EINVAL)
+        config = default_config(capture=dict(path=path))
+        config.capture.path_length = 4096
+        self.assertEqual(Session(config).created, errno.EINVAL)
+        embedded = ctypes.create_string_buffer(b'a\0b')
+        config.capture.path, config.capture.path_length = ctypes.cast(embedded, ctypes.c_char_p), 3
+        self.assertEqual(Session(config).created, errno.EINVAL)
+        self.assertEqual(list(self.directory.iterdir()), [])
+
+    def test_every_code_has_one_name(self):
+        expected = {
+            1: ('created', 'running', 'stopping', 'finalizing', 'terminal'),
+            2: ('none', 'complete', 'cancelled', 'failed', 'incomplete'),
+            4: ('none', 'recording', 'stopping', 'complete', 'cancelled', 'failed', 'incomplete'),
+            5: tuple(text or 'none' for text in _ERRORS), 7: tuple(SYMBOLS), 8: ('WARMUP', 'STAY', 'BUY', 'SELL')}
+        for kind, names in expected.items():
+            self.assertEqual(tuple(self.name(kind, code) for code in range(len(names))), names)
+            self.assertIsNone(self.name(kind, len(names)))
+        header = (ROOT / 'native/pb_runtime.h').read_text()
+        for kind, prefix in ((3, 'PB_RT_REASON_'), (6, 'PB_RT_EVENT_')):
+            codes = {name.lower(): int(value) for name, value in re.findall(prefix + r'(\w+) = (\d+)', header)}
+            self.assertGreater(len(codes), 10)
+            for name, code in codes.items():
+                self.assertEqual(self.name(kind, code), name)
+            self.assertIsNone(self.name(kind, max(codes.values()) + 1))
+
+
+class LifecycleTests(RuntimeCase):
+    def test_events_show_the_transitions_in_order(self):
+        with Session(default_config(max_events=3, capture=dict(path=str(self.directory / 'c').encode()))) as session:
+            self.assertEqual(session.event_names(), ['created'])
+            self.assertEqual(session.start(), 0)
+            self.assertEqual(session.wait(), 0)
+            self.assertEqual(session.event_names(), ['created', 'link_open', 'link_ready', 'capture_started', 'running',
+                                                     'stopping', 'link_closed', 'finalizing', 'terminal'])
+            events = session.events()
+            self.assertEqual([event.sequence for event in events], list(range(1, 10)))
+            self.assertEqual(sorted(event.time_ns for event in events), [event.time_ns for event in events])
+            self.assertEqual([event.sequence for event in session.events(after=7)], [8, 9])
+            self.assertEqual([event.sequence for event in session.events(after=2, capacity=2)], [3, 4])
+
+    def test_stop_drains_and_cancel_discards(self):
+        for cancel in (False, True):
+            with self.subTest(cancel=cancel), Session(default_config(workload=UNLIMITED)) as session:
+                self.assertEqual(session.start(), 0)
+                while session.status().samples == 0:
+                    time.sleep(.001)
+                self.assertEqual(session.stop(cancel), 0)
+                self.assertEqual(session.wait(), 0)
+                status = session.status()
+                self.assertEqual(self.name(2, status.outcome), 'cancelled' if cancel else 'complete')
+                self.assertEqual(self.name(3, status.reason), 'cancel' if cancel else 'stop')
+                self.assertEqual((status.queued, status.discarded), (0, 1) if cancel else (1, 0))
+                self.assertEqual(len(session.read_all()[1]), 0 if cancel else 1)
+
+    def test_a_wait_that_times_out_changes_nothing(self):
+        with Session(default_config(workload=UNLIMITED)) as session:
+            self.assertEqual(session.wait(0), errno.EPERM)
+            self.assertEqual(session.read()[0], errno.EPERM)
+            self.assertEqual(session.status().state, CREATED)
+            self.assertEqual(session.start(), 0)
+            begin = time.monotonic()
+            self.assertEqual(session.wait(20_000_000), errno.ETIMEDOUT)
+            self.assertGreaterEqual(time.monotonic() - begin, .02)
+            self.assertEqual(session.read()[0], 0)
+            self.assertEqual(session.read(timeout_ns=1_000_000)[0], errno.ETIMEDOUT)
+            self.assertEqual(session.status().state, 1)
+
+    def test_limits_end_the_session_with_their_reason(self):
+        schedule = (ctypes.c_uint64 * 3)(0, 0, 1000)
+        for expected, samples, fields in (
+                ('event_limit', 5, dict(max_events=5)),
+                ('duration_limit', None, dict(max_duration_ns=20_000_000)),
+                ('duration_limit', 1, dict(max_duration_ns=5_000_000, workload=UNLIMITED)),
+                ('duration_limit', 0, dict(max_duration_ns=60_000_000, synthetic=dict(reply_delay_ns=50_000_000,
+                                                                                    drop_every=1))),
+                ('workload_end', 3, dict(workload=dict(kind=3, schedule_ns=schedule, schedule_length=3))),
+                ('event_limit', 2, dict(max_events=2, workload=dict(kind=3, schedule_ns=schedule, schedule_length=3)))):
+            with self.subTest(expected=expected, samples=samples):
+                started, _, status, metrics = self.run_session(default_config(**fields))
+                self.assertEqual((started, self.name(3, status.reason)), (0, expected))
+                self.assertEqual(self.name(2, status.outcome), 'complete')
+                if samples is not None:
+                    self.assertEqual(status.samples, samples)
+                if fields.get('max_duration_ns'):
+                    self.assertGreaterEqual(metrics.running_ns, fields['max_duration_ns'])
+
+    def test_a_full_queue_drops_the_newest_sample_and_counts_it(self):
+        with Session(default_config(max_events=100, sample_capacity=7)) as session:
+            self.assertEqual(session.start(), 0)
+            self.assertEqual(session.wait(), 0)
+            status = session.status()
+            self.assertEqual((status.samples, status.queued, status.dropped), (100, 7, 93))
+            _, rows = session.read_all()
+            self.assertEqual([row.index for row in rows], list(range(1, 8)))
+            self.assertEqual(session.event_names().count('first_drop'), 1)
+
+    def test_identities_are_random_unless_given(self):
+        given = dict(session_id=SESSION.encode(), nonce=7)
+        with Session(default_config(**given)) as session:
+            self.assertEqual(session.status().session_id.decode(), SESSION)
+        found = set()
+        for _ in range(20):
+            with Session(default_config()) as session:
+                found.add(session.status().session_id.decode())
+        self.assertEqual(len(found), 20)
+        for text in found:
+            self.assertRegex(text, r'^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$')
+
+    @unittest.skipIf(PREBUILT, 'tools/runtime_checks.py runs this program in the sanitizer builds')
+    def test_faults_ownership_and_concurrency(self):
+        program = fixture.build_runtime_check(self.directory / 'check')
+        work = self.directory / 'work'
+        work.mkdir()
+        done = subprocess.run([program, work, '60'], capture_output=True, text=True, timeout=300)
+        self.assertEqual((done.returncode, done.stderr), (0, ''), done.stdout)
+        self.assertEqual(done.stdout.count('\nok '), 11, done.stdout)
+
+
+class ConformanceTests(RuntimeCase):
+    """The same requests give the same samples, decisions and capture as the Python reference."""
+
+    def compare(self, seed, count, *, dropped=(), threshold=2.0, **synthetic):
+        config = default_config(max_events=count, sample_capacity=count, nonce=0x1234 + seed, threshold=threshold,
+                                response_timeout_ns=5_000_000 if dropped else SECOND,
+                                synthetic=dict(seed=seed, **synthetic))
+        started, rows, status, metrics = self.run_session(config)
+        self.assertEqual((started, status.dropped), (0, 0))
+        expected = reference(seed, config.nonce, count, threshold=threshold, dropped=dropped)
+        self.assertEqual(len(rows), len(expected))
+        for sample, row in zip(rows, expected):
+            self.assertEqual(exact(observed(sample, self.lib.pb_rt_name)), exact(row))
+        self.assertEqual([row.index for row in rows], list(range(1, len(rows) + 1)))
+        return rows, metrics
+
+    def test_samples_and_decisions_match_python_bit_for_bit(self):
+        rng, decisions = random.Random(5), set()
+        for seed in (0, 1, 42, 0xFFFFFFFF, *(rng.getrandbits(32) for _ in range(SEEDS))):
+            with self.subTest(seed=seed):
+                rows, _ = self.compare(seed, 1200, threshold=rng.choice((.5, 2.0, 3.0)), read_chunk=rng.choice((0, 1, 5, 33)))
+                decisions |= {self.name(8, row.decision) for row in rows}
+        self.assertEqual(decisions, {'WARMUP', 'STAY', 'BUY', 'SELL'})
+
+    def test_faults_are_counted_and_do_not_change_the_samples(self):
+        _, metrics = self.compare(9, 300, stale_every=3, duplicate_every=4)
+        self.assertEqual((metrics.stale_replies + metrics.duplicate_replies + metrics.out_of_order_replies > 0,
+                          metrics.timeouts, metrics.responses), (True, 0, 300))
+        rows, metrics = self.compare(9, 300, dropped=range(50, 301, 50), drop_every=50)
+        self.assertEqual((metrics.timeouts, metrics.sequence_gaps, metrics.crc_errors), (6, 5, 0))
+        self.assertEqual([row.request_id for row in rows if row.sequence_gap], [51, 101, 151, 201, 251])
+        _, metrics = self.compare(9, 300, dropped=range(50, 301, 50), corrupt_every=50)
+        self.assertEqual((metrics.timeouts, metrics.sequence_gaps, metrics.crc_errors), (6, 5, 6))
+        self.assertEqual((metrics.requests, metrics.responses, metrics.bytes_tx), (300, 294, 300 * (REQUEST.size + 2)))
+
+    def test_the_native_capture_is_a_python_capture(self):
+        path = self.directory / 'native.jsonl'
+        config = default_config(max_events=600, sample_capacity=600, session_id=SESSION.encode(), nonce=99, generation=3,
+                                capture=dict(path=str(path).encode(), capture_id=CAPTURE.encode()))
+        started, rows, status, _ = self.run_session(config)
+        self.assertEqual((started, self.name(4, status.capture_state), status.capture_written), (0, 'complete', 601))
+        first = path.read_bytes().split(b'\n', 1)[0]
+        header = _canonical_body(make_header(CAPTURE, SESSION, 3, CaptureConfig()))
+        if PREBUILT:  # Built with another version text.
+            header = header.replace(__version__.encode(), self.lib.pb_rt_software_version())
+        self.assertIn(b'{"data":' + header + b',"sha256":"', first)
+        reader = CaptureReader(path)
+        self.assertTrue(reader.verify().complete)
+        records = list(reader.records())
+        samples = [record.payload for record in records if record.kind == 'sample']
+        self.assertEqual(len(samples), 600)
+        for payload, row in zip(samples, rows):
+            self.assertEqual(dict(payload), dict(
+                index=row.index, request_id=row.request_id, sequence=row.sequence, boot_id=f'{row.boot_id:08X}',
+                symbol=SYMBOLS[row.symbol], movement_micro_pct=row.movement_ppm * 100, source='SYNTHETIC',
+                source_kind='software_fixture', latency_ns=row.classified_ns - row.request_started_ns,
+                request_started_ns=row.request_started_ns, received_ns=row.received_ns,
+                classified_ns=row.classified_ns, nonce=99))
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+
+    def test_a_dangling_link_is_not_followed(self):
+        target, link = self.directory / 'target', self.directory / 'link'
+        link.symlink_to(target)
+        started, _, status, _ = self.run_session(default_config(capture=dict(path=str(link).encode())))
+        self.assertEqual((started, status.os_error), (errno.EIO, errno.EEXIST))
+        self.assertTrue(link.is_symlink() and not target.exists())
+
+    def test_named_workloads_are_those_of_the_workload_study(self):
+        study = load_tool('workload_study')
+        for name in ('burst', 'overload', 'low-rate'):
+            with self.subTest(workload=name):
+                expected = study.arrivals(name, 0)
+                kind = dict(burst=dict(kind=2, interval_ns=50_000, period_ns=250_000_000, burst_events=250),
+                            overload=dict(kind=2, interval_ns=0, period_ns=SECOND, burst_events=2000))
+                kind['low-rate'] = dict(kind=1, interval_ns=50_000_000)
+                count = min(len(expected), 600 if name != 'low-rate' else 6)
+                _, rows, _, metrics = self.run_session(default_config(max_events=count, sample_capacity=count,
+                                                                      workload=kind[name]))
+                self.assertEqual([row.due_ns - rows[0].due_ns for row in rows], expected[:count])
+                self.assertTrue(all(row.request_started_ns >= row.due_ns for row in rows))
+                self.assertEqual(metrics.lateness.count, count)
+                self.assertEqual(metrics.lateness.sum_ns, sum(row.request_started_ns - row.due_ns for row in rows))
+
+    def test_histograms_agree_with_the_samples(self):
+        _, rows, _, metrics = self.run_session(default_config(max_events=2000, sample_capacity=2000))
+        for histogram, durations in ((metrics.exchange, [r.classified_ns - r.request_started_ns for r in rows]),
+                                     (metrics.host, [r.classified_ns - r.received_ns for r in rows])):
+            buckets = [0] * 65
+            for duration in durations:
+                buckets[duration.bit_length()] += 1
+            self.assertEqual((histogram.count, histogram.sum_ns, histogram.max_ns, list(histogram.buckets)),
+                             (2000, sum(durations), max(durations), buckets))
+
+
+class ProgramTests(RuntimeCase):
+    """The program runs with an empty environment, so nothing of Python is involved."""
+
+    def run_program(self, *arguments, **options):
+        done = subprocess.run([self.program, *map(str, arguments)], capture_output=True, text=True, timeout=120,
+                              env=self.environment(), **options)
+        return done.returncode, [json.loads(line) for line in done.stdout.splitlines()], done.stderr
+
+    @staticmethod
+    def environment():
+        return {name: value for name, value in os.environ.items() if name.endswith('SAN_OPTIONS')}
+
+    def test_a_session_with_capture_and_samples(self):
+        path = self.directory / 'capture.jsonl'
+        code, lines, errors = self.run_program('--events', 300, '--queue', 300, '--samples', '--capture', path, '--fsync',
+                                               '--session-id', SESSION, '--capture-id', CAPTURE, '--wake', 'batch')
+        self.assertEqual((code, errors, len(lines)), (0, '', 301))
+        summary = lines.pop()
+        self.assertEqual((summary['kind'], summary['outcome'], summary['reason'], summary['samples'], summary['session_id'],
+                          summary['source_kind']), ('summary', 'complete', 'event_limit', 300, SESSION, 'software_fixture'))
+        self.assertEqual((summary['capture']['state'], summary['capture']['written'], summary['capture']['capture_id']),
+                         ('complete', 301, CAPTURE))
+        self.assertEqual(summary['metrics']['exchange']['count'], 300)
+        for line, row in zip(lines, reference(0, 1, 300)):
+            self.assertEqual((line['symbol'], line['movement_ppm'], line['decision'], line['mean_pct'], line['std_pct'],
+                              line['z']), (SYMBOLS[row['symbol']], row['movement_ppm'], row['decision'], row['mean_pct'],
+                                           row['std_pct'], row['z']))
+        self.assertTrue(CaptureReader(path).verify().complete)
+        code, lines, errors = self.run_program('--capture', path)  # Never replaced.
+        self.assertEqual((code, lines[0]['reason'], lines[0]['capture']['state']), (4, 'capture_start_failed', 'none'))
+        self.assertIn('File exists', errors)
+
+    def test_named_workloads_and_the_event_limit_in_any_order(self):
+        for arguments in (('--events', 5, '--workload', 'burst'), ('--workload', 'burst', '--events', 5)):
+            code, lines, _ = self.run_program(*arguments)
+            self.assertEqual((code, lines[0]['samples'], lines[0]['metrics']['lateness']['count']), (0, 5, 5))
+
+    def test_a_schedule_file(self):
+        study, path = load_tool('workload_study'), self.directory / 'schedule'
+        offsets = study.arrivals('synthetic-market', 1)[:200]
+        path.write_text(''.join(f'{offset}\n' for offset in offsets))
+        code, lines, _ = self.run_program('--schedule', path, '--samples')
+        self.assertEqual((code, lines[-1]['reason'], lines[-1]['samples']), (0, 'workload_end', 200))
+        due = [line['due_ns'] for line in lines[:-1]]
+        self.assertEqual([value - due[0] for value in due], [offset - offsets[0] for offset in offsets])
+
+    def test_failures_have_their_exit_status(self):
+        code, lines, errors = self.run_program('--disconnect-after', 3)
+        self.assertEqual((code, lines[0]['reason'], lines[0]['samples']), (4, 'link_lost', 3))
+        self.assertIn('link_lost', errors)
+        code, lines, _ = self.run_program('--events', 5000, '--capture-queue', 1, '--capture', self.directory / 'small')
+        self.assertEqual((code, lines[0]['outcome'], lines[0]['capture']['primary_error']), (5, 'incomplete', 'queue_limit'))
+
+    def test_usage_errors(self):
+        empty, wrong = self.directory / 'empty', self.directory / 'wrong'
+        empty.write_text('')
+        wrong.write_text('1\ntwo\n')
+        for arguments in (['--unknown', '1'], ['--events'], ['--events', '-1'], ['--events', '1x'], ['--events', ''],
+                          ['--workload', 'x'], ['--wake', 'x'], ['--threshold', 'nan'], ['--threshold', '2x'],
+                          ['--ready-n', '4294967298'], ['--duration-ms', str(1 << 63)], ['--queue', '0'],
+                          ['--session-id', 'x'], ['--session-id', 'z' * 36], ['--capture-id', 'x'], ['--capture', ''],
+                          ['--schedule', empty], ['--schedule', wrong], ['--schedule', self.directory / 'missing']):
+            with self.subTest(arguments=arguments):
+                code, lines, errors = self.run_program(*arguments)
+                self.assertEqual((code, lines), (2, []))
+                self.assertTrue(errors.startswith('pulsebridge-runtime: '))
+
+    def test_help_and_version(self):
+        done = subprocess.run([self.program, '--help'], capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, 0)
+        source = (ROOT / 'native/runtime/main.cpp').read_text()
+        options = set(re.findall(r'name == "(--[\w-]+)"', source))
+        self.assertGreater(len(options), 25)
+        self.assertEqual(options, set(re.findall(r'(?<!\w)--[a-z][\w-]*', done.stdout)))
+        done = subprocess.run([self.program, '--version'], capture_output=True, text=True, timeout=60)
+        self.assertRegex(done.stdout, r'^pulsebridge-runtime \S+ \(ABI 1\)\n$')
+
+    def signalled(self, *arguments, signals):
+        process = subprocess.Popen([self.program, *map(str, arguments)], stdout=subprocess.PIPE, text=True,
+                                   env=self.environment())
+        with process:
+            time.sleep(.3)
+            for number in signals:
+                process.send_signal(number)
+            out, _ = process.communicate(timeout=30)
+        return process.returncode, json.loads(out.splitlines()[-1])
+
+    def test_signals_stop_and_drain(self):
+        path = self.directory / 'capture'
+        for number in (signal.SIGINT, signal.SIGTERM):
+            code, summary = self.signalled('--periodic', 1_000_000, '--capture', f'{path}{number}', signals=[number])
+            self.assertEqual((code, summary['outcome'], summary['reason']), (0, 'complete', 'stop'))
+            self.assertEqual(summary['capture']['written'], summary['samples'] + 1)
+            self.assertTrue(CaptureReader(f'{path}{number}').verify().complete)
+        # While it is starting, a stop is a cancelled start only if no session ran; here the link never answers.
+        code, summary = self.signalled('--periodic', 3600 * SECOND, signals=[signal.SIGTERM])
+        self.assertEqual((code, summary['reason']), (0, 'stop'))
+
+    def test_a_second_signal_cancels_a_drain_that_the_disk_holds_up(self):
+        self.skip_if_sanitized()  # The replaced write() must be loaded before everything else.
+        source, shim, gate = self.directory / 'gate.c', self.directory / 'gate.so', self.directory / 'gate'
+        source.write_text('''
+            #include <stdlib.h>
+            #include <sys/stat.h>
+            #include <sys/syscall.h>
+            #include <unistd.h>
+            ssize_t write(int fd, const void *data, size_t size) {
+                struct stat s;
+                if (fstat(fd, &s) == 0 && S_ISREG(s.st_mode))
+                    while (access(getenv("GATE"), F_OK) == 0) usleep(1000);
+                return syscall(SYS_write, fd, data, size);
+            }''')
+        subprocess.run([*fixture.c_compiler(), '-shared', '-fPIC', '-D_GNU_SOURCE', source, '-o', shim], check=True)
+        gate.touch()
+        process = subprocess.Popen([self.program, '--periodic', '1000000', '--capture', self.directory / 'capture'],
+                                   stdout=subprocess.PIPE, text=True, env=dict(LD_PRELOAD=str(shim), GATE=str(gate)))
+        with process:
+            for number in (signal.SIGINT, signal.SIGTERM):
+                time.sleep(.3)
+                self.assertIsNone(process.poll())
+                process.send_signal(number)
+            time.sleep(.3)
+            gate.unlink()
+            out, _ = process.communicate(timeout=30)
+        summary = json.loads(out)
+        self.assertEqual((process.returncode, summary['outcome'], summary['reason'], summary['capture']['state']),
+                         (3, 'cancelled', 'stop', 'cancelled'))
+        self.assertGreater(summary['capture']['discarded'], 0)
+
+    def test_output_that_cannot_be_written_is_an_error(self):
+        with open('/dev/full', 'w') as full:
+            done = subprocess.run([self.program, '--events', '10'], stdout=full, stderr=subprocess.PIPE, text=True,
+                                  timeout=60)
+        self.assertEqual(done.returncode, 1)
+        self.assertIn('could not write the output', done.stderr)
+        read, write = os.pipe()
+        os.close(read)
+        try:  # An endless session whose reader has gone ends by itself.
+            done = subprocess.run([self.program, '--samples', '--periodic', '1000000'], stdout=write,
+                                  stderr=subprocess.PIPE, timeout=60)
+        finally:
+            os.close(write)
+        self.assertEqual(done.returncode, 1)
+
+
+class BuildAndCoexistenceTests(RuntimeCase):
+    @unittest.skipIf(PREBUILT, 'one build is enough')
+    def test_two_builds_from_different_places_are_identical(self):
+        module = fixture.builder()
+
+        def build(name):
+            source = self.directory / name / 'native'
+            shutil.copytree(ROOT / 'native', source, ignore=shutil.ignore_patterns('__pycache__', '*.so'))
+            shutil.copytree(ROOT / 'pi', source.parent / 'pi', ignore=shutil.ignore_patterns('__pycache__', '*.so'))
+            return [path.read_bytes() for path in module.build_runtime(self.directory / name / 'out', source=source)]
+        with ThreadPoolExecutor(2) as pool:
+            results = list(pool.map(build, ('one', 'a-longer-name')))
+        self.assertEqual(results[0], results[1])
+        self.assertEqual(results[0], [path.read_bytes() for path in fixture.runtime_paths()])
+
+    def test_the_python_package_does_not_use_the_runtime(self):
+        # A1 changes no default: no module of the package names the runtime library or its ABI.
+        for path in sorted((ROOT / 'pi').rglob('*.py')) + [ROOT / 'setup.py']:
+            text = path.read_text(encoding='utf-8')
+            self.assertNotIn('pulsebridge_runtime', text, path)
+            self.assertNotIn('pb_rt_', text, path)
+
+    def test_the_runtime_leaves_the_qualified_engines_unchanged(self):
+        # The runtime compiles the same sources that the capture and data plane libraries are built from.
+        sources = fixture.builder().RUNTIME_SOURCES
+        self.assertIn('capture_engine.cpp', sources)
+        self.assertIn('dataplane.cpp', sources)
+        for path in (ROOT / 'native/runtime').glob('*.cpp'):
+            self.assertTrue(f'runtime/{path.name}' in sources or path.name == 'main.cpp', path)
+
+
+class LifecycleModelTests(unittest.TestCase):
+    """The lifecycle model (tools/runtime_lifecycle_model.py) and its planted defects."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.model = load_tool('runtime_lifecycle_model')
+
+    def test_rules_hold_in_every_reachable_state(self):
+        for samples in (1, 3, 4):
+            for capture in (False, True):
+                with self.subTest(samples=samples, capture=capture):
+                    result = self.model.explore(dict(samples=samples, capture=capture))
+                    self.assertEqual(result['violations'], [])
+                    self.assertEqual(set(result['outcomes']),
+                                     {'complete', 'cancelled', 'failed'} | ({'incomplete'} if capture else set()))
+                    self.assertEqual(len(result['state_changes']), len(self.model.TABLE))
+
+    def test_every_planted_defect_is_found(self):
+        expected = dict(run_after_stop='start', start_twice='start', admit_after_stop='admission', reason_replaced='reason',
+                        cancel_while_finalizing='finality', finalize_with_pending='finality',
+                        discard_not_counted='accounting', file_left_behind='file', start_never_returns='progress',
+                        destroy_while_running='destroy', failure_reported_complete='outcome')
+        controls = self.model.controls(dict(samples=2, capture=True))
+        self.assertEqual({name: control['rule'] and control['rule'].split(':')[0] for name, control in controls.items()},
+                         expected)
+
+    def test_the_transcribed_rules_are_still_the_runtime(self):
+        """If one of these lines changes, re-derive the model before trusting it."""
+        source = (ROOT / 'native/runtime/runtime.cpp').read_text()
+        for line in ('if (!unstarted()) return EPERM;',
+                     'if (state_ >= PB_RT_FINALIZING) return;',
+                     'if (cancel ? cancel_requested_ : stop_requested_ || state_ == PB_RT_STOPPING) return;',
+                     'if (reason_ == PB_RT_REASON_NONE) reason_ = cancel ? PB_RT_REASON_CANCEL : PB_RT_REASON_STOP;',
+                     'if (e.result == Exchange::Result::kAbandoned || state_ != PB_RT_RUNNING) {',
+                     'if (joined || capture_.status().pending == 0) {',
+                     'if (!ran) start_result_ = outcome == PB_RT_CANCELLED ? ECANCELED : EIO;',
+                     'created.abandon(config_.capture_path);',
+                     'return unstarted() || state_ == PB_RT_TERMINAL;'):
+            self.assertEqual(source.count(line), 1, line)
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -26,13 +26,14 @@ def engines():
 
 
 class OverloadPolicyTests(unittest.TestCase):
-    def overload(self, engine, policy, **limits):
+    def overload(self, engine, policy, *, until_rejected=False, **limits):
         with tempfile.TemporaryDirectory() as d, \
                 Client(ClientConfig(backend='simulator', profile='fast', boot_wait=0), sample_capacity=4) as client:
             config = CaptureConfig(**{'max_pending_records': 1, **limits, **policy})
             handle = client.start_capture(Path(d) / 'capture.jsonl', config=config, engine=engine)
             deadline = time.monotonic() + 5
-            while client.metrics().dropped == 0 and time.monotonic() < deadline:
+            while (client.metrics().dropped == 0 or (until_rejected and handle.status().rejected == 0)) \
+                    and time.monotonic() < deadline:
                 time.sleep(.01)  # Nobody reads: the handoff must fill and drop.
             mid = client.metrics()
             ended = handle.stop(timeout=5)
@@ -61,13 +62,15 @@ class OverloadPolicyTests(unittest.TestCase):
 
     def test_a_rejected_record_ends_the_capture_and_acquisition_goes_on(self):
         # 400 pending bytes hold the lifecycle record (282) but no sample (about 550),
-        # so the first sample is rejected whatever the writer does.
+        # so the first sample is rejected whatever the writer does. The record limit stays out of
+        # the way, and a writer that has not run yet leaves the lifecycle record discarded.
         for engine in engines():
             for policy in POLICIES:
                 with self.subTest(engine=engine, policy=policy['wake_policy']):
-                    result = self.overload(engine, policy, max_pending_bytes=400)
+                    result = self.overload(engine, policy, until_rejected=True,
+                                           max_pending_bytes=400, max_pending_records=8)
                     ended = result[1]
-                    self.assertEqual((ended.primary_error, ended.written, ended.rejected), ('byte_limit', 1, 1))
+                    self.assertEqual((ended.primary_error, ended.admitted, ended.rejected), ('byte_limit', 1, 1))
                     self.check(*result)
 
     def check(self, mid, ended, after, accepted_at_end, rows, refused):

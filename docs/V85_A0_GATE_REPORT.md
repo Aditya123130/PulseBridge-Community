@@ -1,5 +1,9 @@
 # V8.5 stage A0: gate report
 
+> **Update, 2026-12-21:** the owner approved both open items, and A0 is closed. ARM64 and firmware
+> passed at 61be333. See the [final reconciliation](V85_A0_FINAL_GATE_RECONCILIATION.md). The report
+> below is unchanged.
+
 **Gate decision: BLOCKED on owner approval.** The engineering work of A0 is done. The plan requires an approved architecture record, budgets and
 workloads. They are written and need the owner's decision. A1 has not started.
 

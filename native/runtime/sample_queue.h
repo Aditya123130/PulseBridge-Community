@@ -1,0 +1,49 @@
+// The bounded queue of samples for the host, with the rule of the Python SDK's
+// SampleBuffer: a full queue drops the new sample and counts it. The runtime's lock
+// protects it. The constructor reserves all memory.
+#pragma once
+#include <algorithm>
+#include <vector>
+
+#include "../pb_runtime.h"
+
+namespace pbrt {
+
+class SampleQueue {
+public:
+    explicit SampleQueue(std::size_t capacity) : slots_(capacity) {}
+    [[nodiscard]] bool push(const pb_rt_sample& sample) noexcept {
+        if (size_ == slots_.size()) {
+            ++dropped_;
+            return false;
+        }
+        slots_[(head_ + size_) % slots_.size()] = sample;
+        ++size_;
+        return true;
+    }
+    [[nodiscard]] std::uint32_t pop(pb_rt_sample* out, std::uint32_t capacity) noexcept {
+        const auto count = static_cast<std::uint32_t>(std::min<std::size_t>(size_, capacity));
+        for (std::uint32_t i = 0; i < count; ++i) {
+            out[i] = slots_[head_];
+            head_ = (head_ + 1) % slots_.size();
+        }
+        size_ -= count;
+        delivered_ += count;
+        return count;
+    }
+    void discard() noexcept {
+        discarded_ += size_;
+        size_ = 0;
+    }
+    [[nodiscard]] std::size_t size() const noexcept { return size_; }
+    [[nodiscard]] std::uint64_t delivered() const noexcept { return delivered_; }
+    [[nodiscard]] std::uint64_t dropped() const noexcept { return dropped_; }
+    [[nodiscard]] std::uint64_t discarded() const noexcept { return discarded_; }
+
+private:
+    std::vector<pb_rt_sample> slots_;
+    std::size_t head_ = 0, size_ = 0;
+    std::uint64_t delivered_ = 0, dropped_ = 0, discarded_ = 0;
+};
+
+}  // namespace pbrt

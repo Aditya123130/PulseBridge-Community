@@ -464,12 +464,12 @@ def run_worker(engine, seed, exchanges=150):
         worker.expected_boot = worker.boot = f'{boot:08X}' if seed % 3 else None
         worker.idle_seconds = float('inf')
         from unittest.mock import patch
-        from pi import transport
+        from pi import adapters, transport
         clock = ScriptClock()
         device = ScriptedDevice(seed, nonce, boot, clock)
         rows = []
         try:
-            with patch.object(transport, 'time', clock):
+            with patch.object(transport, 'time', clock), patch.object(adapters, 'time', clock):
                 for _ in range(exchanges):
                     row = worker.exchange(device)
                     rows.append(None if row is None else {k: v for k, v in row.items() if k not in TIMING_KEYS})

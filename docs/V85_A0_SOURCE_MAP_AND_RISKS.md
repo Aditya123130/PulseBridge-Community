@@ -52,7 +52,7 @@ for the Studio page), fuzz targets 327, tests 19,178, tools 3,786.
 |---|---|---|---|---|
 | R1 | The native transport drifts from the Python handshake and recovery rules | High | Lost sessions on real devices | Run both against the same scripted PTY device and compare. Python stays the default |
 | R2 | The Python capture screen passes by only 0.21 points | High | It may fail on another host or after a change | Report it as provisional. The dedicated-host run decides |
-| R3 | Latency results from one shared machine do not hold elsewhere (V85-D18 p99, V85-D22 p50) | Medium | A latency cost ships unnoticed | D18 passed a rule declared before the run; D22 is with the owner; dedicated-host qualification stays deferred |
+| R3 | Latency results from one shared machine do not hold elsewhere (V85-D18 p99, V85-D22 p50) | Medium | A latency cost ships unnoticed | D18 passed a rule declared before the run; the owner accepted D22 until stage A4; dedicated-host qualification stays deferred |
 | R4 | Performance is measured on a shared WSL2 laptop | High | Wrong conclusions from noise | Paired, interleaved runs; load recorded; formal result deferred |
 | R5 | Earlier memory errors and one old ext4 error on this laptop | Medium | Corrupt evidence or source | Stop conditions, health snapshots, hosted reproduction |
 | R6 | No physical ESP32 test before A9 | Certain | USB and driver behaviour is untested | Deferred gate, disclosed. A PTY is not hardware |

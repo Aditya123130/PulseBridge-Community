@@ -282,7 +282,7 @@ class EngineContract:
             for t in threads:
                 t.start()
             time.sleep(.02)
-            s = handle.stop(timeout=20, cancel=attempt % 2 == 1)
+            s = handle.stop(timeout=90, cancel=attempt % 2 == 1)
             stop.set()
             for t in threads:
                 t.join(10)

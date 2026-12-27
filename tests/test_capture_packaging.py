@@ -68,6 +68,8 @@ class CapturePackagingTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn('-py3-none-linux_', files[0].name)
             with zipfile.ZipFile(files[0]) as archive:
+                # The V8.5 native runtime is built separately; no package contains it in stage A1.
+                self.assertEqual([n for n in archive.namelist() if 'runtime' in n and not n.endswith('.py')], [])
                 contents.append(archive.read(LIBRARY) + archive.read('pulsebridge/libpulsebridge_dataplane.so'))
                 self.assertIn('Root-Is-Purelib: false', archive.read(
                     next(n for n in archive.namelist() if n.endswith('/WHEEL'))).decode())
@@ -102,9 +104,18 @@ class CapturePackagingTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         with tarfile.open(files[0]) as archive:
             names = {name.partition('/')[2] for name in archive.getnames()}
-        expected = {str(path.relative_to(ROOT)) for path in (ROOT / 'native').iterdir() if path.is_file()}
+            archive.extractall(self.directory / 'unpacked', filter='data')
+        expected = {str(path.relative_to(ROOT)) for folder in ('native', 'tests/native') for path in (ROOT / folder).rglob('*')
+                    if path.is_file() and '__pycache__' not in path.parts and path.suffix != '.so'}
         self.assertLessEqual(expected | {'setup.py'}, names)
         self.assertFalse([name for name in names if name.endswith('.so')])
+        module = fixture.builder()
+        source = next((self.directory / 'unpacked').iterdir())
+        built = self.directory / 'runtime'
+        subprocess.run([sys.executable, 'native/build.py', '--runtime', '--out', str(built)], cwd=source, check=True,
+                       capture_output=True)
+        shown = subprocess.run([built / module.PROGRAM, '--version'], check=True, capture_output=True, text=True).stdout
+        self.assertIn(re.search(r'__version__ = "(.+)"', (ROOT / 'pi/version.py').read_text())[1], shown)
 
 
 if __name__ == '__main__':
