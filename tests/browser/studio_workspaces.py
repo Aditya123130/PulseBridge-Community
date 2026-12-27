@@ -402,6 +402,26 @@ class WorkspaceTests(unittest.TestCase):
         expect(self.page.locator("#lifecycle")).to_have_text("closed", timeout=WAIT)
         self.assertEqual(sent, ["connect", "disconnect"])
 
+    def test_a_command_takes_the_place_of_a_refresh_whose_answer_still_arrives(self):
+        # The answer can already be here when the page gives the request up. This makes that short moment long.
+        self.page.add_init_script("""(() => { const real = window.fetch; window.fetch = (url, options = {}) => {
+          if (!String(url).includes('/runtime')) return real(url, options);
+          const {signal, ...rest} = options;
+          return real(url, rest).then(answer => new Promise(done => setTimeout(() => done(answer), 300)));
+        }; })()""")
+        self.visit(self.page)
+        self.login()
+        self.connect()
+        for _ in range(3):
+            for name in ("Start recording", "Stop recording"):
+                button = self.page.get_by_role("button", name=name, exact=True)
+                self.nav("Protocol inspector")
+                self.nav("Capture and replay")  # The page starts to read what this workspace shows.
+                button.click()
+                expect(self.page.locator("#command-status")).to_contain_text(re.compile("done|failed"), timeout=WAIT)
+                expect(self.page.locator("#command-status")).not_to_contain_text("failed")
+                expect(button).to_be_disabled(timeout=WAIT)
+
     def test_the_command_search_and_the_panel_edge_work_without_a_mouse(self):
         self.login()
         self.page.keyboard.press("Control+k")

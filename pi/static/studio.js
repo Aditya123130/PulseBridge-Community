@@ -149,7 +149,8 @@ async function request(path, body) {
       const code = envelope.error?.code;
       throw new Error(typeof code === "string" && /^[a-z0-9_]{1,80}$/i.test(code) ? code : "request_failed");
     }
-    if (owner !== `${operator}\n${session}`) throw new Error("superseded");
+    // An answer can arrive although the request was given up. A refresh must not go on then: its next request would be in the way of the command.
+    if (mine.superseded || owner !== `${operator}\n${session}`) throw new Error("superseded");
     return envelope.data;
   } catch (error) {
     // A command took its place, or the page was locked meanwhile: this is no failure.
