@@ -180,11 +180,15 @@ class DashboardServer(ThreadingHTTPServer):
             self._active.add(request)
             self._peak = max(self._peak, len(self._active))
         try:
-            super().process_request(request, client_address)
+            self._dispatch(request, client_address)
         except BaseException:
             self._release(request)
             self.shutdown_request(request)
             raise
+
+    def _dispatch(self, request: socket.socket, client_address) -> None:
+        """Hand an admitted connection to a thread that calls process_request_thread."""
+        super().process_request(request, client_address)
 
     def process_request_thread(self, request: socket.socket | tuple[bytes, socket.socket], client_address) -> None:
         if not isinstance(request, socket.socket):

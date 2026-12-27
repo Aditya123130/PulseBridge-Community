@@ -2,6 +2,7 @@
 import socket
 import time
 import http.client
+import threading
 from unittest.mock import patch
 from test_studio_http import StudioHttpTests
 
@@ -68,6 +69,35 @@ class StudioHttpBoundaryTests(StudioHttpTests):
         for name in (b'host',b'HOST'):  # A second one in other letters is still a second one.
             self.assertIn(b'"duplicate_header"',self.wire(b'GET / HTTP/1.0\r\nHost: '+host+b'\r\n'+name+b': '+host+b'\r\n\r\n'))
         self.assertIn(b'"host_rejected"',self.wire(b'GET / HTTP/1.0\r\nHost: '+host+b' \r\n\r\n'))
+
+    def test_workers_are_reused_bounded_and_end_with_the_server(self):
+        def workers():
+            return [thread for thread in threading.enumerate() if thread.name.startswith('studio-request-')]
+        before=workers()
+        wire=f'GET / HTTP/1.0\r\nHost: {self.host}\r\n\r\n'.encode()
+        for _ in range(40):self.assertIn(b' 200 ',self.wire(wire)[:20])
+        self.assertLessEqual(len(workers())-len(before),2)  # The last one may still be on its way back.
+        self.broker.failure=RuntimeError('a failure ends no worker')
+        for _ in range(20):self.assertIn(b' 503 ',self.wire(wire.replace(b'GET / ',b'GET /api/studio/v1/status ').replace(
+            b'\r\n\r\n',b'\r\nAuthorization: Bearer operator-secret-0123456789abcdef0123456789\r\nX-Studio-Session: scoped-secret-0123456789abcdef0123456789\r\n\r\n'))[:20])
+        held=[socket.create_connection(('127.0.0.1',self.server.server_port),timeout=4) for _ in range(8)]
+        try:
+            for client in held:client.sendall(b'GET /')
+            deadline=time.monotonic()+2
+            while self.server.telemetry()['active']<8 and time.monotonic()<deadline:time.sleep(.005)
+            self.assertEqual((self.server.telemetry()['active'],len(workers())-len(before)),(8,8))
+            with socket.create_connection(('127.0.0.1',self.server.server_port),timeout=4) as extra:
+                try:self.assertEqual(extra.recv(1),b'')  # Refused at once and not queued.
+                except ConnectionResetError:pass
+            for client in held:client.sendall(wire[5:])
+            for client in held:self.assertIn(b' 200 ',client.recv(65536)[:20])
+        finally:
+            for client in held:client.close()
+        for _ in range(20):self.assertIn(b' 200 ',self.wire(wire)[:20])
+        self.assertEqual(len(workers())-len(before),8)
+        self.server.shutdown();self.server.server_close()
+        self.assertEqual(workers(),before)
+        self.assertFalse(self.server.telemetry()['shutdown_incomplete'])
 
     def test_the_head_stays_bounded(self):
         start=f'GET / HTTP/1.0\r\nHost: {self.host}\r\n'.encode()

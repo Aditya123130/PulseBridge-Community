@@ -5,6 +5,7 @@ import hmac
 import json
 import math
 from pathlib import Path
+import queue
 import re
 import threading
 import time
@@ -17,6 +18,7 @@ except ImportError:
     from http_server import DashboardServer, HeaderReader, LimitedRequestHandler
     from studio_models import StudioError, json_value
 
+WORKERS = 8
 _REQUEST_LIMIT = 16384
 _RESPONSE_LIMIT = 131072
 _ACTIONS = frozenset(
@@ -129,8 +131,34 @@ class StudioServer(DashboardServer):
         self._cleanup_busy = False
         self.cleanup_result: object = None
         self.maintenance_error: dict[str, str] | None = None
-        super().__init__(("127.0.0.1", port), StudioHandler, max_workers=8)
+        self._work: queue.SimpleQueue = queue.SimpleQueue()
+        self._workers: list[threading.Thread] = []
+        self._waiting = 0  # Workers without a connection.
+        super().__init__(("127.0.0.1", port), StudioHandler, max_workers=WORKERS)
         self.base_url = "http://127.0.0.1:" + str(self.server_port)
+
+    def _dispatch(self, request, client_address) -> None:
+        # An open page asks every second. A new thread for each request costs as much as its
+        # answer, so a worker stays for the next one. There is at most one worker for each of
+        # the eight places, and a connection gets here only when it has a place.
+        with self._condition:
+            if self._waiting:
+                self._waiting -= 1
+            elif len(self._workers) < WORKERS:
+                worker = threading.Thread(
+                    target=self._serve, name=f"studio-request-{len(self._workers)}", daemon=True
+                )
+                worker.start()
+                self._workers.append(worker)
+            # Else a worker has given back its place and comes for the next connection at once.
+        self._work.put((request, client_address))
+
+    def _serve(self) -> None:
+        while (item := self._work.get()) is not None:
+            self.process_request_thread(*item)
+            del item  # A waiting worker holds nothing of the last request.
+            with self._condition:
+                self._waiting += 1
 
     def service_actions(self) -> None:
         if self._broker_closed:
@@ -143,6 +171,13 @@ class StudioServer(DashboardServer):
 
     def server_close(self) -> None:
         super().server_close()
+        with self._condition:
+            workers, self._workers = self._workers, []
+        for _ in workers:
+            self._work.put(None)
+        deadline = time.monotonic() + 1
+        for worker in workers:  # One that is stuck is a daemon and shows as shutdown_incomplete.
+            worker.join(max(0, deadline - time.monotonic()))
         with self._broker_close_lock:
             if self._cleanup_complete or self._cleanup_busy:
                 return
