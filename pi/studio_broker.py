@@ -181,6 +181,26 @@ def _output(event):
     )
 
 
+def _software():
+    """The running package's own version; release and qualification are not inferred from it."""
+    from .version import __version__
+
+    return dict(version=__version__, development=".dev" in __version__)
+
+
+def _engines():
+    """Engines installed in this server process and what "auto" selects.
+
+    The session's selected data plane is not reported by the SDK, so it is not claimed here.
+    """
+    from .capture_selection import capture_engines
+    from .dataplane_selection import data_planes
+
+    try:
+        return dict(scope="installed_in_server_process", data_plane=data_planes(), capture=capture_engines())
+    except Exception:
+        return None
+
 class StudioBroker:
     def __init__(self, client, capture_root, *, clock=time.monotonic):
         self.client = client
@@ -355,6 +375,8 @@ class StudioBroker:
                     "Capture creation remains an explicit SDK/operator workflow.",
                     "Finite waits do not interrupt arbitrary filesystem IO.",
                 ],
+                software=_software(),
+                engines=_engines(),
             )
         finally:
             self._end(token, owner)

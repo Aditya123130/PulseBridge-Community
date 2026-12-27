@@ -61,8 +61,25 @@ class RingWindow:
         return mean, std
 
 
+_utc_text = (-1, "")
+
+
 def utc_now():
-    return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+    """Wall clock as ISO 8601 UTC with milliseconds, e.g. 2026-12-18T19:32:56.249+00:00.
+
+    V8.5: the text only changes once per millisecond, so it is formatted once per
+    millisecond (datetime.isoformat, as before) instead of once per row.
+    """
+    global _utc_text
+    milliseconds = time.time_ns() // 1_000_000
+    cached = _utc_text
+    if cached[0] == milliseconds:
+        return cached[1]
+    seconds, fraction = divmod(milliseconds, 1000)
+    text = datetime.fromtimestamp(seconds, timezone.utc).replace(microsecond=fraction * 1000).isoformat(
+        timespec="milliseconds")
+    _utc_text = (milliseconds, text)
+    return text
 
 
 class Analyzer:
@@ -143,6 +160,8 @@ def percentile(sorted_values, quantile):
 class State:
     connection_kind: str = "physical_usb"
     log_warning: str | None = None
+    data_plane: str = "python"
+    data_plane_fallback: str | None = None
     def __init__(self, rate: float = 20, threshold: float = 2.0):
         self.lock = threading.RLock()
         self.started = time.monotonic()

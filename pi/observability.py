@@ -372,7 +372,9 @@ class ObservationStore:
         self._origin_ns = clock()
         self._latest_ns = self._origin_ns
         self._closed_ns: int | None = None
-        self._condition = threading.Condition(threading.Lock())
+        # The hot recording paths take the lock directly; Condition.__enter__ is a Python frame.
+        self._lock = threading.Lock()
+        self._condition = threading.Condition(self._lock)
         self._counters: dict[str, int] = dict.fromkeys(_COUNTER_NAMES + _SAMPLE_COUNTERS, 0)
         self._overflowed: set[str] = set()
         self._timings = {name: _Timing() for name in _TIMING_NAMES}
@@ -389,7 +391,7 @@ class ObservationStore:
         if type(count) is not int or count < 0:
             raise ValueError("counter increment must be a nonnegative integer")
         timestamp_ns = self._clock() if name in _ROLLING_COUNTERS else None
-        with self._condition:
+        with self._lock:
             if self._closed_ns is not None:
                 return
             previous = self._counters[name]
@@ -399,7 +401,9 @@ class ObservationStore:
             else:
                 self._counters[name] = previous + count
             if timestamp_ns is not None:
-                self._add_rate_count(name, count, self._advance(timestamp_ns))
+                if timestamp_ns > self._latest_ns:  # _advance, inlined
+                    self._latest_ns = timestamp_ns
+                self._add_rate_count(name, count, self._latest_ns)
 
     def _add_rate_count(self, name: str, count: int, timestamp_ns: int) -> None:
         index = (timestamp_ns - self._origin_ns) // _RATE_BUCKET_NS
@@ -417,9 +421,11 @@ class ObservationStore:
         if type(duration_ns) is not int or not 0 <= duration_ns <= _UINT64_MAX:
             raise ValueError("duration must be a nonnegative uint64 in nanoseconds")
         timestamp_ns = self._clock()
-        with self._condition:
+        with self._lock:
             if self._closed_ns is None:
-                self._timings[name].add(self._advance(timestamp_ns), duration_ns)
+                if timestamp_ns > self._latest_ns:  # _advance, inlined
+                    self._latest_ns = timestamp_ns
+                self._timings[name].add(self._latest_ns, duration_ns)
 
     def event(
         self, kind: str, *, component: str = "session", severity: str = "info",

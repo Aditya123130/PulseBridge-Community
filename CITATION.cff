@@ -15,6 +15,4 @@ keywords:
   - protocol-reliability
   - reproducible-research
 
-version: "8.4.0"
-date-released: "2026-12-18"
-url: "https://github.com/Aditya123130/PulseBridge-Community/releases/tag/v8.4.0-community"
+version: "8.5.0.dev1"

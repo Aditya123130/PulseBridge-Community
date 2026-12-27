@@ -1,17 +1,22 @@
 """Generation-owned bounded capture. Only the writer performs file IO."""
 from collections import deque
+from json.encoder import encode_basestring_ascii as _json_string
 from ._sample_snapshot import _SampleSnapshot, _CapturePayload, _RAW_FIELDS, _CAPTURE_KEYS
 import math
+from operator import itemgetter
 import os
 from pathlib import Path
 import threading
 import time
 import uuid
 
-from .capture_models import CaptureConfig, CaptureStatus, CaptureFormatError
-from .capture_format import ZERO_HASH, encode_line, make_header, _payload
+from .capture_models import (STAGE_BUCKETS, STAGE_FLUSH_CAPACITY, STAGE_NAMES, WAKE_POLICIES, CaptureConfig,
+                             CaptureStatus, CaptureFormatError, summarize_stages)
+from .capture_format import ZERO_HASH, chain_line, encode_line, make_header, _payload
 
 _COUNTER_MAX = (1 << 64) - 1
+_WAKE_COUNTERS = ('notifies', 'wakes_notified', 'wakes_timed', 'batches', 'batched_records', 'max_batch_taken',
+                  'target_changes', 'max_queue_wait_ns', 'held_waits')
 
 
 def _string_size(text):
@@ -52,7 +57,77 @@ def _object_size(values):
 
 
 def _record_size(body):
+    if _sample_shape(body):
+        return _sample_size(body)
     return len(b'{"data":') + _object_size(body) + len(b',"sha256":"') + 64 + len(b'"}\n')
+
+
+# Sample records with an immutable payload have a fixed schema: these keys, and in the
+# payload the capture keys, every value an exact int or str (the payload's by
+# _capture_values_valid). Their canonical JSON (sorted keys, compact separators,
+# ensure_ascii) is therefore one template: ints are written as repr, which json.dumps
+# also uses, and strings through json's own ensure_ascii string codec. Size and
+# encoding below are exact by construction; any other record takes the general path.
+_SAMPLE_BODY_KEYS = frozenset(('kind', 'seq', 'logical_ns', 'capture_id', 'session_id', 'generation', 'payload'))
+_SAMPLE_PAYLOAD_SORTED = ('boot_id', 'classified_ns', 'index', 'latency_ns', 'movement_micro_pct', 'nonce',
+                          'received_ns', 'request_id', 'request_started_ns', 'sequence', 'source',
+                          'source_kind', 'symbol')
+if tuple(sorted(_CAPTURE_KEYS)) != _SAMPLE_PAYLOAD_SORTED:
+    raise RuntimeError('sample payload keys changed: update the sample template')
+
+
+def _template(keys, placeholder):
+    return '{' + ','.join(f'"{key}":{placeholder(key)}' for key in sorted(keys)) + '}'
+
+
+_SAMPLE_TEMPLATE = _template(_SAMPLE_BODY_KEYS, lambda key: (
+    _template(_CAPTURE_KEYS, lambda _: '%s') if key == 'payload' else '%s'))
+# Every byte of a sample line except its values, quotes of strings included.
+_SAMPLE_LINE_FIXED = (len(b'{"data":') + len(_SAMPLE_TEMPLATE % (('',) * 19)) + len(b',"sha256":"') + 64 +
+                      len(b'"}\n'))
+
+
+def _sample_shape(body):
+    payload = body.get('payload')
+    return (type(payload) is _CapturePayload and payload.snapshot.capture_valid and
+            body.keys() == _SAMPLE_BODY_KEYS and type(body['kind']) is type(body['capture_id']) is
+            type(body['session_id']) is str and type(body['seq']) is type(body['logical_ns']) is
+            type(body['generation']) is int)
+
+
+def _sample_fixed(kind, capture_id, session_id, generation):
+    """The size of a sample line except its seq, logical_ns and payload values."""
+    return (_SAMPLE_LINE_FIXED + _string_size(kind) + _string_size(capture_id) + _string_size(session_id) +
+            len(str(generation)))
+
+
+# source_kind is one of these for every valid payload (_capture_values_valid).
+_SOURCE_KIND_SIZES = {kind: len(kind) + 2 for kind in ('physical_usb', 'software_fixture', 'custom')}
+
+
+def _sample_values_size(fixed, values, seq, logical):
+    (index, request, sequence, boot_id, symbol, source, started, received, classified, nonce, source_kind,
+     movement, latency) = values
+    return (fixed + len(f'{index}{request}{sequence}{started}{received}{classified}{nonce}{movement}{latency}'
+                        f'{seq}{logical}') +
+            _string_size(boot_id) + _string_size(symbol) + _string_size(source) + _SOURCE_KIND_SIZES[source_kind])
+
+
+def _sample_size(body):
+    fixed = _sample_fixed(body['kind'], body['capture_id'], body['session_id'], body['generation'])
+    return _sample_values_size(fixed, body['payload'].snapshot.capture_values, body['seq'], body['logical_ns'])
+
+
+def _sample_canonical(body):
+    """The bytes _canonical_body gives for a body of _sample_shape."""
+    (index, request, sequence, boot_id, symbol, source, started, received, classified, nonce, source_kind,
+     movement, latency) = body['payload'].snapshot.capture_values
+    # Arguments in sorted key order: the body's, with the payload's at "payload".
+    return (_SAMPLE_TEMPLATE % (
+        _json_string(body['capture_id']), body['generation'], _json_string(body['kind']), body['logical_ns'],
+        _json_string(boot_id), classified, index, latency, movement, nonce, received, request, started,
+        sequence, _json_string(source), _json_string(source_kind), _json_string(symbol),
+        body['seq'], _json_string(body['session_id']))).encode('ascii')
 
 
 def _bounded_payload(payload):
@@ -108,6 +183,9 @@ def _capture_values_valid(values):
             source_kind in ('physical_usb', 'software_fixture', 'custom') and
             started <= received <= classified)
 
+_ROW_VALUES = itemgetter(*_RAW_FIELDS)  # row[key] for each field, as one tuple
+
+
 def _snapshot_from_row(row, source_kind, generation):
     """Detach exact immutable primitives; unsupported rows retain the mapping path.
 
@@ -115,7 +193,7 @@ def _snapshot_from_row(row, source_kind, generation):
     Capture validity is a separate schema and must never reject application data.
     """
     try:
-        values = tuple(row[key] for key in _RAW_FIELDS)
+        values = _ROW_VALUES(row)
         (index, request, sequence, boot_id, symbol, movement, source, latency,
          started, received, classified, nonce) = values
         # Written out because this runs for every captured sample.
@@ -183,6 +261,7 @@ class CaptureHandle:
         self.config = config if config is not None else CaptureConfig()
         if not isinstance(self.config, CaptureConfig):
             raise TypeError('config must be CaptureConfig')
+        self.config = self.config.for_engine('python')
         if self.config.max_file_bytes < 32768 + self.config.max_record_bytes:
             raise ValueError('file budget must include one record and control reserve')
         if type(generation) is not int or not 1 <= generation < 1 << 64:
@@ -191,6 +270,9 @@ class CaptureHandle:
             raise ValueError('session_id must be canonical UUID')
         self.capture_id = str(uuid.uuid4())
         self.session_id, self.generation = session_id, generation
+        self._sample_fixed = (_sample_fixed('sample', self.capture_id, session_id, generation)
+                              if type(self.capture_id) is type(session_id) is str and type(generation) is int
+                              else None)
         self.path = Path(path)
         self._condition = threading.Condition()
         self._queue = deque()
@@ -206,6 +288,8 @@ class CaptureHandle:
         self._origin = time.monotonic_ns()
         self._last_logical = 0
         self._previous = ZERO_HASH
+        self._init_wake()
+        self._init_stages()
         self._reserved = 0
         self._file = _open_output(self.path)
         self._thread = threading.Thread(target=self._consume, name='pulsebridge-capture', daemon=True)
@@ -266,7 +350,10 @@ class CaptureHandle:
                     return False
             # Reserve encoded size before ownership transfer. Hash is fixed-size,
             # so the writer can later chain the immutable body without growth.
-            size = _record_size(body)
+            # A valid snapshot payload makes body a sample of _sample_shape, since
+            # the identity fields are checked once in __init__.
+            size = (_sample_values_size(self._sample_fixed, snapshot.capture_values, body['seq'], logical)
+                    if snapshot is not None and self._sample_fixed is not None else _record_size(body))
             reserve = 32768  # finite header/footer reserve, separate from data
             if size > self.config.max_record_bytes:
                 code = 'record_limit'
@@ -283,13 +370,124 @@ class CaptureHandle:
                 self._reserved += size
                 self._high_records = max(self._high_records, self._pending)
                 self._high_bytes = max(self._high_bytes, self._pending_bytes)
+                if self._wake_mode == 2:
+                    self._observe_gap(logical)
                 self._last_logical = logical
                 self._queue.append((body, size))
-                self._condition.notify()
+                if self._waiting and (self._wake_mode == 0 or self._must_wake()):
+                    # One notify per wait: the writer re-reads the queue when it runs.
+                    self._waiting = False
+                    self._wake_counts['notifies'] += 1
+                    self._condition.notify()
                 return True
             self._rejected += 1
             self._fail_locked(code)
             return False
+
+    # --- writer wake policy (V8.5 M08); mirrors native/pb_capture.h ---
+
+    def _init_wake(self):
+        policy, self._wake_max, budget = self.config.resolved_wake()
+        self._wake_mode = WAKE_POLICIES.index(policy)
+        self._wake_budget_ns = max(1, int(budget * 1e9))
+        self._target = self._wake_max if self._wake_mode == 1 else 1
+        self._ewma_gap = self._wake_budget_ns
+        self._last_admit = self._since_target = 0
+        self._waiting = self._armed = False
+        self._linger_until = 0
+        self._wake_counts = dict.fromkeys(_WAKE_COUNTERS, 0)
+
+    def _pressure(self):
+        return (self._pending * 2 >= self.config.max_pending_records or
+                self._pending_bytes * 2 >= self.config.max_pending_bytes)
+
+    def _must_wake(self):
+        return not self._armed or len(self._queue) >= self._target or self._pressure()
+
+    def _observe_gap(self, logical):
+        # Integer arithmetic identical to the native engine, truncating like C++.
+        gap = min(logical - min(logical, self._last_admit), 1_000_000_000)
+        self._last_admit = logical
+        self._ewma_gap = self._ewma_gap + int((gap - self._ewma_gap) / 16)
+        expected = self._wake_budget_ns // 2 // max(self._ewma_gap, 1)
+        wanted = min(max(expected, 1), self._wake_max)
+        self._since_target += 1
+        step = max(1, self._target // 4)
+        collapse = wanted == 1 and self._target != 1
+        if collapse or (self._since_target >= 32 and
+                        (wanted >= self._target + step or wanted + step <= self._target)):
+            self._target, self._since_target = wanted, 0
+            self._wake_counts['target_changes'] += 1
+
+    def _hold_locked(self, now):
+        # Whether the writer may keep queued records waiting for a fuller batch.
+        if self._wake_mode == 0 or self._closed or len(self._queue) >= self._target or self._pressure():
+            return False
+        return now < self._origin + self._queue[0][0]['logical_ns'] + self._wake_budget_ns
+
+    def _wait_locked(self, timeout, armed, held):
+        self._waiting, self._armed = True, armed
+        counts = self._wake_counts
+        if held:
+            counts['held_waits'] += 1
+        counts['wakes_notified' if self._condition.wait(max(0, timeout)) else 'wakes_timed'] += 1
+        self._waiting = self._armed = False
+
+    def _take_locked(self, now):
+        # The Python writer drains record by record until the queue is empty, so
+        # a batch is one such run; batched_records and max_batch_taken are
+        # counted per record taken in _consume.
+        counts, queued = self._wake_counts, len(self._queue)
+        first = self._origin + self._queue[0][0]['logical_ns']
+        counts['batches'] += 1
+        counts['max_queue_wait_ns'] = max(counts['max_queue_wait_ns'], now - first)
+        # Two or more records within a budget suggest more are coming: stay
+        # armed for one budget before sleeping without a deadline.
+        self._linger_until = now + self._wake_budget_ns if self._wake_mode != 0 and queued >= 2 else 0
+
+    def _init_stages(self):
+        # Per stage: count, sum, max and bit-length buckets, as pb_stage_histogram.
+        self._stages = {name: [0, 0, 0, [0] * STAGE_BUCKETS] for name in STAGE_NAMES}
+        self._stage_dropped = 0
+        self._sync_ns = None
+        self._unflushed = []  # Admission times written since the last flush (writer only).
+        resolution = time.get_clock_info('monotonic').resolution
+        self._resolution_ns = max(1, round(resolution * 1e9)) if resolution > 0 else 0
+
+    def _observe_locked(self, name, ns):
+        ns = max(0, ns)
+        stage = self._stages[name]
+        stage[0] += 1
+        stage[1] += ns
+        if ns > stage[2]:
+            stage[2] = ns
+        stage[3][ns.bit_length()] += 1
+
+    def _flushed(self):
+        """Times every record written since the last flush; the flush has returned."""
+        if self._unflushed:
+            flushed = time.monotonic_ns() - self._origin
+            with self._condition:
+                for admitted in self._unflushed:
+                    self._observe_locked('flush', flushed - admitted)
+            self._unflushed.clear()
+
+    def stage_timing(self):
+        """Capture stage timing since start; see summarize_stages and pb_stage_stats."""
+        with self._condition:
+            raw: dict[str, object] = {name: dict(count=c, sum_ns=s, max_ns=m, buckets=list(b))
+                                      for name, (c, s, m, b) in self._stages.items()}
+            raw.update(enabled=self.config.stage_timing, clock_resolution_ns=self._resolution_ns,
+                       dropped=self._stage_dropped, synced=self._sync_ns is not None, sync_ns=self._sync_ns or 0)
+        return summarize_stages(raw)
+
+    def wake_counters(self):
+        """Writer wake policy counters; names and meanings as pb_wake_stats."""
+        with self._condition:
+            counters: dict[str, int | str] = {**self._wake_counts, 'target_batch': self._target,
+                                              'ewma_gap_ns': self._ewma_gap}
+            counters['policy'] = WAKE_POLICIES[self._wake_mode]
+            return counters
 
     def _offer_sample(self, row, source_kind, generation):
         if type(row) is _SampleSnapshot:
@@ -312,9 +510,12 @@ class CaptureHandle:
         return self._offer(generation, 'sample', payload)
 
     def _line(self, body):
-        if type(body.get('payload')) is _CapturePayload:
-            body = dict(body, payload=body['payload'].to_dict())
-        line, digest = encode_line(body, self._previous)
+        if _sample_shape(body):
+            line, digest = chain_line(_sample_canonical(body), self._previous)
+        else:
+            if type(body.get('payload')) is _CapturePayload:
+                body = dict(body, payload=body['payload'].to_dict())
+            line, digest = encode_line(body, self._previous)
         if len(line) > self.config.max_record_bytes:
             raise ValueError('encoded line exceeds configured bound')
         offset = 0
@@ -339,21 +540,47 @@ class CaptureHandle:
             self._line(make_header(self.capture_id, self.session_id, self.generation, self.config))
             since_flush = 0
             last_flush = time.monotonic()
+            draining, run = False, 0  # Taking queued records one by one until the queue is empty.
+            timing, taken = self.config.stage_timing, 0
             while True:
                 with self._condition:
                     if self._cancelled or self._primary is not None:
                         self._discard_locked()
+                    now = time.monotonic_ns()
                     if not self._queue:
+                        draining = False
                         if self._closed:
                             break
-                        remaining = self.config.max_duration_s - (time.monotonic_ns() - self._origin) / 1e9
+                        remaining = self.config.max_duration_s - (now - self._origin) / 1e9
                         if remaining <= 0:
                             self._fail_locked('duration_limit')
                             continue
-                        self._condition.wait(min(self.config.flush_interval_s, remaining))
+                        timeout = min(self.config.flush_interval_s, remaining)
+                        # While lingering, a record admitted now is due after the linger.
+                        linger = self._linger_until > now
+                        if linger:
+                            timeout = min(timeout, (self._linger_until - now) / 1e9)
+                        else:
+                            self._linger_until = 0
+                        self._wait_locked(timeout, linger, False)
+                        item = None
+                    elif not draining and self._hold_locked(now):
+                        due = self._origin + self._queue[0][0]['logical_ns'] + self._wake_budget_ns
+                        timeout = (due - now) / 1e9
+                        if since_flush:
+                            timeout = min(timeout, last_flush + self.config.flush_interval_s - time.monotonic())
+                        self._wait_locked(timeout, True, True)
                         item = None
                     else:
+                        if not draining:
+                            self._take_locked(now)
+                            draining, run = True, 0
                         item = self._queue.popleft()
+                        taken = now - self._origin
+                        run += 1
+                        counts = self._wake_counts
+                        counts['batched_records'] += 1
+                        counts['max_batch_taken'] = max(counts['max_batch_taken'], run)
                 if item is not None:
                     body, size = item
                     try:
@@ -365,16 +592,26 @@ class CaptureHandle:
                             self._pending_bytes -= size
                             self._failed += 1
                         raise
+                    done = time.monotonic_ns() - self._origin if timing else 0
                     with self._condition:
                         self._pending -= 1
                         self._pending_bytes -= size
                         self._written += 1
+                        if timing:
+                            admitted = body['logical_ns']
+                            self._observe_locked('queue_wait', taken - admitted)
+                            self._observe_locked('write', done - admitted)
+                            if len(self._unflushed) < STAGE_FLUSH_CAPACITY:
+                                self._unflushed.append(admitted)
+                            else:
+                                self._stage_dropped += 1
                     since_flush += 1
                 if since_flush and (since_flush >= self.config.flush_records or
                                     time.monotonic() - last_flush >= self.config.flush_interval_s):
                     stage = 'flush_failed'
                     self._file.flush()
                     last_flush, since_flush = time.monotonic(), 0
+                    self._flushed()
             with self._condition:
                 self._decided = True
                 body = dict(kind='footer', capture_id=self.capture_id, session_id=self.session_id,
@@ -387,10 +624,16 @@ class CaptureHandle:
             self._line(body)
             stage = 'flush_failed'
             self._file.flush()
+            self._flushed()
             if self.config.fsync:
                 stage = 'sync_failed'
+                started = time.monotonic_ns()
                 os.fsync(self._file.fileno())
+                synced = time.monotonic_ns() - started
                 self._synced = True
+                if timing:
+                    with self._condition:
+                        self._sync_ns = synced
             footer_ok = body['complete']
         except Exception:
             with self._condition:

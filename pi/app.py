@@ -106,6 +106,8 @@ class RunConfig(argparse.Namespace):
     target_us: float
     list_ports: bool
     run_dir: Path
+    data_plane: str
+    adopt_analyzer: bool
 
 
 def arguments(argv: list[str] | None = None) -> RunConfig:
@@ -133,6 +135,8 @@ def arguments(argv: list[str] | None = None) -> RunConfig:
     parser.add_argument("--log", choices=["sampled", "all", "off"], default="sampled",
                         help="raw evidence: max 10 rows/s, all accepted rows, or none; full-run metrics always retained")
     parser.add_argument("--target-us", type=float, default=9000, help="display latency budget, never changes measurements")
+    parser.add_argument("--data-plane", choices=["auto", "python", "native"], default="auto",
+                        help="protocol 3 parsing and analysis; auto uses the native library when it is installed")
     parser.add_argument("--list-ports", action="store_true")
     args = parser.parse_args(argv, namespace=RunConfig())
     defaults = PROFILES[args.profile]
@@ -176,10 +180,15 @@ def main(argv=None, software_fixture=False):
         return 2
     server.daemon_threads = True
     try:
+        args.adopt_analyzer = True  # validated above; the worker may move its windows to the native data plane
         worker = SerialWorker(state, args, stop, analyzer)
     except OSError as exc:
         server.server_close()
         print("Cannot open run log:", exc, file=sys.stderr)
+        return 2
+    except ValueError as exc:  # ConfigurationError: --data-plane native is unavailable here
+        server.server_close()
+        print("Startup error:", exc, file=sys.stderr)
         return 2
     signal_requested = False
     def request_stop(*_):

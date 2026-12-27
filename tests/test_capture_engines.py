@@ -5,6 +5,7 @@ between the engines cannot hide behind an engine-specific expectation.
 """
 from contextlib import redirect_stderr, redirect_stdout
 import ctypes
+import dataclasses
 from decimal import Decimal
 import gc
 import io
@@ -36,6 +37,7 @@ import pi  # noqa: E402
 from pi import CaptureConfig, CaptureError, CaptureReader, Client, ClientConfig  # noqa: E402
 from pi import _capture_native as native, capture  # noqa: E402
 from pi.capture import CaptureHandle, _snapshot_from_row  # noqa: E402
+from pi.capture_models import ENGINE_WAKE_DEFAULTS, WAKE_POLICIES  # noqa: E402
 from pi.capture_selection import open_capture  # noqa: E402
 from pi.capture_format import ZERO_HASH, encode_line, recover_capture  # noqa: E402
 from pi.session import SampleBuffer  # noqa: E402
@@ -59,7 +61,11 @@ def expected(value, kind):
 
 
 class EngineContract:
-    """Mixed into one TestCase per engine."""
+    """Mixed into one TestCase per engine and writer wake policy."""
+    # Wake policy for every handle that make() builds: empty keeps the engine's default
+    # (Python: batch:64:10ms, native: immediate; owner decision O2).
+    WAKE: dict = {}
+
     def create(self, path, **options):
         raise NotImplementedError
 
@@ -72,9 +78,22 @@ class EngineContract:
         self.count += 1
         self.path = Path(self.directory.name) / str(self.count)
         options = {} if _fd is None else {'_fd': _fd}
+        if self.WAKE and 'wake_policy' not in config:
+            # A held record waits at most one budget, which may not exceed the flush interval.
+            interval = config.get('flush_interval_s', CaptureConfig().flush_interval_s)
+            config = {**self.WAKE, 'wake_budget_s': min(self.WAKE['wake_budget_s'], interval), **config}
         handle = self.create(self.path, session_id=SID, generation=3, config=CaptureConfig(**config), **options)
         self.addCleanup(lambda: handle.stop(timeout=10, cancel=True))
         return handle
+
+    def test_the_configured_wake_policy_is_in_force(self):
+        handle = self.make()
+        counters = handle.wake_counters()
+        self.assertEqual(counters['policy'], self.WAKE.get('wake_policy', ENGINE_WAKE_DEFAULTS[handle.engine][0]))
+        if self.WAKE:
+            # immediate and adaptive start at one record per wake; batch takes the configured size.
+            self.assertEqual(counters['target_batch'], 1 if self.WAKE['wake_policy'] != 'batch'
+                             else self.WAKE['wake_batch_records'])
 
     def offer(self, handle, value, kind='software_fixture'):
         snapshot = _snapshot_from_row(value, kind, 3)
@@ -243,13 +262,16 @@ class EngineContract:
             self.assertEqual(len(records) - 2, s.written)
 
     def test_concurrent_producers_status_and_stop(self):
+        # Four producers offer at most 12,000 records of about 530 bytes, below the 8 MiB limit even
+        # if the writer never runs before stop() does. Without the bound, a starved writer and a late
+        # stop() end the capture with byte_limit, as specified (V85-D21; next test).
         for attempt in range(10):
             handle = self.make(max_pending_records=65536)
             admitted, stop = [0] * 4, threading.Event()
 
             def produce(slot):
                 i = 0
-                while not stop.is_set() and self.offer(handle, row(i)):
+                while i < 3000 and not stop.is_set() and self.offer(handle, row(i)):
                     admitted[slot] += 1
                     i += 1
 
@@ -267,8 +289,29 @@ class EngineContract:
                 self.assertFalse(t.is_alive())
             self.coherent(s)
             self.assertEqual(s.admitted, sum(admitted) + 1)
-            self.assertEqual(s.complete, attempt % 2 == 0)
+            self.assertEqual(s.complete, attempt % 2 == 0, s)  # The status names the cause.
             self.check_file(self.path)
+
+    def test_concurrent_producers_past_the_byte_limit_end_the_capture(self):
+        handle = self.make(max_pending_records=65536, max_pending_bytes=4096)
+        admitted, deadline = [0] * 4, time.monotonic() + 20
+
+        def produce(slot):
+            while time.monotonic() < deadline and self.offer(handle, row(admitted[slot])):
+                admitted[slot] += 1
+        threads = [threading.Thread(target=produce, args=(n,)) for n in range(4)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(30)
+            self.assertFalse(t.is_alive())
+        s = handle.wait(timeout=10)
+        self.coherent(s)
+        self.assertEqual((s.primary_error, s.complete, s.pending), ('byte_limit', False, 0), s)
+        self.assertEqual(s.admitted, sum(admitted) + 1)
+        self.assertGreaterEqual(s.rejected, 1)
+        self.assertLessEqual(s.high_water_bytes, 4096)
+        self.check_file(self.path)
 
     def test_concurrent_waiters_all_return(self):
         handle = self.make()
@@ -921,13 +964,41 @@ class NativeEngineTests(EngineContract, unittest.TestCase):
         self.assertEqual(*files)
 
 
+BATCH = dict(wake_policy='batch', wake_batch_records=16, wake_budget_s=.002)
+IMMEDIATE = dict(wake_policy='immediate', wake_batch_records=16, wake_budget_s=.002)
+ADAPTIVE = dict(wake_policy='adaptive', wake_batch_records=64, wake_budget_s=.002)
+
+
+class PythonImmediateEngineTests(PythonEngineTests):
+    """The Python engine's V8.4 behaviour, now opt-in (its default batches; O2)."""
+    WAKE = IMMEDIATE
+
+
+class PythonBatchEngineTests(PythonEngineTests):
+    """The whole engine contract again with records held for a batch (V8.5 M08)."""
+    WAKE = BATCH
+
+
+class PythonAdaptiveEngineTests(PythonEngineTests):
+    WAKE = ADAPTIVE
+
+
+class NativeBatchEngineTests(NativeEngineTests):
+    WAKE = BATCH
+
+
+class NativeAdaptiveEngineTests(NativeEngineTests):
+    WAKE = ADAPTIVE
+
+
 class InterfaceTests(unittest.TestCase):
     def test_header_is_plain_c_and_every_field_matches(self):
         """Equal struct sizes alone would not notice two swapped fields."""
         compiler = os.environ.get('CC', 'gcc')
         if not shutil.which(compiler):
             self.skipTest('Checking the C header needs a C compiler')
-        structures = (('pb_config', native._Config), ('pb_sample', native._Sample), ('pb_status', native._Status))
+        structures = (('pb_config', native._Config), ('pb_sample', native._Sample), ('pb_status', native._Status),
+                      ('pb_wake_config', native._WakeConfig), ('pb_wake_stats', native._WakeStats))
         source = '#include <stdio.h>\n#include "pb_capture.h"\nint main(void) {\n' + ''.join(
             f'printf("{name} {field} %zu %zu\\n", offsetof({name}, {field}), sizeof((({name} *)0)->{field}));\n'
             for name, structure in structures for field, _ in structure._fields_) + 'return 0;\n}\n'
@@ -946,6 +1017,8 @@ class InterfaceTests(unittest.TestCase):
             self.assertEqual(codes['OK' if name is None else name.upper()], str(number))
         for name, number in native._SOURCES.items():
             self.assertEqual(codes['SOURCE_' + name.upper()], str(number))
+        for number, name in enumerate(WAKE_POLICIES):
+            self.assertEqual(codes.pop('WAKE_' + name.upper()), str(number))
         self.assertEqual(len(codes), len(native._ERRORS) + len(native._SOURCES))
 
 
@@ -956,6 +1029,10 @@ class DifferentialTests(unittest.TestCase):
         config = CaptureConfig(max_pending_records=choose.choice((4096, 65536)), flush_records=choose.choice((1, 3, 64)),
                                flush_interval_s=choose.choice((.0005, .05, 5)), fsync=choose.random() < .1,
                                max_record_bytes=choose.choice((2048, 65536)))
+        wake = random.Random(seed ^ 0x85).choice((None, ('batch', 4), ('batch', 64), ('adaptive', 64)))
+        if wake:
+            config = dataclasses.replace(config, wake_policy=wake[0], wake_batch_records=wake[1],
+                                         wake_budget_s=min(.002, config.flush_interval_s))
         handle = engine(path, session_id=SID, generation=1 << choose.randrange(64), config=config)
         outcomes = []
         alphabet = 'aZ09 "\\/\b\f\n\r\t\0\x1f\x7f\x80é\u2028\ud7ff\ue000\uffff\U0001f600\U0010ffff\ud800'
@@ -1284,21 +1361,27 @@ class InterpreterExitTests(unittest.TestCase):
         code = """if True:
             import sys
             sys.path[:0] = sys.argv[1:3]
-            from pi import _capture_native as native
+            from pi import CaptureConfig, _capture_native as native
             from test_capture_engines import SID, row
-            handle = native.NativeCaptureHandle(native.load(sys.argv[3]), sys.argv[4], session_id=SID, generation=3)
+            config = CaptureConfig(**eval(sys.argv[5]))
+            handle = native.NativeCaptureHandle(native.load(sys.argv[3]), sys.argv[4], session_id=SID, generation=3,
+                                                config=config)
             for i in range(400):
                 assert handle._offer_sample(row(i), 'custom', 3)
             %s
         """
-        for number, (ending, status) in enumerate((('', 0), ('raise SystemExit(7)', 7), ('1 / 0', 1),
-                                                   ('handle.cycle = handle', 0))):
-            with self.subTest(ending=ending), tempfile.TemporaryDirectory() as tmp:
+        # The held policy keeps every record queued for 30 s: exit must write them without waiting.
+        held = dict(wake_policy='batch', wake_batch_records=1000, wake_budget_s=30, flush_interval_s=30)
+        endings = (('', 0), ('raise SystemExit(7)', 7), ('1 / 0', 1), ('handle.cycle = handle', 0))
+        for number, ((ending, status), config) in enumerate([(e, {}) for e in endings] + [(e, held) for e in endings]):
+            with self.subTest(ending=ending, config=config), tempfile.TemporaryDirectory() as tmp:
                 path = Path(tmp) / str(number)
+                started = time.monotonic()
                 result = subprocess.run([sys.executable, '-c', code % ending, str(ROOT), str(ROOT / 'tests'),
-                                         str(fixture.library_path()), str(path)],
+                                         str(fixture.library_path()), str(path), repr(config)],
                                         capture_output=True, text=True, timeout=60)
                 self.assertEqual(result.returncode, status, result.stderr)
+                self.assertLess(time.monotonic() - started, 15)
                 self.assertEqual(recover_capture(path).last_sequence, 401)
 
 

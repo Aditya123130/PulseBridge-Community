@@ -316,10 +316,10 @@ class ImmutableSnapshotTests(unittest.TestCase):
 
     def test_writer_materialization_allocation_failure_is_retired_once(self):
         self.factory()
-        from pi._sample_snapshot import _CapturePayload
+        # A valid sample is encoded from its snapshot (_sample_canonical, O2), not via to_dict.
         with tempfile.TemporaryDirectory() as root:
             h = self.make(root); b = SampleBuffer(2, 1); b._capture = h
-            with patch.object(_CapturePayload, 'to_dict', side_effect=MemoryError('writer payload allocation')):
+            with patch.object(capture, '_sample_canonical', side_effect=MemoryError('writer payload allocation')):
                 b.publish(State(0, 1), self.row(), {}, 'custom')
                 self.assertEqual(self.public(b.get(1)).index, 1)
                 status = h.stop(timeout=2)

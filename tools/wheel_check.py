@@ -44,6 +44,14 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 LIBRARY = 'libpulsebridge_capture.so'
+DATAPLANE = 'libpulsebridge_dataplane.so'
+# Every native library a platform wheel carries: its header, the Python module that
+# names its ABI version, and the function that reports it.
+LIBRARIES = {
+    LIBRARY: dict(header='native/pb_capture.h', abi_source='pi/_capture_native.py', abi_function='pb_abi_version'),
+    DATAPLANE: dict(header='native/pb_dataplane.h', abi_source='pi/_dataplane_native.py',
+                    abi_function='pb_dp_abi_version'),
+}
 # What manylinux allows a wheel to need from the system, minus what this library never uses.
 SYSTEM_LIBRARIES = {'libc.so.6', 'libpthread.so.0', 'libm.so.6', 'libdl.so.2', 'librt.so.1',
                     'ld-linux-x86-64.so.2', 'ld-linux-aarch64.so.1'}
@@ -57,8 +65,8 @@ def source_value(path, pattern):
     return match.group(1)
 
 
-def expected_exports():
-    return sorted(set(re.findall(r'\b(pb_\w+)\s*\(', (ROOT / 'native/pb_capture.h').read_text())))
+def expected_exports(header='native/pb_capture.h'):
+    return sorted(set(re.findall(r'\b(pb_\w+)\s*\(', (ROOT / header).read_text())))
 
 
 def readelf(*args):
@@ -81,10 +89,10 @@ def library_facts(path):
     return facts
 
 
-def abi_version(path):
-    library = ctypes.CDLL(str(path))
-    library.pb_abi_version.restype = ctypes.c_uint32
-    return int(library.pb_abi_version())
+def abi_version(path, function='pb_abi_version'):
+    reported = getattr(ctypes.CDLL(str(path)), function)
+    reported.restype = ctypes.c_uint32
+    return int(reported())
 
 
 def inspect(wheel, allow_linux_tag):
@@ -108,12 +116,25 @@ def inspect(wheel, allow_linux_tag):
             if libraries:
                 failures.append(f'a pure wheel carries native code: {libraries}')
             return report, failures
-        if libraries != [f'pulsebridge/{LIBRARY}']:
-            return report, failures + [f'a platform wheel must carry exactly pulsebridge/{LIBRARY}, found {libraries}']
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp, LIBRARY)
-            path.write_bytes(archive.read(libraries[0]))
-            facts = report['library'] = library_facts(path)
+        required = sorted(f'pulsebridge/{name}' for name in LIBRARIES)
+        if sorted(libraries) != required:
+            return report, failures + [f'a platform wheel must carry exactly {required}, found {libraries}']
+        report['native_libraries'] = {}
+        for name, contract in LIBRARIES.items():
+            failures += check_library(archive, name, contract, platform_tag, allow_linux_tag, report)
+    return report, failures
+
+
+def check_library(archive, name, contract, platform_tag, allow_linux_tag, report):
+    """The portability and interface checks for one library; failures name it unless it is the capture engine."""
+    failures: list[str] = []
+    prefix = '' if name == LIBRARY else f'{name}: '
+    with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp, name)
+            path.write_bytes(archive.read(f'pulsebridge/{name}'))
+            facts = report['native_libraries'][name] = library_facts(path)
+            if name == LIBRARY:
+                report['library'] = facts  # the V8.4 report field
             arch = re.search(r'(x86_64|aarch64)$', platform_tag)
             if arch is None or facts['machine'] != MACHINES[arch.group(1)]:
                 failures.append(f'tag {platform_tag} does not match the library machine {facts["machine"]}')
@@ -126,14 +147,17 @@ def inspect(wheel, allow_linux_tag):
                 failures.append(f'tag {platform_tag} names no portable glibc floor')
             if extra := sorted(set(facts['needed']) - SYSTEM_LIBRARIES):
                 failures.append(f'needs libraries outside the C library: {extra}')
-            if facts['exported'] != expected_exports():
-                failures.append(f'exports {facts["exported"]}, expected {expected_exports()}')
-            if arch and arch.group(1) == platform.machine():
-                wanted = int(source_value('pi/_capture_native.py', r'^ABI_VERSION = (\d+)$'))
-                facts['abi_version'] = abi_version(path)
+            expected = expected_exports(contract['header'])
+            if facts['exported'] != expected:
+                failures.append(f'exports {facts["exported"]}, expected {expected}')
+            if contract['abi_function'] not in facts['exported']:
+                failures.append(f'does not export {contract["abi_function"]}, so its ABI version is unknown')
+            elif arch and arch.group(1) == platform.machine():
+                wanted = int(source_value(contract['abi_source'], r'^ABI_VERSION = (\d+)$'))
+                facts['abi_version'] = abi_version(path, contract['abi_function'])
                 if facts['abi_version'] != wanted:
                     failures.append(f'ABI version {facts["abi_version"]}, expected {wanted}')
-    return report, failures
+    return [prefix + failure for failure in failures]
 
 
 def installed(engine):

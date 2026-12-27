@@ -9,6 +9,7 @@
     Overview: "A coherent view of acquisition and owned experiments.",
     Acquisition: "Actual generation identity, connection evidence and protocol counters.",
     Observability: "Bounded host measurements, sample handoff and structured events.",
+    Performance: "Backed latency, throughput and engine figures, each labelled live, stale or unavailable.",
     Captures: "Inspect configured local sources without changing original evidence.",
     Replay: "Control an owned, validated decoded replay on its logical clock.",
     Faults: "Configure supported, deterministic decoded fault experiments.",
@@ -45,6 +46,51 @@
     const nodes = [];
     entries.forEach(([key, item]) => nodes.push(element("dt", key.replaceAll("_", " ")), element("dd", item)));
     $(id).replaceChildren(...nodes);
+  }
+  // M13: every performance figure is labelled; unknown is never drawn as zero.
+  const STALE_NS = 2e9;
+  function labelled(id, rows, label) {
+    const nodes = rows.map(([name, value, reason]) => {
+      const tr = element("tr"), known = value !== null && value !== undefined && label !== "Unavailable";
+      const kind = known ? label : "Unavailable", badge = element("span", kind, "pill");
+      badge.dataset.tone = {Live:"active", Stale:"warning"}[kind] ?? "neutral";
+      const cell = element("td", known ? value : (reason || "Not measured")); cell.append(" ", badge);
+      tr.append(element("th", name), cell);
+      tr.firstChild.scope = "row";
+      return tr;
+    });
+    $(id).replaceChildren(...nodes);
+  }
+  function renderPerformance(data, failed) {
+    const acquisition = data?.acquisition, age = data?.observation_age_ns;
+    const label = !acquisition ? "Unavailable" : failed || !(age <= STALE_NS) ? "Stale" : "Live";
+    write("perf-provenance", !acquisition ? "Acquisition observations are unavailable." :
+      `${label} · observation age ${text(age)} ns${failed ? " · the last refresh failed" : ""}.`);
+    const timing = acquisition?.timings?.request_classification, count = timing?.count ?? 0;
+    const none = count === 0 ? "No recent observations" : "Not reported";
+    labelled("perf-latency", [
+      ["p50", timing?.p50_ns, none], ["p90", timing?.p90_ns, none], ["p95", timing?.p95_ns, none],
+      ["p99", timing?.p99_ns, none], ["p99.9", timing?.p999_ns, "Needs 10,000 observations"]
+    ], label);
+    const rolling = acquisition?.rolling_rates || {}, queue = acquisition?.queue;
+    const rate = name => { const value = rolling[name]?.per_second; return typeof value === "number" ? `${value.toFixed(1)} / s` : null; };
+    labelled("perf-flow", [
+      ["Samples accepted", rate("samples_accepted")], ["Valid frames", rate("frames_valid")],
+      ["Queue occupancy", queue ? `${queue.occupancy} / ${queue.capacity}` : null],
+      ["Queue high-water", queue?.high_water], ["Dropped (handoff full)", queue?.dropped],
+      ["Discarded (close)", queue?.discarded]
+    ], label);
+    const engines = data?.engines, engine = item => item ? `${item.native ? "native installed" : `native unavailable (${text(item.native_unavailable)})`} · auto selects ${item.auto} · interface ${item.native_interface}` : null;
+    pairs("perf-engines", engines ? {data_plane:engine(engines.data_plane), capture:engine(engines.capture)} : null);
+  }
+  function renderSoftware(software) {
+    const version = typeof software?.version === "string" ? software.version : null, development = software?.development === true;
+    write("software-label", version ? `${version} ${development ? "development build" : "software build"}` : "Version unavailable");
+    write("software-qualification", version ? `${version}${development ? " development" : ""} · not qualified by this interface` : "Version unavailable");
+    write("software-release", !version ? "The server did not report its version." : development
+      ? `PulseBridge Community ${version} is an unreleased development build. It has not passed software qualification.`
+      : `PulseBridge Community ${version}. Release and qualification status are not reported by this interface.`);
+    write("software-footer", version ? `local ${version} ${development ? "development build" : "build"}` : "version unavailable");
   }
   function selectedView(name) {
     view = name;
@@ -276,6 +322,7 @@
     if (!timingRows.length) { const tr = element("tr"), td = element("td", "No timing observations available."); td.colSpan = 6; tr.append(td); timingRows.push(tr); }
     $("timing-rows").replaceChildren(...timingRows);
     write("events", pretty(data.events));
+    renderPerformance(data, false); renderSoftware(data.software);
     renderCatalog(data.captures);
     if (data.capture_inspection) {
       const state = typeof data.capture_inspection.state === "string" ? data.capture_inspection.state : null;
@@ -306,6 +353,7 @@
     stale = true;
     connection(snapshot ? "Stale · backend unavailable" : "Loading failed · no observations");
     $("freshness").classList.add("stale");
+    if (snapshot) renderPerformance(snapshot, true);
     write("freshness", `${snapshot ? `Last observations retained from ${new Date(lastFetch).toLocaleTimeString()}.` : "No observations received."} Request failed (${code}).`);
     controls();
   }

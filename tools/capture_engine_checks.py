@@ -22,6 +22,9 @@ NATIVE, PROGRAM = 'NativeEngineTests.', 'NativeFaultTests.test_fault_injection_p
 PY, PYTHON = 'PythonEngineTests.', 'pi/capture.py'
 SELECTED = ''  # --select: only defects whose name contains this text
 EXACT, LAYOUT = NATIVE + 'test_session_boundaries_are_exact', 'InterfaceTests.test_header_is_plain_c_and_every_field_matches'
+NATIVE_WAKE, PY_WAKE = 'test_capture_wake_policy.NativeWakeTests.', 'test_capture_wake_policy.PythonWakeTests.'
+NATIVE_STAGE, PY_STAGE = 'test_capture_stage_timing.NativeStageTests.', 'test_capture_stage_timing.PythonStageTests.'
+MODELS = 'pi/capture_models.py'
 
 # name, file, original text, defect, test that must fail
 DEFECTS = (
@@ -45,8 +48,25 @@ DEFECTS = (
      NATIVE + 'test_file_budget_is_never_exceeded'),
     ('hash chain without separator', ENGINE, '        hash.update("\\n", 1);\n', '',
      NATIVE + 'test_complete_capture_is_canonical_and_verifies'),
-    ('writer not woken', ENGINE, '        if (waiting_) wake_.notify_one();\n', '',
+    ('writer not woken', ENGINE, '            wake_.notify_one();\n', '',
      NATIVE + 'test_flush_interval_runs_from_the_previous_flush'),
+    # Wake policies (V8.5 M08): each defect is a lost or late wakeup a named test must notice.
+    ('unarmed writer not woken for a held record', ENGINE,
+     'policy_.policy == PB_WAKE_IMMEDIATE || !armed_ ||', 'policy_.policy == PB_WAKE_IMMEDIATE ||',
+     NATIVE_WAKE + 'test_a_partial_batch_is_written_within_the_budget'),
+    ('held records ignore queue pressure', ENGINE, 'incoming_.sizes.size() >= target_ || pressure();',
+     'incoming_.sizes.size() >= target_;', NATIVE_WAKE + 'test_pressure_wakes_before_the_batch_fills'),
+    ('stop waits for a partial batch', ENGINE, 'if (closed_ || take_queued_ ||', 'if (take_queued_ ||', NATIVE_WAKE + 'test_stop_writes_a_partial_batch_at_once'),
+    ('policy change holds earlier records', ENGINE, 'take_queued_ = !incoming_.sizes.empty();',
+     'take_queued_ = false;', NATIVE_WAKE + 'test_a_new_policy_never_holds_records_admitted_before_it'),
+    ('adaptive size never collapses', ENGINE, 'const bool collapse = wanted == 1 && target_ != 1;',
+     'const bool collapse = false;', NATIVE_WAKE + 'test_adaptive_grows_at_high_rate_and_collapses_when_idle'),
+    ('flush times not kept', ENGINE, 'if (unflushed_.size() < PB_STAGE_FLUSH_CAPACITY) unflushed_.push_back(admitted);',
+     'if (false) unflushed_.push_back(admitted);', NATIVE_STAGE + 'test_every_written_record_is_timed_once_per_stage'),
+    ('flush times past capacity not counted', ENGINE, 'else ++stages_.dropped;', 'else {}',
+     NATIVE_STAGE + 'test_records_beyond_the_flush_capacity_are_counted_as_dropped'),
+    ('timing off keeps measurements', ENGINE, 'if (!enabled) stages_ = {};', 'if (!enabled) {}',
+     NATIVE_STAGE + 'test_turning_timing_off_discards_what_was_measured'),
     ('flush interval runs from the record', ENGINE, 'return last_flush_ + nanoseconds', 'return oldest_ + nanoseconds',
      NATIVE + 'test_flush_interval_runs_from_the_previous_flush'),
     ('stale generation admitted', ENGINE, 'generation != config_.generation || closed_', 'generation == 0 || closed_',
@@ -131,6 +151,19 @@ DEFECTS = (
      '            try:\n                pass\n', PY + 'test_no_thread_or_descriptor_is_left'),
     ('Python: error after the footer hidden', PYTHON, "                self._fail_locked(stage)\n                self._discard_locked()",
      "                self._discard_locked()", PY + 'test_failure_after_the_footer_is_still_reported'),
+    ('Python: unarmed writer not woken for a held record', PYTHON,
+     'return not self._armed or len(self._queue) >= self._target or self._pressure()',
+     'return len(self._queue) >= self._target or self._pressure()',
+     PY_WAKE + 'test_a_partial_batch_is_written_within_the_budget'),
+    ('Python: stop waits for a partial batch', PYTHON,
+     'if self._wake_mode == 0 or self._closed or len(self._queue) >= self._target',
+     'if self._wake_mode == 0 or len(self._queue) >= self._target', PY_WAKE + 'test_stop_writes_a_partial_batch_at_once'),
+    ('Python: adaptive size never collapses', PYTHON, 'collapse = wanted == 1 and self._target != 1',
+     'collapse = False', PY_WAKE + 'test_adaptive_grows_at_high_rate_and_collapses_when_idle'),
+    ('Python: flush times kept past capacity', PYTHON, 'if len(self._unflushed) < STAGE_FLUSH_CAPACITY:', 'if True:',
+     PY_STAGE + 'test_records_beyond_the_flush_capacity_are_counted_as_dropped'),
+    ('unmeasured sync reported as zero', MODELS, "sync_ns=raw['sync_ns'] if raw['synced'] else None",
+     "sync_ns=raw['sync_ns']", PY_STAGE + 'test_every_written_record_is_timed_once_per_stage'),
     ('time stamps truncated', ENGINE, 'number(",\\"received_ns\\":", s.received_ns);',
      'number(",\\"received_ns\\":", static_cast<std::uint32_t>(s.received_ns));',
      'DifferentialTests.test_engines_agree_on_random_captures'),
@@ -138,7 +171,10 @@ DEFECTS = (
 
 
 def tests(root, names, env=None, timeout=900):
-    command = [sys.executable, '-B', '-m', 'unittest', *('tests.test_capture_engines.' + name for name in names)]
+    # A name that starts with a module ("test_...") is taken as it is; others are in test_capture_engines.
+    command = [sys.executable, '-B', '-m', 'unittest',
+               *('tests.' + name if name.startswith('test_') else 'tests.test_capture_engines.' + name
+                 for name in names)]
     return subprocess.run(command, cwd=root, env={**os.environ, **(env or {})}, capture_output=True, text=True,
                           timeout=timeout)
 
@@ -181,9 +217,13 @@ def sanitizers(results):
     sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
     import capture_native_fixture as fixture
     good, results['sanitizers'] = True, []
-    controls = {'address,undefined': ('    delete engine;\n', '    delete engine;\n    if (engine->complete_) return 1;\n'),
-                'thread': ('    void status(pb_status& out) noexcept {\n        const std::lock_guard lock(mutex_);\n',
-                           '    void status(pb_status& out) noexcept {\n')}
+    # Each planted defect runs in its own copy; every one must be reported. The second
+    # thread control removes the lock from the wake statistics reader (M14, V8.5).
+    controls = {'address,undefined': [('    delete engine;\n', '    delete engine;\n    if (engine->complete_) return 1;\n')],
+                'thread': [('    void status(pb_status& out) noexcept {\n        const std::lock_guard lock(mutex_);\n',
+                            '    void status(pb_status& out) noexcept {\n'),
+                           ('    void wake_stats(pb_wake_stats& out) noexcept {\n        const std::lock_guard lock(mutex_);\n',
+                            '    void wake_stats(pb_wake_stats& out) noexcept {\n')]}
     for sanitize, runtime, marker in (('address,undefined', 'libasan.so', 'heap-use-after-free'),
                                       ('thread', 'libtsan.so', 'data race')):
         env = dict(ASAN_OPTIONS='detect_leaks=1:halt_on_error=1', TSAN_OPTIONS='halt_on_error=1',
@@ -196,20 +236,27 @@ def sanitizers(results):
             preload = subprocess.run(['g++', f'-print-file-name={runtime}'], capture_output=True, text=True,
                                      check=True).stdout.strip()
             # CPython itself keeps allocations until exit, so leaks are checked by the program above.
-            contract = tests(ROOT, ['NativeEngineTests', 'DifferentialTests'], {
+            contract = tests(ROOT, ['NativeEngineTests', 'NativeBatchEngineTests', 'NativeAdaptiveEngineTests',
+                                    'DifferentialTests', 'test_capture_wake_policy.NativeWakeTests',
+                                    'test_capture_stage_timing.NativeStageTests'], {
                 **env, 'ASAN_OPTIONS': 'detect_leaks=0:halt_on_error=1', 'LD_PRELOAD': preload,
                 'PB_TEST_CAPTURE_LIBRARY': str(library)})
-            shutil.copytree(ROOT / 'native', tmp / 'native')
-            source = tmp / ENGINE
-            text = source.read_text()
-            assert text.count(controls[sanitize][0]) == 1
-            source.write_text(text.replace(*controls[sanitize]))
-            control = fixture.run_check(
-                fixture.build_check(tmp / 'control', sanitize=sanitize, source=tmp / 'native'), tmp / 'control-files',
-                {**os.environ, **env})
+            reported = []
+            for number, (before, after) in enumerate(controls[sanitize]):
+                copy = tmp / f'native-{number}'
+                shutil.copytree(ROOT / 'native', copy)
+                source = copy / Path(ENGINE).name
+                text = source.read_text()
+                assert text.count(before) == 1
+                source.write_text(text.replace(before, after))
+                control = fixture.run_check(
+                    fixture.build_check(tmp / f'control-{number}', sanitize=sanitize, source=copy),
+                    tmp / f'control-files-{number}', {**os.environ, **env})
+                reported.append(control.returncode != 0 and marker in control.stderr)
         item = dict(sanitizer=sanitize, program_passes=program.returncode == 0, contract_passes=contract.returncode == 0,
                     contract_summary=contract.stderr.strip().splitlines()[-3:], planted_defect=marker,
-                    planted_defect_reported=control.returncode != 0 and marker in control.stderr)
+                    planted_defects=len(reported), planted_defects_reported=reported,
+                    planted_defect_reported=all(reported))
         for result in (program, contract):
             if result.returncode:
                 print(result.stdout[-2000:], result.stderr[-6000:])
