@@ -7,6 +7,7 @@ import math
 from pathlib import Path
 import queue
 import re
+import socket
 import threading
 import time
 from typing import Protocol
@@ -19,6 +20,7 @@ except ImportError:
     from studio_models import StudioError, json_value
 
 WORKERS = 8
+SWEEP_PERIOD = 2.0
 _REQUEST_LIMIT = 16384
 _RESPONSE_LIMIT = 131072
 _ACTIONS = frozenset(
@@ -159,6 +161,22 @@ class StudioServer(DashboardServer):
             del item  # A waiting worker holds nothing of the last request.
             with self._condition:
                 self._waiting += 1
+
+    def serve_forever(self, poll_interval: float = SWEEP_PERIOD) -> None:
+        # A request wakes the server at once. The interval is only for the clean-up of pages
+        # that went away, and each wake costs the idle server more than the clean-up does.
+        super().serve_forever(poll_interval)
+
+    def shutdown(self) -> None:
+        """As the base class, but without waiting for the rest of the interval."""
+        stopping = threading.Thread(target=super().shutdown, name="studio-shutdown", daemon=True)
+        stopping.start()
+        while stopping.is_alive():
+            try:  # The server sees the request to stop before it accepts this connection.
+                socket.create_connection(("127.0.0.1", self.server_port), timeout=0.1).close()
+            except OSError:
+                pass
+            stopping.join(0.05)
 
     def service_actions(self) -> None:
         if self._broker_closed:

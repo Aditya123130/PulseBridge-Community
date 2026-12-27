@@ -99,6 +99,17 @@ class StudioHttpBoundaryTests(StudioHttpTests):
         self.assertEqual(workers(),before)
         self.assertFalse(self.server.telemetry()['shutdown_incomplete'])
 
+    def test_an_idle_server_wakes_rarely_and_still_stops_at_once(self):
+        self.server.shutdown();self.thread.join(2)
+        started=threading.Thread(target=self.server.serve_forever);started.start()  # With the interval of the product.
+        time.sleep(.1);sweeps=self.broker.sweeps;time.sleep(1.2)
+        self.assertLessEqual(self.broker.sweeps-sweeps,1)
+        before=time.monotonic()
+        self.assertIn(b' 200 ',self.wire(f'GET / HTTP/1.0\r\nHost: {self.host}\r\n\r\n'.encode())[:20])
+        self.server.shutdown();started.join(1)
+        self.assertFalse(started.is_alive());self.assertLess(time.monotonic()-before,1)
+        self.server.shutdown()  # Again, with no loop that runs.
+
     def test_the_head_stays_bounded(self):
         start=f'GET / HTTP/1.0\r\nHost: {self.host}\r\n'.encode()
         self.assertIn(b' 200 ',self.wire(start+b'X: y\r\n'*31+b'\r\n')[:20])
