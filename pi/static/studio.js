@@ -346,9 +346,10 @@ $("auth-form").addEventListener("submit", async event => {
     if (!data || typeof data.session_token !== "string") throw new Error("invalid_response");
     session = data.session_token;
     stopped = false;
+    const chosen = document.activeElement, elsewhere = chosen && chosen !== document.body && !$("auth-panel").contains(chosen);
     $("auth-panel").hidden = true;
     for (const id of ["studio-content", "inspector", "inspector-resize"]) $(id).hidden = false;
-    $("main").focus({preventScroll: true});  // Now, not later: the person may already be on the way to a control.
+    if (!elsewhere) $("main").focus({preventScroll: true});  // Now, not later: the person may already be on the way to a control.
     write("auth-message", "");
     write("command-status", "No command sent.");
     connection("Loading authenticated observations…", "active");

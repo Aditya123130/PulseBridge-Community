@@ -393,6 +393,23 @@ class WorkspaceTests(unittest.TestCase):
         expect(button).to_be_focused()
         self.page.unroute("**/api/studio/v1/action")
 
+    def test_signing_in_leaves_a_control_that_was_chosen_meanwhile(self):
+        page = self.page
+        button = page.get_by_role("button", name="Performance lab", exact=True)
+
+        def slow(route):
+            button.focus()  # The person moves on before the server has answered.
+            page.wait_for_timeout(300)
+            route.continue_()
+
+        page.route("**/api/studio/v1/session", slow)
+        self.login()
+        expect(button).to_be_focused()
+        page.unroute("**/api/studio/v1/session")
+        page.locator("#logout").click()
+        self.login()
+        expect(page.locator("#main")).to_be_focused()  # Nothing else was chosen: the content is next.
+
     def test_rapid_clicks_send_one_command(self):
         self.login()
         sent = []
