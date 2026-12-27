@@ -333,8 +333,10 @@ class HTTPTests(BrokerCase):
         self.assertEqual((status, view['schema_version'], view['session']['state']), (200, 1, 'disconnected'))
         self.assertEqual(self.ask('runtime?after=0&records=0')[0], 200)
         self.assertEqual(self.ask('runtime?after=0')[0], 200)
-        for query in ('?after=0&timing=0', '?after=0&records=0&timing=1'):
-            self.assertEqual(self.ask('runtime' + query)[0], 200)
+        for query, timing in (('', True), ('?after=0', True), ('?after=0&timing=0', False), ('?after=0&records=0&timing=1', True)):
+            with patch.object(self.broker, 'runtime_view', wraps=self.broker.runtime_view) as asked:
+                self.assertEqual(self.ask('runtime' + query)[0], 200)
+            self.assertIs(asked.call_args.kwargs['timing'], timing, query)
         for query in ('?', '?after=', '?after=1&records=', '?after=01', '?after=01&records=0', '?after=-1&records=0', '?records=0&after=0',
                       '?after=1&records=0&x=1', '?after=1000000000000000&records=0', '?offset=0',
                       '?timing=0', '?after=1&timing=', '?after=1&timing=2', '?after=1&timing=0&records=0', '?after=1&timing=0&timing=1'):

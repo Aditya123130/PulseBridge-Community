@@ -14,6 +14,9 @@ class StudioHttpBoundaryTests(StudioHttpTests):
         response=connection.getresponse()
         self.assertEqual(response.status,405);self.assertEqual(response.read(),b'')
         connection.close()
+        head=self.wire(f'HEAD / HTTP/1.0\r\nHost: {self.host}\r\n\r\n'.encode())
+        self.assertTrue(head.startswith(b'HTTP/1.0 405 ') and head.endswith(b'\r\n\r\n'),head)  # The client above hides a body.
+        self.assertEqual(head.count(b'\r\n\r\n'),1)
         self.assert_error(self.raw('POST','/unapproved',b'{}'),404)
 
     def test_slow_post_absolute_deadline_is_enforced(self):
@@ -69,14 +72,20 @@ class StudioHttpBoundaryTests(StudioHttpTests):
         for name in (b'host',b'HOST'):  # A second one in other letters is still a second one.
             self.assertIn(b'"duplicate_header"',self.wire(b'GET / HTTP/1.0\r\nHost: '+host+b'\r\n'+name+b': '+host+b'\r\n\r\n'))
         self.assertIn(b'"host_rejected"',self.wire(b'GET / HTTP/1.0\r\nHost: '+host+b' \r\n\r\n'))
+        self.assertIn(b'"host_rejected"',self.wire(b'GET / HTTP/1.1\r\nX: y\r\n\r\n'))  # No host at all.
+        self.assertIn(b'"unsupported_transfer_encoding"',
+                      self.wire(b'GET / HTTP/1.1\r\nHost: '+host+b'\r\ntransfer-encoding: chunked\r\n\r\n'))
 
     def test_workers_are_reused_bounded_and_end_with_the_server(self):
         def workers():
             return [thread for thread in threading.enumerate() if thread.name.startswith('studio-request-')]
         before=workers()
         wire=f'GET / HTTP/1.0\r\nHost: {self.host}\r\n\r\n'.encode()
-        for _ in range(40):self.assertIn(b' 200 ',self.wire(wire)[:20])
-        first=workers();self.assertIn(len(first)-len(before),range(1,9))
+        for _ in range(40):
+            self.assertIn(b' 200 ',self.wire(wire)[:20])
+            deadline=time.monotonic()+5
+            while self.server._waiting<len(self.server._workers) and time.monotonic()<deadline:time.sleep(.0005)
+        first=workers();self.assertEqual(len(first)-len(before),1)  # One after another needs only one.
         self.broker.failure=RuntimeError('a failure ends no worker')
         for _ in range(20):self.assertIn(b' 503 ',self.wire(wire.replace(b'GET / ',b'GET /api/studio/v1/status ').replace(
             b'\r\n\r\n',b'\r\nAuthorization: Bearer operator-secret-0123456789abcdef0123456789\r\nX-Studio-Session: scoped-secret-0123456789abcdef0123456789\r\n\r\n'))[:20])

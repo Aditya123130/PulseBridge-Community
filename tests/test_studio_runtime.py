@@ -2,6 +2,7 @@
 from pathlib import Path
 from types import SimpleNamespace
 import json
+import os
 import tempfile
 import threading
 import time
@@ -465,6 +466,14 @@ class SnapshotTests(RuntimeCase):
         self.run_command(runtime, 'connect')
         return client, runtime
 
+    def test_the_median_of_an_even_and_an_odd_number_of_records(self):
+        client, runtime = self.watched()
+        for latencies, median, highest in (((40., 10., 30., 20.), 25., 40.), ((30., 10., 20.), 20., 30.), ((7.,), 7., 7.), ((), None, None)):
+            client.rows = [sample(index, latency) for index, latency in enumerate(latencies, 1)]
+            runtime.sample()
+            values = runtime._points[-1].values
+            self.assertEqual((values['latency_median_us'], values['latency_max_us']), (median, highest))
+
     def test_records_are_bounded_and_every_missed_one_is_counted(self):
         client, runtime = self.watched()
         client.rows = [sample(index) for index in range(1, 1001)]
@@ -708,6 +717,13 @@ class SnapshotTests(RuntimeCase):
             cpu, resident = studio_runtime.process_resources()
         self.assertGreater(cpu, 0)
         self.assertIsNone(resident)
+
+    @unittest.skipUnless(Path('/proc/self/fd').is_dir(), 'only Linux lists the open files')
+    def test_reading_the_memory_leaves_no_file_open(self):
+        closed = []
+        with patch('os.close', side_effect=lambda number, close=os.close: (closed.append(number), close(number))):
+            self.assertGreater(studio_runtime.process_resources()[1], 0)
+        self.assertEqual(len(closed), 1)
 
 
 class ExperimentTests(RuntimeCase):

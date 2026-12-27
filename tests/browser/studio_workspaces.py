@@ -415,6 +415,7 @@ class WorkspaceTests(unittest.TestCase):
         self.login()
         sent = []
         self.page.on("request", lambda request: sent.append(json.loads(request.post_data)["action"]) if request.url.endswith("/action") else None)
+        expect(self.page.locator("#connect")).to_be_enabled(timeout=WAIT)  # The first refresh after the sign-in has ended.
         self.page.locator("#connect").evaluate("node => { for (let i = 0; i < 20; i++) node.click(); }")
         expect(self.page.locator("#lifecycle")).to_have_text("open", timeout=WAIT)
         self.page.locator("#disconnect").evaluate("node => { for (let i = 0; i < 20; i++) node.click(); }")
