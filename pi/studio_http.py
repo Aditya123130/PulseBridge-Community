@@ -216,7 +216,8 @@ class _Headers(dict[str, list[str]]):
 
 class StudioHandler(LimitedRequestHandler):
     server: StudioServer
-    headers = _Headers()  # Until a request line was read.
+    raw_requestline: bytes
+    fields = _Headers()  # Until a request line was read.
 
     def log_message(self, format: str, *args: object) -> None:
         pass
@@ -236,7 +237,7 @@ class StudioHandler(LimitedRequestHandler):
         self.wfile.write(head if self.command == "HEAD" else head + payload)
 
     def _error(self, status: int, code: str) -> None:
-        scoped = self.headers.first("X-Studio-Session") or ""
+        scoped = self.fields.first("X-Studio-Session") or ""
         if (
             not isinstance(code, str)
             or re.fullmatch(r"[a-z][a-z0-9_]{0,63}", code) is None
@@ -267,7 +268,7 @@ class StudioHandler(LimitedRequestHandler):
         # malformed header means and takes longer than the answer. This one refuses it.
         # The reader still bounds the lines, the bytes and the time.
         self.close_connection = True
-        self.headers = headers = _Headers()
+        self.fields = headers = _Headers()
         line = _REQUEST_LINE.fullmatch(self.raw_requestline)
         if line is None:
             version = _VERSION.search(self.raw_requestline)
@@ -321,19 +322,19 @@ class StudioHandler(LimitedRequestHandler):
         return True
 
     def _authorized(self, scoped: bool) -> str | None:
-        supplied = (self.headers.first("Authorization") or "").encode("utf-8")
+        supplied = (self.fields.first("Authorization") or "").encode("utf-8")
         expected = ("Bearer " + self.server._operator_token).encode("ascii")
         if not hmac.compare_digest(supplied, expected):
             self._error(401, "authorization_required")
             return None
-        session = self.headers.first("X-Studio-Session") or ""
+        session = self.fields.first("X-Studio-Session") or ""
         if scoped and (not session or len(session) > 256):
             self._error(401, "session_required")
             return None
         return session
 
     def _body(self) -> dict[str, object]:
-        content_type = (self.headers.first("Content-Type") or "").lower().replace(" ", "")
+        content_type = (self.fields.first("Content-Type") or "").lower().replace(" ", "")
         if content_type not in ("application/json", "application/json;charset=utf-8"):
             raise StudioError("json_required", 415)
         reader = self.rfile
