@@ -851,6 +851,9 @@ void ownership_and_signals() {
                 if (!line.starts_with("SigBlk:")) continue;
                 const auto mask = std::strtoull(line.c_str() + 8, nullptr, 16);
                 const auto has = [mask](int number) { return (mask >> (number - 1) & 1) != 0; };
+                // A new thread starts with every signal blocked until the C library restores its mask:
+                // look again. A mask that stays that way is never found, and fails below.
+                if (has(SIGSEGV)) continue;
                 CHECK(has(SIGINT) && has(SIGTERM) && has(SIGALRM) && !has(SIGSEGV) && !has(SIGABRT));
                 found = true;
             }
