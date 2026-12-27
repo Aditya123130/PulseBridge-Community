@@ -140,7 +140,9 @@ strings; booleans, floats, repeated minus, leading zeros and overflow reject.
 POST body limit16KiB, canonical single Content-Length, application/json, no
 Transfer-Encoding, duplicate headers/JSONkeys or NaN/Infinity. Header/body absolute
 deadline2seconds, finite socket intervals, one-request connections,8workers and
-backlog8. Authorization uses constant-time comparison. Exact numeric Host and
+backlog8. The request line and headers are read by a small strict parser: HTTP/1.0 or
+1.1, one field a line, no folded lines. Workers start when they are needed, stay for later
+requests and end with the server. Without a request the server wakes every two seconds. Authorization uses constant-time comparison. Exact numeric Host and
 Origin checks defend the scoped local contract; CSP permits only bundled same-
 origin assets and no inline script. Rendering uses textContent, not untrusted HTML.
 
