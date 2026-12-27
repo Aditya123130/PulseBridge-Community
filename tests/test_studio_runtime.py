@@ -65,6 +65,7 @@ class FakeClient:
         self.raw, self.rows, self.closes = reading(), [], 0
         self.open_error = self.close_error = self.read_error = self.capture = None
         self.gate, self.entered = None, threading.Event()
+        self.timing_reads = []
 
     def open(self, timeout):
         self.entered.set()
@@ -82,10 +83,14 @@ class FakeClient:
             raise self.close_error
         self.status.state = 'closed'
 
-    def _runtime_snapshot(self):
+    def _runtime_snapshot(self, timing=True):
+        self.timing_reads.append(timing)
         if isinstance(self.raw, Exception):
             raise self.raw
-        return self.raw
+        if timing:
+            return self.raw
+        capture = self.raw.get('capture')
+        return {**self.raw, 'timing': None, 'capture': capture and {**capture, 'stage_timing': None}}
 
     def read_samples(self, count, timeout):
         if self.read_error:
@@ -522,6 +527,7 @@ class SnapshotTests(RuntimeCase):
         now = [10_000_000_000]
         runtime = StudioRuntime(client=FakeClient(), clock=lambda: now[0], period=1)
         runtime._threads = [SimpleNamespace(is_alive=lambda: True)]
+        runtime.view()  # This page shows the time distributions, so every reading has them.
         runtime.sample()
         now[0] += 1_900_000_000
         self.assertEqual(runtime.view()['age_ns'], 1_900_000_000)
@@ -657,6 +663,45 @@ class SnapshotTests(RuntimeCase):
         self.assertEqual(runtime.view()['recording']['detail']['stage_timing']['stages']['write'],
                          dict(count=2, buckets=[[2, 2]]))
         self.assertEqual(len(stage['buckets']), 65)
+
+    def test_time_distributions_are_read_only_while_a_page_shows_them(self):
+        now = [10_000_000_000]
+        stage = dict(count=2, buckets=[0, 0, 2])
+        client = FakeClient()
+        client.raw = reading(4, timing=dict(every=1, stages=dict(host=stage)),
+                             capture=dict(state='recording', primary_error=None, progress=dict(pending=3),
+                                          stage_timing=dict(enabled=True, sync_ns=7, stages=dict(write=stage))))
+        runtime = StudioRuntime(client=client, clock=lambda: now[0], period=1)
+        runtime._threads = [SimpleNamespace(is_alive=lambda: True)]
+        runtime._session.capture, runtime._session.recording = object(), dict(final=False)
+        runtime.sample()
+        without = runtime.view(timing=False)
+        self.assertEqual((without['telemetry']['timing'], without['telemetry']['unavailable']['timing']),
+                         (None, 'not_requested'))
+        self.assertEqual((without['telemetry']['counters']['samples'], without['recording']['detail']['progress'],
+                          without['recording']['detail']['stage_timing']), (4, dict(pending=3), None))
+        # The first page that shows them gets a new reading at once, and the others still get none.
+        full = runtime.view()
+        self.assertEqual((full['sequence'], full['telemetry']['timing']['stages']['host']), (2, stage))
+        self.assertNotIn('timing', full['telemetry']['unavailable'])
+        self.assertEqual(full['recording']['detail']['stage_timing']['stages']['write']['buckets'], [[2, 2]])
+        self.assertEqual(runtime.view()['sequence'], 2)
+        without = runtime.view(timing=False)
+        self.assertEqual((without['telemetry']['timing'], without['recording']['detail']['stage_timing']),
+                         (None, dict(enabled=True, sync_ns=7, stages={})))
+        now[0] += 3_000_000_000
+        runtime.sample()
+        now[0] += 1
+        runtime.sample()
+        self.assertEqual(client.timing_reads, [False, True, True, False])
+        # What a finished recording measured is kept, whoever looks.
+        runtime._session.capture = None
+        runtime._session.recording = dict(final=True, detail=dict(stage_timing=dict(sync_ns=7, stages=dict(write=stage))))
+        self.assertEqual(runtime.view(timing=False)['recording']['detail']['stage_timing'], dict(sync_ns=7, stages={}))
+        self.assertEqual(runtime.view()['recording']['detail']['stage_timing']['stages'], dict(write=stage))
+        client.raw = reading(5, timing=None)
+        runtime.sample()
+        self.assertEqual(runtime.view()['telemetry']['unavailable']['timing'], 'not_measured')
 
     def test_memory_is_unavailable_where_the_system_does_not_tell(self):
         with patch('builtins.open', side_effect=OSError('no')):

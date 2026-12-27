@@ -373,6 +373,9 @@ class NativeEngineTests(unittest.TestCase):
         self.assertIsNone(timing.p99_ns)
         self.assertIsNone(client._runtime_snapshot()['queue']['refused'])
         self.assertLess(client._runtime_snapshot()['timing']['exchange']['max_ns'], 10**9)
+        full, counters = client._runtime_snapshot(), client._runtime_snapshot(timing=False)
+        self.assertEqual((set(counters), counters['timing']), (set(full), None))
+        self.assertEqual(set(counters['epochs']['current']), set(full['epochs']['current']))
 
     def test_capabilities_name_the_engine(self):
         values = Client(config(), engine='native').capabilities().details

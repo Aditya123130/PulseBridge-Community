@@ -124,9 +124,12 @@ def _stage(raw):
     return result
 
 
-def _capture_view(raw):
+def _capture_view(raw, timing=True):
+    """What a page gets of a recording. Without timing the distributions are left out."""
     stages = raw.get('stage_timing')
-    if stages:
+    if stages and not timing:
+        stages = {**stages, 'stages': {}}
+    elif stages:
         stages = {**stages, 'stages': {name: _stage(item) for name, item in stages['stages'].items()}}
     return {**raw, 'stage_timing': stages}
 
@@ -149,6 +152,7 @@ class StudioRuntime:
         self.period = period
         self._period_ns = int(period * 1e9)
         self._asked_ns = clock()  # When a page last asked.
+        self._timing_asked_ns: int | None = None  # When a page last asked for time distributions.
         self._factory = client_factory
         self._clock = clock
         self._lock = threading.Lock()
@@ -489,11 +493,12 @@ class StudioRuntime:
             return
         try:
             with self._lock:
-                session = self._session
+                session, asked = self._session, self._timing_asked_ns
             raw, rows, reason = None, [], 'no_session'
+            timing = asked is not None and self._clock() - asked <= STALE_PERIODS * self._period_ns
             if session is not None:
                 try:
-                    raw = session.client._runtime_snapshot()
+                    raw = session.client._runtime_snapshot(timing=timing)
                     reason = None
                 except Exception:
                     reason = 'snapshot_failed'
@@ -505,11 +510,11 @@ class StudioRuntime:
                     except Exception as error:
                         self._problem('records', error_code(error))
             cpu, resident = process_resources()
-            self._publish(session, raw, rows, reason, self._clock(), cpu, resident)
+            self._publish(session, raw, rows, reason, self._clock(), cpu, resident, timing)
         finally:
             self._reading.release()
 
-    def _publish(self, session, raw, rows, reason, now, cpu, resident):
+    def _publish(self, session, raw, rows, reason, now, cpu, resident, timing):
         epoch = ((raw or {}).get('epochs') or {}).get('current') or {}
         counters = epoch.get('counters', epoch)
         requests, samples = counters.get('requests'), counters.get('samples')
@@ -538,7 +543,8 @@ class StudioRuntime:
             for row in rows:
                 self._recorded += 1
                 self._records.append((self._recorded, row))
-            self._latest = dict(raw=raw, reason=reason, cpu_ns=cpu, resident_bytes=resident, session=session)
+            self._latest = dict(raw=raw, reason=reason, cpu_ns=cpu, resident_bytes=resident, session=session,
+                                timing=timing)
 
     def _notice(self, session, raw):
         """Put a failure that nobody asked for into the list of problems, once."""
@@ -570,10 +576,11 @@ class StudioRuntime:
         wanted = min(RECORDS_PAGE, len(self._records), max(0, self._recorded - number))
         return list(islice(reversed(self._records), wanted))[::-1]
 
-    def view(self, after=0, records: int | None = 0):
+    def view(self, after=0, records: int | None = 0, timing=True):
         """One bounded, detached answer for a page. Reading it changes nothing for other pages.
 
         `records` is the last record that the page has. None means that it wants no records now.
+        `timing` says whether it shows the time distributions. They are read only while a page does.
         """
         for value in (after, 0 if records is None else records):
             if type(value) is not int or not 0 <= value < 1 << 53:
@@ -584,6 +591,10 @@ class StudioRuntime:
             self._asked_ns = now = self._clock()
             due = not self._points or now - self._points[-1].taken_ns >= self._period_ns * (
                 2 if self._threads else 1)
+            if timing:
+                self._timing_asked_ns = now
+                # The first page that shows them does not wait for the next turn of the sampler.
+                due = due or self._latest is None or not self._latest['timing']
         if due:
             self.sample(wait=not self._threads)
         with self._lock:
@@ -608,8 +619,8 @@ class StudioRuntime:
             schema_version=1, boot=self.boot, sequence=newest, taken_ns=None if taken is None else str(taken),
             period_ns=self._period_ns, age_ns=age, stale=age is None or age > STALE_PERIODS * self._period_ns,
             mode=self._mode(session), controllable=self.owned and bool(self._threads),
-            session=self._session_view(session, raw), telemetry=self._telemetry(raw, present),
-            recording=self._recording_view(session, raw),
+            session=self._session_view(session, raw), telemetry=self._telemetry(raw, present, timing),
+            recording=self._recording_view(session, raw, timing),
             history=history, history_lost=max(0, oldest - 1 - after) if after else 0,
             history_more=len(points) > len(page),
             records=[self._record(*item) for item in rows], records_total=recorded,
@@ -648,7 +659,7 @@ class StudioRuntime:
                     connected=raw.get('connected'), data_plane=raw.get('data_plane'))
 
     @staticmethod
-    def _telemetry(raw, latest):
+    def _telemetry(raw, latest, asked):
         if raw is None:
             return dict(unavailable=dict(all='not_sampled' if latest is None else latest['reason']))
         unavailable = {}
@@ -658,20 +669,22 @@ class StudioRuntime:
             unavailable['error_counters'] = 'not_reported_by_engine'
         if raw.get('last_sample_age_ns') is None:
             unavailable['last_sample_age_ns'] = 'not_reported_by_engine' if current.get('samples') else 'no_sample_yet'
-        timing = raw.get('timing')
+        timing = raw.get('timing') if asked else None
         if timing is None:
-            unavailable['timing'] = 'not_measured'
+            unavailable['timing'] = 'not_measured' if asked and latest['timing'] else 'not_requested'
         counters = current.get('counters') or {name: current.get(name) for name in ('requests', 'samples')}
         return dict(counters=counters, epochs=epochs.get('epochs'), last_sample_age_ns=raw.get('last_sample_age_ns'),
                     queue=raw.get('queue'), timing=timing, unavailable=unavailable)
 
     @staticmethod
-    def _recording_view(session, raw):
+    def _recording_view(session, raw, timing):
         if session is None or session.recording is None:
             return None
         result = dict(session.recording)
         capture = (raw or {}).get('capture')
+        if result['final'] and not timing:
+            result['detail'] = _capture_view(result['detail'], False)
         if not result['final'] and session.capture is not None and capture:
-            result.update(detail=_capture_view(capture), state=capture['state'],
+            result.update(detail=_capture_view(capture, timing), state=capture['state'],
                           error='recording_failed' if capture['primary_error'] else None)
         return result

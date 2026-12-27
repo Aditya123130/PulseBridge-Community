@@ -562,16 +562,19 @@ class Client:
                                                       "last_activity_age_ns": age_ns, "link": link,
                                                       "timeouts": timeouts})
 
-    def _runtime_snapshot(self) -> dict:
+    def _runtime_snapshot(self, timing=True) -> dict:
         """Internal diagnostic snapshot, version 1 (V8.5 A5). The A6 API will fix a public form.
 
         Each part is coherent in itself and has its own lock, held for a bounded copy: no part
         waits for a link, a disk or another reader. The parts are read one after the other, so
         a later one may include a sample that an earlier one does not. session_id, generation,
         epoch and snapshot_ns tell an old snapshot from a current one.
+
+        With timing=False the time distributions stay None: they are the larger part of the work,
+        and a caller that shows only counters does not need them.
         """
         if self._native is not None:
-            return self._native.snapshot()
+            return self._native.snapshot(timing)
         from .runtime_observation import SNAPSHOT_VERSION
         with self._lock:
             state, buffer, worker = self._state, self._buffer, self._worker
@@ -599,15 +602,17 @@ class Client:
                                        oldest_age_ns=None if oldest is None else max(0, time.monotonic_ns() - oldest))
         if worker is not None:
             if worker.epochs is not None and worker.stage_times is not None:
-                result["epochs"], result["timing"] = worker.epochs.snapshot(), worker.stage_times.snapshot()
+                result["epochs"] = worker.epochs.snapshot()
+                result["timing"] = worker.stage_times.snapshot() if timing else None
             result["partial_bytes"] = worker.partial_bytes if worker.data_plane == "python" else None
         if capture is not None and capture.generation == generation:
             status = capture.status()
             result["capture"] = dict(engine=capture.engine, engine_fallback=capture.engine_fallback,
                                      state=status.state, primary_error=status.primary_error,
                                      shutdown_error=status.shutdown_error, cleanup_error=status.cleanup_error,
-                                     progress=capture.progress(), stage_timing=capture.stage_timing(),
-                                     wake=capture.wake_counters())
+                                     progress=capture.progress(),
+                                     stage_timing=capture.stage_timing() if timing else None,
+                                     wake=capture.wake_counters() if timing else None)
         result["snapshot_ns"] = time.monotonic_ns()
         return result
 

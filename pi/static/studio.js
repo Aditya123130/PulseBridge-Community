@@ -180,11 +180,11 @@ function schedule() {
 }
 
 /** Read the snapshot, and the larger status answer if the open workspace needs it. */
-async function refresh(all = false) {
+async function refresh(all = false, timing = view === "performance" && !document.hidden) {
   for (let pages = 0, more = true; more && pages < 8; pages++) {
-    // Records are asked for only while their table is on the screen.
+    // Records and time distributions are asked for only while they are on the screen.
     const rows = view === "protocol" && !document.hidden;
-    more = runtime.accept(await request(`runtime?after=${runtime.model.after}${rows ? `&records=${runtime.model.records}` : ""}`), rows);
+    more = runtime.accept(await request(`runtime?after=${runtime.model.after}${rows ? `&records=${runtime.model.records}` : ""}&timing=${Number(timing)}`), rows);
   }
   // The end of a command or of a recording changes the lists in the status answer.
   const now = JSON.stringify([runtime.model.view.commands.map(item => [item.request_id, item.state]), runtime.model.view.recording?.final]);
@@ -412,7 +412,15 @@ $("record-export").addEventListener("click", () => {
   write("command-status", `${records.length} shown records: browser download requested. Use a recording for complete data.`);
 });
 $("event-filter").addEventListener("input", evidence.renderEvents);
-$("bundle").addEventListener("click", () => {
+$("bundle").addEventListener("click", async () => {
+  if (!busy && !stale) {  // A bundle has the time distributions too, which an ordinary answer leaves out.
+    busy = true;
+    controls();
+    try { await pausePoll(); await refresh(false, true); }
+    catch { /* The values that the page has are saved. */ }
+    finally { busy = false; controls(); schedule(); }
+    if (!runtime.model.view || !status) return;  // Locked meanwhile.
+  }
   // No tokens, port names or file names: a port name can hold the serial number of a device.
   const {session: current, recording, ...rest} = runtime.model.view, port = current.options?.port;
   const shared = {...rest, records: [], history: runtime.model.points, recording: recording && {...recording, name: "removed"},

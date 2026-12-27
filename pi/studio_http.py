@@ -63,7 +63,7 @@ class StudioBrokerInterface(Protocol):
     def open_session(self) -> Mapping[str, object]: ...
     def status(self, session_token: str, /, offset: int = 0) -> object: ...
     def runtime_view(
-        self, session_token: str, /, after: int = 0, records: int | None = 0
+        self, session_token: str, /, after: int = 0, records: int | None = 0, timing: bool = True
     ) -> object: ...
     def act(
         self,
@@ -345,14 +345,15 @@ class StudioHandler(LimitedRequestHandler):
                 return
             if path.endswith("/runtime"):
                 match = re.fullmatch(
-                    r"after=(0|[1-9][0-9]{0,14})(?:&records=(0|[1-9][0-9]{0,14}))?", query
+                    r"after=(0|[1-9][0-9]{0,14})(?:&records=(0|[1-9][0-9]{0,14}))?(?:&timing=([01]))?", query
                 )
                 if separator and match is None:
                     raise StudioError("invalid_query", 400)
-                after, records = 0, 0
+                after, records, timing = 0, 0, True
                 if match:  # Without a place in the records, the page wants none of them.
                     after, records = int(match[1]), None if match[2] is None else int(match[2])
-                view = self.server.broker.runtime_view(session, after=after, records=records)
+                    timing = match[3] != "0"  # A page that shows no time distributions says so.
+                view = self.server.broker.runtime_view(session, after=after, records=records, timing=timing)
                 self._success(view, session)
                 return
             offset = 0

@@ -333,8 +333,11 @@ class HTTPTests(BrokerCase):
         self.assertEqual((status, view['schema_version'], view['session']['state']), (200, 1, 'disconnected'))
         self.assertEqual(self.ask('runtime?after=0&records=0')[0], 200)
         self.assertEqual(self.ask('runtime?after=0')[0], 200)
+        for query in ('?after=0&timing=0', '?after=0&records=0&timing=1'):
+            self.assertEqual(self.ask('runtime' + query)[0], 200)
         for query in ('?', '?after=', '?after=1&records=', '?after=01', '?after=01&records=0', '?after=-1&records=0', '?records=0&after=0',
-                      '?after=1&records=0&x=1', '?after=1000000000000000&records=0', '?offset=0'):
+                      '?after=1&records=0&x=1', '?after=1000000000000000&records=0', '?offset=0',
+                      '?timing=0', '?after=1&timing=', '?after=1&timing=2', '?after=1&timing=0&records=0', '?after=1&timing=0&timing=1'):
             self.assertEqual(self.ask('runtime' + query), (400, 'invalid_query'), query)
         self.assertEqual(self.ask('runtime', Authorization='Bearer wrong'), (401, 'authorization_required'))
         self.assertEqual(self.ask('runtime', **{'X-Studio-Session': ''}), (401, 'session_required'))

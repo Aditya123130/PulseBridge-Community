@@ -513,7 +513,7 @@ class NativeSession:
                 'bytes_rx and bytes_tx count requests and their replies, not the handshake.',
                 'The native engine does not reconnect: a lost link ends the session.'))
 
-    def snapshot(self):
+    def snapshot(self, timing=True):
         """As Client._runtime_snapshot. None is a value this engine does not have."""
         with self._lock:
             runtime, phase, capture = self._runtime, self._phase, self._capture
@@ -535,22 +535,24 @@ class NativeSession:
             result['epochs'] = dict(epochs=o.epoch, current=None if not o.epoch else dict(
                 epoch=o.epoch, nonce=o.epoch_nonce, started_ns=o.epoch_started_ns, requests=o.epoch_requests,
                 samples=o.epoch_samples))
-            stages = {}
-            for name in ('validate', 'process', 'accept'):
-                stage = getattr(o, name)
-                h = stage.durations
-                stages[name] = _summary(h.count, h.sum_ns, stage.min_ns, h.max_ns, None, list(h.buckets))
-            result['timing'] = dict(every=1, samples=o.samples, sampled=o.samples, clock_anomalies=o.clock_anomalies,
-                                    stages=stages)
-            for name in ('exchange', 'host', 'lateness'):
-                h = getattr(m, name)
-                result['timing'][name] = _summary(h.count, h.sum_ns, None, h.max_ns, None, list(h.buckets))
+            if timing:
+                stages = {}
+                for name in ('validate', 'process', 'accept'):
+                    stage = getattr(o, name)
+                    h = stage.durations
+                    stages[name] = _summary(h.count, h.sum_ns, stage.min_ns, h.max_ns, None, list(h.buckets))
+                result['timing'] = dict(every=1, samples=o.samples, sampled=o.samples,
+                                        clock_anomalies=o.clock_anomalies, stages=stages)
+                for name in ('exchange', 'host', 'lateness'):
+                    h = getattr(m, name)
+                    result['timing'][name] = _summary(h.count, h.sum_ns, None, h.max_ns, None, list(h.buckets))
         if capture is not None and capture.generation == generation:
             s = capture.status()
             result['capture'] = dict(engine=capture.engine, engine_fallback=None, state=s.state,
                                      primary_error=s.primary_error, shutdown_error=s.shutdown_error,
                                      cleanup_error=s.cleanup_error, progress=capture.progress(),
-                                     stage_timing=capture.stage_timing(), wake=capture.wake_counters())
+                                     stage_timing=capture.stage_timing() if timing else None,
+                                     wake=capture.wake_counters() if timing else None)
         result['snapshot_ns'] = time.monotonic_ns()
         return result
 
