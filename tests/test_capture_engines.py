@@ -298,25 +298,39 @@ class EngineContract:
             self.check_file(self.path)
 
     def test_concurrent_producers_past_the_byte_limit_end_the_capture(self):
-        handle = self.make(max_pending_records=65536, max_pending_bytes=4096)
-        admitted, deadline = [0] * 4, time.monotonic() + 20
+        # A full pipe holds the writer until every producer has stopped, so the limit is reached
+        # on any machine. Without it a writer that keeps up never lets the queue fill
+        # (hosted runs 51048466106 and 52097015303).
+        read, write, junk = self.full_pipe()
+        handle = self.make(_fd=write, max_pending_records=65536, max_pending_bytes=4096)
+        admitted, rejected, deadline = [0] * 4, [0] * 4, time.monotonic() + 20
 
         def produce(slot):
-            while time.monotonic() < deadline and self.offer(handle, row(admitted[slot])):
+            while time.monotonic() < deadline:
+                if not self.offer(handle, row(admitted[slot])):
+                    rejected[slot] += 1
+                    return
                 admitted[slot] += 1
-        threads = [threading.Thread(target=produce, args=(n,)) for n in range(4)]
+        threads = [threading.Thread(target=produce, args=(i,)) for i in range(4)]
         for t in threads:
             t.start()
         for t in threads:
             t.join(30)
             self.assertFalse(t.is_alive())
-        s = handle.wait(timeout=10)
+        held = handle.status()
+        self.assertEqual((held.primary_error, rejected), ('byte_limit', [1] * 4), held)
+        with open(read, 'rb') as file:
+            data = file.read(junk)
+            s = handle.wait(timeout=10)
+            data += file.read()
+        self.path.write_bytes(data[junk:])
         self.coherent(s)
         self.assertEqual((s.primary_error, s.complete, s.pending), ('byte_limit', False, 0), s)
         self.assertEqual(s.admitted, sum(admitted) + 1)
+        self.assertEqual((s.failed, s.written + s.discarded), (0, s.admitted), s)
         self.assertGreaterEqual(s.rejected, 1)
         self.assertLessEqual(s.high_water_bytes, 4096)
-        self.check_file(self.path)
+        self.assertEqual(len([r for r in self.check_file(self.path) if r['kind'] != 'footer']) - 1, s.written)
 
     def test_concurrent_waiters_all_return(self):
         handle = self.make()

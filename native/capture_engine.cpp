@@ -125,6 +125,34 @@ struct Batch {
     }
 };
 
+// Appends one record body to a queue buffer without growing it. Bytes that would pass the
+// capacity reserved at start are counted, not stored. Start reserves room for every queued
+// body plus one more of max_record_bytes, so a record that does not fit is longer than
+// max_record_bytes and admission rejects it (RECORD_LIMIT) by its counted length.
+class Bounded {
+public:
+    explicit Bounded(std::string& bytes) noexcept : bytes_(bytes), base_(bytes.size()) {}
+    void push_back(char c) noexcept { append(&c, 1); }
+    void append(const char* text, std::size_t n) noexcept {
+        if (!over_ && n <= bytes_.capacity() - bytes_.size()) bytes_.append(text, n);
+        else over_ = true;
+        length_ += n;
+    }
+    Bounded& operator+=(std::string_view text) noexcept {
+        append(text.data(), text.size());
+        return *this;
+    }
+    std::size_t base() const noexcept { return base_; }
+    std::size_t length() const noexcept { return length_; }  // Of the body, stored or not.
+    bool over() const noexcept { return over_; }
+    void discard() noexcept { bytes_.resize(base_); }  // Shrinks only: never allocates.
+
+private:
+    std::string& bytes_;
+    std::size_t base_, length_ = 0;
+    bool over_ = false;
+};
+
 void observe(pb_stage_histogram& h, std::uint64_t ns) noexcept {
     ++h.count;
     h.sum_ns += ns;
@@ -187,6 +215,14 @@ public:
             line_.reserve(line + kEnvelope);
             footer_.reserve(kFooter);
             output_.reserve(kSpill + line + kEnvelope);
+            // Queued bodies are at most max_pending_bytes in all, and at most
+            // max_pending_records of at most max_record_bytes each. The buffers swap, so both
+            // get room for that and one record being encoded: offers never allocate.
+            const std::uint64_t queued = std::min<std::uint64_t>(
+                config_.max_pending_bytes, config_.max_pending_records * config_.max_record_bytes);
+            const auto room = static_cast<std::size_t>(queued + config_.max_record_bytes);
+            incoming_.bytes.reserve(room);
+            outgoing_.bytes.reserve(room);
             incoming_.sizes.reserve(config_.max_pending_records);
             outgoing_.sizes.reserve(config_.max_pending_records);
             incoming_.admitted.reserve(config_.max_pending_records);
@@ -195,6 +231,9 @@ public:
             offer_started();
             const WriterSignals blocked;
             writer_ = std::thread([this] { run(); });
+            // A2-T12: named here too, so the writer has its name once start returns, even before
+            // it first runs. run() names itself as well, for what it does before this call.
+            pthread_setname_np(writer_.native_handle(), "pb-capture");
         } catch (...) {
             output_.release();
             throw;
@@ -207,14 +246,9 @@ public:
         std::uint64_t logical = 0;
         if (!open_offer(logical)) return false;
         if (sample == nullptr || !valid(*sample)) return reject(PB_INVALID_RECORD);
-        const std::size_t before = incoming_.bytes.size();
-        try {
-            if (encode_sample(*sample, logical)) return admit(before, logical);
-        } catch (...) {  // Only allocation can throw here.
-            incoming_.bytes.resize(before);
-            return reject(PB_BYTE_LIMIT);
-        }
-        incoming_.bytes.resize(before);
+        Bounded out(incoming_.bytes);  // Nothing below allocates or throws.
+        if (encode_sample(out, *sample, logical)) return admit(out, logical);
+        out.discard();
         return reject(PB_INVALID_RECORD);
     }
 
@@ -358,8 +392,7 @@ private:
                s.request_started_ns <= s.received_ns && s.received_ns <= s.classified_ns;
     }
 
-    void encode_prefix(std::string_view kind, std::uint64_t logical) {
-        auto& out = incoming_.bytes;
+    void encode_prefix(Bounded& out, std::string_view kind, std::uint64_t logical) noexcept {
         out += "{\"capture_id\":\"";
         out += capture_id_;
         out += "\",\"generation\":";
@@ -371,8 +404,7 @@ private:
         out += ",\"payload\":{";
     }
 
-    void encode_suffix() {
-        auto& out = incoming_.bytes;
+    void encode_suffix(Bounded& out) noexcept {
         out += "},\"seq\":";
         pb::append_integer(out, admitted_ + 1);
         out += ",\"session_id\":\"";
@@ -380,14 +412,13 @@ private:
         out += "\"}";
     }
 
-    bool encode_sample(const pb_sample& s, std::uint64_t logical) {
+    bool encode_sample(Bounded& out, const pb_sample& s, std::uint64_t logical) noexcept {
         static constexpr std::string_view kinds[] = {"physical_usb", "software_fixture", "custom"};
-        auto& out = incoming_.bytes;
         const auto number = [&out](std::string_view key, auto value) {
             out += key;
             pb::append_integer(out, value);
         };
-        encode_prefix("sample", logical);
+        encode_prefix(out, "sample", logical);
         out += "\"boot_id\":";
         if (!pb::append_string(out, {s.boot_id, s.boot_id_length})) return false;
         number(",\"classified_ns\":", s.classified_ns);
@@ -405,20 +436,22 @@ private:
         out += kinds[s.source_kind];
         out += "\",\"symbol\":";
         if (!pb::append_string(out, {s.symbol, s.symbol_length})) return false;
-        encode_suffix();
+        encode_suffix(out);
         return true;
     }
 
-    bool admit(std::size_t before, std::uint64_t logical) {
-        const std::size_t body = incoming_.bytes.size() - before;
+    bool admit(Bounded& out, std::uint64_t logical) noexcept {
+        const std::size_t body = out.length();
         const std::uint64_t size = body + kEnvelope;
         std::uint32_t code = PB_OK;
-        if (size > config_.max_record_bytes) code = PB_RECORD_LIMIT;
+        // over() implies the first test by the reservation in start; it is checked too, so a
+        // wrong reservation rejects the record instead of queueing a truncated body.
+        if (size > config_.max_record_bytes || out.over()) code = PB_RECORD_LIMIT;
         else if (pending_ >= config_.max_pending_records) code = PB_QUEUE_LIMIT;
         else if (pending_bytes_ + size > config_.max_pending_bytes) code = PB_BYTE_LIMIT;
         else if (reserved_ + size + kControlReserve > config_.max_file_bytes) code = PB_FILE_LIMIT;
         if (code != PB_OK) {
-            incoming_.bytes.resize(before);
+            out.discard();
             return reject(code);
         }
         // Both reserved to max_pending_records at start, so neither allocates.
@@ -446,10 +479,11 @@ private:
         const std::lock_guard lock(mutex_);
         std::uint64_t logical = 0;
         if (!open_offer(logical)) return;
-        encode_prefix("lifecycle", logical);
-        incoming_.bytes += "\"state\":\"active\"";
-        encode_suffix();
-        admit(0, logical);
+        Bounded out(incoming_.bytes);
+        encode_prefix(out, "lifecycle", logical);
+        out += "\"state\":\"active\"";
+        encode_suffix(out);
+        admit(out, logical);
     }
 
     // --- writer thread ---

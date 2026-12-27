@@ -5,6 +5,7 @@
 // Each check is one source file, so this file defines the replacements itself.
 #pragma once
 #include <dirent.h>
+#include <execinfo.h>
 #include <fcntl.h>
 #include <pthread.h>
 #include <sys/stat.h>
@@ -59,10 +60,63 @@ inline Role this_role() noexcept {
     return role;
 }
 
+// Accounting of every allocation by the kind of thread and the phase of the session, for
+// allocation_check. Only counting: no allocation is changed or delayed.
+enum Kind { kHostThread, kAcquireThread, kWriterThread, kDeviceThread, kOtherThread, kKinds };
+enum Phase { kCreatePhase, kStartPhase, kSteadyPhase, kStopPhase, kDestroyPhase, kPhases };
+inline std::atomic<int> phase{kCreatePhase};
+inline std::atomic<long> counted[kKinds][kPhases], counted_bytes[kKinds][kPhases];
+struct Site {
+    int kind, phase;
+    std::size_t size;
+    int depth;
+    void* frames[16];
+};
+inline std::array<Site, 128> sites;
+inline std::atomic<int> site_count{0};
+inline std::atomic<bool> tracing{false};  // Records the call stack of steady allocations of the runtime's threads.
+inline thread_local int thread_kind_cache = -1;
+
+inline int thread_kind() noexcept {
+    if (role == Role::kHost) return kHostThread;
+    if (thread_kind_cache >= 0) return thread_kind_cache;
+    char name[16] = {};
+    pthread_getname_np(pthread_self(), name, sizeof name);
+    const int found = std::strcmp(name, "pb-acquire") == 0      ? kAcquireThread
+                      : std::strcmp(name, "pb-capture") == 0    ? kWriterThread
+                      : std::strcmp(name, "pb-pty-device") == 0 ? kDeviceThread
+                                                                 : kOtherThread;
+    if (found != kOtherThread) thread_kind_cache = found;  // A thread is named after it starts.
+    return found;
+}
+
+inline void account(std::size_t size) noexcept {
+    const int k = thread_kind(), p = phase.load(std::memory_order_relaxed);
+    counted[k][p].fetch_add(1, std::memory_order_relaxed);
+    counted_bytes[k][p].fetch_add(static_cast<long>(size), std::memory_order_relaxed);
+    if (tracing.load(std::memory_order_relaxed) && p == kSteadyPhase && (k == kAcquireThread || k == kWriterThread)) {
+        const int i = site_count.fetch_add(1);
+        if (i < static_cast<int>(sites.size())) {
+            Site& s = sites[static_cast<std::size_t>(i)];
+            s.kind = k;
+            s.phase = p;
+            s.size = size;
+            s.depth = ::backtrace(s.frames, 16);  // Loaded before tracing starts, so it does not allocate.
+        }
+    }
+}
+
+inline void reset_accounting() noexcept {
+    for (auto& row : counted) for (auto& c : row) c = 0;
+    for (auto& row : counted_bytes) for (auto& c : row) c = 0;
+    site_count = 0;
+}
+
 inline bool countdown(std::atomic<long>& left) noexcept { return left.load() >= 0 && left.fetch_sub(1) == 0; }
 
 inline void* allocate(std::size_t size) {
     const Role who = this_role();
+    account(size);
     if (who == Role::kAcquire) ++acquire_allocations;
     if ((who == Role::kHost && countdown(fail_host)) || (who == Role::kAcquire && countdown(fail_acquire)))
         throw std::bad_alloc();

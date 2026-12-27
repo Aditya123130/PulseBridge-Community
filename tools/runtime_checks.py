@@ -42,6 +42,10 @@ TIMEOUT = 60  # A planted defect may hang; unchanged code needs about ten second
 
 # name: (file in native/runtime, original text, planted defect)
 DEFECTS = {
+    # A3 (A1-04): one allocation for every sample offered to the capture. allocation_check fails.
+    'a3_capture_offer_allocates': ('capture_sink.cpp', '    pb_sample out{};\n    out.index = s.index;\n',
+                                   '    static char* volatile kept;\n    kept = new char[64];\n    delete[] kept;\n'
+                                   '    pb_sample out{};\n    out.index = s.index;\n'),
     'request_id_not_advanced': ('session.cpp', '    ++identity_.request_id;\n', ''),
     'fourth_silent_request_ends': ('session.cpp', 'kSilentRequests = 3', 'kSilentRequests = 4'),
     'silence_not_reset': ('session.cpp', '            silent = 0;\n', ''),
@@ -107,6 +111,9 @@ SERIAL_DEFECTS = {
     # Ownership.
     'descriptor_leaked': ('serial_transport.cpp', '    port_fd_.reset();\n',
                           '    [[maybe_unused]] const int leaked = ::dup(port_fd_.get());\n    port_fd_.reset();\n'),
+    # A3 (A2-T11): a refused lock keeps the port open.
+    'refused_lock_keeps_descriptor': ('serial_transport.cpp', 'if (::flock(fd.get(), LOCK_EX | LOCK_NB) != 0) return',
+                                      'if (::flock(fd.get(), LOCK_EX | LOCK_NB) != 0 && fd.release() >= 0) return'),
     'port_not_locked': ('serial_transport.cpp', 'if (::flock(fd.get(), LOCK_EX | LOCK_NB) != 0)',
                         'if (::flock(fd.get(), LOCK_SH | LOCK_NB) != 0)'),
     # Cancellation.
@@ -214,12 +221,14 @@ def defect(name, scratch, unchanged, serial):
         os.link(Path(scratch) / module.DEVICE, build / module.DEVICE)
     else:
         fixture.link_runtime_check(build / 'check', objects[:-1], source=source)
+        fixture.link_runtime_check(build / 'allocation_check', objects[:-1], source=source, name='allocation_check')
         consumer = fixture.build_consumer(build / 'consumer', build / module.RUNTIME)
     with ThreadPoolExecutor(4) as pool:
         python = [pool.submit(tests, build, names=names) for names in ([[name] for name in SERIAL_TESTS] if serial else [TESTS])]
         if not serial:
             programs = {'check': pool.submit(run, [build / 'check', work(directory, 'check-work'), 20]),
-                        'consumer': pool.submit(run, [consumer, work(directory, 'consumer-work')])}
+                        'consumer': pool.submit(run, [consumer, work(directory, 'consumer-work')]),
+                        'allocation_check': pool.submit(run, [build / 'allocation_check', work(directory, 'allocation-work')])}
         results = [future.result() for future in python]
         ends = {program: future.result() for program, future in programs.items()}
     failing = []
@@ -286,12 +295,14 @@ def sanitizer(sanitize, out, scratch, rounds):
     library, program = module.build_runtime(build, sanitize=sanitize)
     check = fixture.build_runtime_check(build / 'check', sanitize=sanitize)
     serial = fixture.build_runtime_check(build / 'serial_check', sanitize=sanitize, name='serial_check')
+    allocation = fixture.build_runtime_check(build / 'allocation_check', sanitize=sanitize, name='allocation_check')
     module.build_device(build, sanitize=sanitize)
     consumer = fixture.build_consumer(build / 'consumer', library, sanitize=sanitize)
     capture = work(scratch, f'{name}-program') / 'capture'
     commands = dict(check=[check, work(scratch, f'{name}-check'), rounds],
                     serial=[serial, work(scratch, f'{name}-serial'), rounds],
                     serial_differential=[serial, '--differential', 1, 200],
+                    allocation=[allocation, work(scratch, f'{name}-allocation')],
                     consumer=[consumer, work(scratch, f'{name}-consumer')],
                     # Both queues hold the whole session: a slow machine must not end the capture by its limit.
                     program=[program, '--events', 3000, '--samples', '--queue', 4096, '--capture-queue', 4096,
