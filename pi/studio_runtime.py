@@ -14,7 +14,6 @@ from itertools import islice
 from pathlib import Path
 import os
 import secrets
-import statistics
 import threading
 import time
 from typing import Any
@@ -72,8 +71,11 @@ def process_resources():
     """CPU time and resident memory of the whole server process, from the operating system."""
     resident = None
     try:
-        with open('/proc/self/statm', encoding='ascii') as stream:
-            resident = int(stream.read().split()[1]) * os.sysconf('SC_PAGE_SIZE')
+        statm = os.open('/proc/self/statm', os.O_RDONLY)
+        try:
+            resident = int(os.read(statm, 256).split()[1]) * os.sysconf('SC_PAGE_SIZE')
+        finally:
+            os.close(statm)
     except (OSError, ValueError, IndexError):
         pass
     return time.process_time_ns(), resident
@@ -531,9 +533,9 @@ class StudioRuntime:
             if same and previous is not None and samples is not None and previous.samples is not None \
                     and samples >= previous.samples:
                 rate = round((samples - previous.samples) * 1e9 / span, 2)
-            latencies = sorted(row.latency_us for row in rows)
+            latencies, half = sorted([row.latency_us for row in rows]), len(rows) // 2
             values = dict(
-                rate=rate, shown=len(rows), latency_median_us=round(statistics.median(latencies), 1) if rows else None,
+                rate=rate, shown=len(rows), latency_median_us=round((latencies[half] + latencies[~half]) / 2, 1) if rows else None,
                 latency_max_us=round(latencies[-1], 1) if rows else None,
                 movement_pct=rows[-1].movement_pct if rows else None, queued=queue.get('queued'),
                 recording_pending=progress.get('pending') if session is not None and session.capture else None,

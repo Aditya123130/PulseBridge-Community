@@ -704,7 +704,7 @@ class SnapshotTests(RuntimeCase):
         self.assertEqual(runtime.view()['telemetry']['unavailable']['timing'], 'not_measured')
 
     def test_memory_is_unavailable_where_the_system_does_not_tell(self):
-        with patch('builtins.open', side_effect=OSError('no')):
+        with patch('os.open', side_effect=OSError('no')):
             cpu, resident = studio_runtime.process_resources()
         self.assertGreater(cpu, 0)
         self.assertIsNone(resident)

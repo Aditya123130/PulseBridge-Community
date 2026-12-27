@@ -58,6 +58,11 @@ _STATIC = {
 }
 _CSP = "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"
 
+_HEADERS = (
+    f"Cache-Control: no-store\r\nContent-Security-Policy: {_CSP}\r\nX-Content-Type-Options: nosniff\r\n"
+    "Referrer-Policy: no-referrer\r\nConnection: close\r\n"
+)
+
 
 class StudioBrokerInterface(Protocol):
     def open_session(self) -> Mapping[str, object]: ...
@@ -171,17 +176,13 @@ class StudioHandler(LimitedRequestHandler):
     def _send(
         self, status: int, payload: bytes, content_type: str = "application/json"
     ) -> None:
-        self.send_response(status)
-        self.send_header("Content-Type", content_type + "; charset=utf-8")
-        self.send_header("Content-Length", str(len(payload)))
-        self.send_header("Cache-Control", "no-store")
-        self.send_header("Content-Security-Policy", _CSP)
-        self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("Referrer-Policy", "no-referrer")
-        self.send_header("Connection", "close")
-        self.end_headers()
-        if self.command != "HEAD":
-            self.wfile.write(payload)
+        # One write, so that a small answer is one packet and one system call.
+        head = (
+            f"HTTP/1.0 {status} {self.responses.get(status, ('Error',))[0]}\r\n"
+            f"Server: {self.version_string()}\r\nDate: {self.date_time_string()}\r\n"
+            f"Content-Type: {content_type}; charset=utf-8\r\nContent-Length: {len(payload)}\r\n{_HEADERS}\r\n"
+        ).encode("ascii")
+        self.wfile.write(head if self.command == "HEAD" else head + payload)
 
     def _error(self, status: int, code: str) -> None:
         headers = getattr(self, "headers", None)
