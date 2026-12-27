@@ -6,6 +6,7 @@ running Playwright browser server instead of starting a browser on this computer
 import json
 import os
 from pathlib import Path
+import re
 import sys
 import tempfile
 import threading
@@ -28,6 +29,15 @@ def open_browser(playwright):
 
 
 WORKSPACES = ("Session workspace", "Live signal lab", "Protocol inspector", "Performance lab", "Capture and replay", "Experiment builder", "Diagnostics and settings")
+
+
+def close_experiment(page):
+    """A close that takes longer than the server waits has to be asked for again, and the page says so."""
+    for _ in range(10):
+        page.get_by_role("button", name="Close experiment", exact=True).click()
+        expect(page.locator("#command-status")).to_contain_text(re.compile("^close(:| failed)"), timeout=15000)
+        if "not finished in time" not in page.locator("#command-status").inner_text():
+            return
 
 
 class StudioBrowserTests(unittest.TestCase):
@@ -98,6 +108,8 @@ class StudioBrowserTests(unittest.TestCase):
         self.page.locator("#capture-select").select_option(label=name)
 
     def command(self, name):
+        if name == "Close experiment":
+            return close_experiment(self.page)
         self.page.get_by_role("button", name=name, exact=True).click()
         expect(self.page.locator("#command-status")).not_to_contain_text("Sending")
 

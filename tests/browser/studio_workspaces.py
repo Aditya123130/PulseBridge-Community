@@ -11,7 +11,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import studio as baseline
-from pi import studio_runtime
+from pi import ReplaySession, ReplayTimeout, studio_runtime
 from pi.native_session import session_engines
 from pi.studio_broker import StudioBroker
 from pi.studio_http import make_server
@@ -141,13 +141,14 @@ class WorkspaceTests(unittest.TestCase):
             self.page.locator("#capture-select").select_option(label=name)
             self.press("Verify recording", "inspect: done")
             expect(self.page.locator("#capture-result")).to_contain_text("complete_verified")
-            self.press("Prepare replay", "prepare: done")
+            self.press("Prepare replay", re.compile("prepare: (done|pending)"))  # Slow preparation goes on in the server.
             expect(self.page.locator("#experiment-state")).to_have_text("ready", timeout=WAIT)
             self.page.locator("#play-speed").select_option("4")
             self.press("Play", "play: done")
             expect(self.page.locator("#experiment-details")).to_contain_text('"complete": true', timeout=30000)
             expect(self.page.locator("#outputs .output").first).to_be_visible()
-            self.press("Close experiment", "close: done")
+            baseline.close_experiment(self.page)
+            expect(self.page.locator("#command-status")).to_contain_text("close: done")
             self.nav("Session workspace")
             self.press("Disconnect", "disconnect: done")
             expect(self.page.locator("#lifecycle")).to_have_text("closed")
@@ -421,6 +422,18 @@ class WorkspaceTests(unittest.TestCase):
                 expect(self.page.locator("#command-status")).to_contain_text(re.compile("done|failed"), timeout=WAIT)
                 expect(self.page.locator("#command-status")).not_to_contain_text("failed")
                 expect(button).to_be_disabled(timeout=WAIT)
+
+    def test_a_slow_close_says_that_it_must_be_asked_for_again(self):
+        self.login()
+        self.nav("Capture and replay")
+        self.page.locator("#capture-select").select_option(label="verified.jsonl")
+        self.press("Prepare replay", re.compile("prepare: (done|pending)"))
+        expect(self.page.locator("#experiment-state")).to_have_text("ready", timeout=WAIT)
+        with mock.patch.object(ReplaySession, "close", side_effect=ReplayTimeout("slow")):
+            self.press("Close experiment", "close: not finished in time. Select Close experiment again.")
+        expect(self.page.locator("#prepare-replay")).to_be_disabled()  # The old replay is still there, as the message says.
+        self.press("Close experiment", "close: done")
+        expect(self.page.locator("#prepare-replay")).to_be_enabled(timeout=WAIT)
 
     def test_the_command_search_and_the_panel_edge_work_without_a_mouse(self):
         self.login()

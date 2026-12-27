@@ -257,6 +257,7 @@ async function command(action, build = () => ({})) {
       tracked = id;
       write("command-status", `${name}: accepted by the server, not finished yet.`);
     } else if (action === "connect_options") write("command-status", "Connection options read.");
+    else if (data?.pending && action === "close") write("command-status", "close: not finished in time. Select Close experiment again.");
     else write("command-status", data?.pending ? `${name}: pending; the server goes on with it.` : `${name}: done.`);
     if (action === "connect_options") showOptions(data);
     await refresh(true);
