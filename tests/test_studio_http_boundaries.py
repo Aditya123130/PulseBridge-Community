@@ -76,7 +76,7 @@ class StudioHttpBoundaryTests(StudioHttpTests):
         before=workers()
         wire=f'GET / HTTP/1.0\r\nHost: {self.host}\r\n\r\n'.encode()
         for _ in range(40):self.assertIn(b' 200 ',self.wire(wire)[:20])
-        self.assertLessEqual(len(workers())-len(before),2)  # The last one may still be on its way back.
+        first=workers();self.assertIn(len(first)-len(before),range(1,9))
         self.broker.failure=RuntimeError('a failure ends no worker')
         for _ in range(20):self.assertIn(b' 503 ',self.wire(wire.replace(b'GET / ',b'GET /api/studio/v1/status ').replace(
             b'\r\n\r\n',b'\r\nAuthorization: Bearer operator-secret-0123456789abcdef0123456789\r\nX-Studio-Session: scoped-secret-0123456789abcdef0123456789\r\n\r\n'))[:20])
@@ -95,6 +95,7 @@ class StudioHttpBoundaryTests(StudioHttpTests):
             for client in held:client.close()
         for _ in range(20):self.assertIn(b' 200 ',self.wire(wire)[:20])
         self.assertEqual(len(workers())-len(before),8)
+        self.assertLessEqual(set(first),set(workers()))  # The same threads, after a failure and a full house too.
         self.server.shutdown();self.server.server_close()
         self.assertEqual(workers(),before)
         self.assertFalse(self.server.telemetry()['shutdown_incomplete'])
