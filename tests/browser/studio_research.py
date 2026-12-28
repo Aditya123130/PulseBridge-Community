@@ -1,4 +1,4 @@
-"""Actual Chromium research closure scenarios, separate from regression tests."""
+"""Actual browser research closure scenarios, separate from regression tests."""
 import hashlib
 import os
 import json
@@ -30,17 +30,25 @@ class StudioResearchTests(unittest.TestCase):
             path.write_text(json.dumps(evidence, indent=2))
 
     stop_server = baseline.StudioBrowserTests.stop_server
+    visit = baseline.StudioBrowserTests.visit
     login = baseline.StudioBrowserTests.login
     nav = baseline.StudioBrowserTests.nav
     command = baseline.StudioBrowserTests.command
     select_capture = baseline.StudioBrowserTests.select_capture
 
+    def saved(self, download):
+        # save_as also works when the browser runs on another system.
+        target = self.root.parent / f"{self.root.name}-{download.suggested_filename}"
+        download.save_as(target)
+        self.addCleanup(target.unlink, missing_ok=True)
+        return target.read_bytes()
+
     def retain(self, model):
-        self.nav("Faults")
+        self.nav("Experiment builder")
         self.select_capture()
         self.page.get_by_label("Fault model", exact=True).select_option(model)
         self.command("Prepare fault campaign")
-        self.nav("Replay")
+        self.nav("Capture and replay")
         self.page.get_by_label("Logical time (ns)", exact=True).fill("1000000000000")
         self.command("Advance")
         if model != "omit":
@@ -48,7 +56,7 @@ class StudioResearchTests(unittest.TestCase):
         self.command("Close experiment")
 
     def choose_pair(self):
-        self.nav("Experiments")
+        self.nav("Experiment builder")
         expect(self.page.locator("#research-summary")).to_contain_text("2 / 4")
         ids = self.page.locator("#research-left option").evaluate_all("nodes => nodes.map(n => n.value).filter(Boolean)")
         self.page.locator("#research-left").select_option(ids[0])
@@ -68,7 +76,7 @@ class StudioResearchTests(unittest.TestCase):
         self.assertEqual(value["source_omission"]["right"], {"numerator": 3, "denominator": 3})
         self.assertEqual(value["left_result_id"], ids[0])
         self.assertEqual(value["right_result_id"], ids[1])
-        self.nav("Evidence")
+        self.nav("Experiment builder")
         downloads = []
         for format_name in ("json", "bundle"):
             self.page.locator("#research-format").select_option(format_name)
@@ -76,7 +84,7 @@ class StudioResearchTests(unittest.TestCase):
                 self.command("Prepare selected export")
             download = pending.value
             self.assertIsNone(download.failure())
-            raw = Path(download.path()).read_bytes()
+            raw = self.saved(download)
             self.assertLessEqual(len(raw), 40960)
             document = json.loads(raw)
             directory = os.environ.get("STUDIO_SCREENSHOT_DIR")
@@ -114,7 +122,7 @@ class StudioResearchTests(unittest.TestCase):
             self.command("Prepare selected export")
         single = pending.value
         self.assertIsNone(single.failure())
-        single_raw = Path(single.path()).read_bytes()
+        single_raw = self.saved(single)
         single_result = json.loads(single_raw)
         self.assertEqual([result["result_id"] for result in single_result["results"]], [ids[0]])
         self.assertIsNone(single_result["comparison"])
@@ -123,11 +131,11 @@ class StudioResearchTests(unittest.TestCase):
             (Path(directory) / "single-result.json").write_bytes(single_raw)
         other = self.browser.new_page()
         try:
-            other.goto(self.server.base_url)
+            self.visit(other)
             other.get_by_label("Operator token", exact=True).fill(self.token)
             other.get_by_role("button", name="Open Studio", exact=True).click()
             expect(other.locator("#connection-status")).to_contain_text("Connected")
-            other.get_by_role("button", name="Experiments", exact=True).click()
+            other.get_by_role("button", name="Experiment builder", exact=True).click()
             expect(other.locator("#research-summary")).to_contain_text("0 / 4")
         finally:
             other.close()
@@ -144,7 +152,7 @@ class StudioResearchTests(unittest.TestCase):
         self.retain("none")
         self.retain("omit")
         ids = self.choose_pair()
-        self.nav("Evidence")
+        self.nav("Experiment builder")
         downloaded = []
         self.page.on("download", lambda item: downloaded.append(item))
         valid = {"filename": "pulsebridge-result.json", "mime_type": "application/json", "encoding": "base64", "bytes": 2, "content": "e30=", "sha256": hashlib.sha256(b"{}").hexdigest()}
@@ -177,10 +185,10 @@ class StudioResearchTests(unittest.TestCase):
 
     def test_empty_research_controls_are_disabled(self):
         self.login()
-        self.nav("Experiments")
+        self.nav("Experiment builder")
         expect(self.page.get_by_role("button", name="Compare retained results", exact=True)).to_be_disabled()
         expect(self.page.locator("#research-summary")).to_contain_text("0 / 4")
-        self.nav("Evidence")
+        self.nav("Experiment builder")
         expect(self.page.get_by_role("button", name="Prepare selected export", exact=True)).to_be_disabled()
         self.assertEqual(self.errors, [])
 

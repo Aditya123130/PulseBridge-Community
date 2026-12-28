@@ -12,6 +12,7 @@ on:
       - development/v8.5-low-latency-architecture
       - development/v8.5-a5-timing-overload-recovery
       - development/v8.5-a6-native-first
+      - development/v8.5-a7-studio-integration
   workflow_dispatch:
     inputs:
       seeds:

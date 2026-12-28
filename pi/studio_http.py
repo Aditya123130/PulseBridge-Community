@@ -1,12 +1,13 @@
 """Bounded, authenticated loopback HTTP boundary for PulseBridge Studio."""
 
 from collections.abc import Mapping
-from http.server import BaseHTTPRequestHandler
 import hmac
 import json
 import math
 from pathlib import Path
+import queue
 import re
+import socket
 import threading
 import time
 from typing import Protocol
@@ -18,6 +19,8 @@ except ImportError:
     from http_server import DashboardServer, HeaderReader, LimitedRequestHandler
     from studio_models import StudioError, json_value
 
+WORKERS = 8
+SWEEP_PERIOD = 2.0
 _REQUEST_LIMIT = 16384
 _RESPONSE_LIMIT = 131072
 _ACTIONS = frozenset(
@@ -34,21 +37,47 @@ _ACTIONS = frozenset(
         "cancel",
         "close",
         "advance",
+        "play",
         "logout",
+        "connect",
+        "connect_options",
+        "disconnect",
+        "record_start",
+        "record_stop",
+        "experiment_run",
+        "experiment_result",
+        "cancel_command",
     )
 )
+# RFC 9112: a method, one space, a target without spaces, one space, the version.
+_REQUEST_LINE = re.compile(rb"([A-Za-z]{1,16}) ([\x21-\x7e]+) HTTP/1\.[0-9]\r?\n")
+_VERSION = re.compile(rb" HTTP/([0-9]{1,4})\.[0-9]{1,4}\r?\n\Z")
+# No folded line, no space before the colon and no control character but the tab.
+_FIELD = re.compile(rb"([!#$%&'*+.^_`|~0-9A-Za-z-]+):[ \t]*([^\x00-\x08\x0a-\x1f\x7f]*?)\r?\n")
 _STATIC = {
     "/": ("studio.html", "text/html"),
     "/studio": ("studio.html", "text/html"),
     "/studio.js": ("studio.js", "application/javascript"),
     "/studio.css": ("studio.css", "text/css"),
+    **{
+        f"/studio-{name}.js": (f"studio-{name}.js", "application/javascript")
+        for name in ("common", "evidence", "plots", "runtime", "table")
+    },
 }
 _CSP = "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"
+
+_HEADERS = (
+    f"Cache-Control: no-store\r\nContent-Security-Policy: {_CSP}\r\nX-Content-Type-Options: nosniff\r\n"
+    "Referrer-Policy: no-referrer\r\nConnection: close\r\n"
+)
 
 
 class StudioBrokerInterface(Protocol):
     def open_session(self) -> Mapping[str, object]: ...
     def status(self, session_token: str, /, offset: int = 0) -> object: ...
+    def runtime_view(
+        self, session_token: str, /, after: int = 0, records: int | None = 0, timing: bool = True
+    ) -> object: ...
     def act(
         self,
         session_token: str,
@@ -104,8 +133,50 @@ class StudioServer(DashboardServer):
         self._cleanup_busy = False
         self.cleanup_result: object = None
         self.maintenance_error: dict[str, str] | None = None
-        super().__init__(("127.0.0.1", port), StudioHandler, max_workers=8)
+        self._work: queue.SimpleQueue = queue.SimpleQueue()
+        self._workers: list[threading.Thread] = []
+        self._waiting = 0  # Workers without a connection.
+        super().__init__(("127.0.0.1", port), StudioHandler, max_workers=WORKERS)
         self.base_url = "http://127.0.0.1:" + str(self.server_port)
+
+    def _dispatch(self, request, client_address) -> None:
+        # An open page asks every second. A new thread for each request costs as much as its
+        # answer, so a worker stays for the next one. There is at most one worker for each of
+        # the eight places, and a connection gets here only when it has a place.
+        with self._condition:
+            if self._waiting:
+                self._waiting -= 1
+            elif len(self._workers) < WORKERS:
+                worker = threading.Thread(
+                    target=self._serve, name=f"studio-request-{len(self._workers)}", daemon=True
+                )
+                worker.start()
+                self._workers.append(worker)
+            # Else a worker has given back its place and comes for the next connection at once.
+        self._work.put((request, client_address))
+
+    def _serve(self) -> None:
+        while (item := self._work.get()) is not None:
+            self.process_request_thread(*item)
+            del item  # A waiting worker holds nothing of the last request.
+            with self._condition:
+                self._waiting += 1
+
+    def serve_forever(self, poll_interval: float = SWEEP_PERIOD) -> None:
+        # A request wakes the server at once. The interval is only for the clean-up of pages
+        # that went away, and each wake costs the idle server more than the clean-up does.
+        super().serve_forever(poll_interval)
+
+    def shutdown(self) -> None:
+        """As the base class, but without waiting for the rest of the interval."""
+        stopping = threading.Thread(target=super().shutdown, name="studio-shutdown", daemon=True)
+        stopping.start()
+        while stopping.is_alive():
+            try:  # The server sees the request to stop before it accepts this connection.
+                socket.create_connection(("127.0.0.1", self.server_port), timeout=0.1).close()
+            except OSError:
+                pass
+            stopping.join(0.05)
 
     def service_actions(self) -> None:
         if self._broker_closed:
@@ -118,6 +189,13 @@ class StudioServer(DashboardServer):
 
     def server_close(self) -> None:
         super().server_close()
+        with self._condition:
+            workers, self._workers = self._workers, []
+        for _ in workers:
+            self._work.put(None)
+        deadline = time.monotonic() + 1
+        for worker in workers:  # One that is stuck is a daemon and shows as shutdown_incomplete.
+            worker.join(max(0, deadline - time.monotonic()))
         with self._broker_close_lock:
             if self._cleanup_complete or self._cleanup_busy:
                 return
@@ -143,8 +221,21 @@ class StudioServer(DashboardServer):
         pass
 
 
+class _Headers(dict[str, list[str]]):
+    """The fields of one request under their names in small letters, with every value."""
+
+    def all(self, name: str) -> list[str]:
+        return self.get(name.lower(), [])
+
+    def first(self, name: str) -> str | None:
+        values = self.get(name.lower())
+        return values[0] if values else None
+
+
 class StudioHandler(LimitedRequestHandler):
     server: StudioServer
+    raw_requestline: bytes
+    fields = _Headers()  # Until a request line was read.
 
     def log_message(self, format: str, *args: object) -> None:
         pass
@@ -155,21 +246,16 @@ class StudioHandler(LimitedRequestHandler):
     def _send(
         self, status: int, payload: bytes, content_type: str = "application/json"
     ) -> None:
-        self.send_response(status)
-        self.send_header("Content-Type", content_type + "; charset=utf-8")
-        self.send_header("Content-Length", str(len(payload)))
-        self.send_header("Cache-Control", "no-store")
-        self.send_header("Content-Security-Policy", _CSP)
-        self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("Referrer-Policy", "no-referrer")
-        self.send_header("Connection", "close")
-        self.end_headers()
-        if self.command != "HEAD":
-            self.wfile.write(payload)
+        # One write, so that a small answer is one packet and one system call.
+        head = (
+            f"HTTP/1.0 {status} {self.responses.get(status, ('Error',))[0]}\r\n"
+            f"Server: {self.version_string()}\r\nDate: {self.date_time_string()}\r\n"
+            f"Content-Type: {content_type}; charset=utf-8\r\nContent-Length: {len(payload)}\r\n{_HEADERS}\r\n"
+        ).encode("ascii")
+        self.wfile.write(head if self.command == "HEAD" else head + payload)
 
     def _error(self, status: int, code: str) -> None:
-        headers = getattr(self, "headers", None)
-        scoped = headers.get("X-Studio-Session", "") if headers is not None else ""
+        scoped = self.fields.first("X-Studio-Session") or ""
         if (
             not isinstance(code, str)
             or re.fullmatch(r"[a-z][a-z0-9_]{0,63}", code) is None
@@ -196,13 +282,23 @@ class StudioHandler(LimitedRequestHandler):
         self._error(code, "malformed_request")
 
     def parse_request(self) -> bool:
-        # Deliberately bypass legacy GET-only body's policy while reusing its bounded IO.
-        if not BaseHTTPRequestHandler.parse_request(self):
-            return False
+        # Not the general parser of the standard library: that one is for e-mail, guesses what a
+        # malformed header means and takes longer than the answer. This one refuses it.
+        # The reader still bounds the lines, the bytes and the time.
         self.close_connection = True
-        if self.request_version == "HTTP/0.9":
-            self._error(400, "malformed_request")
+        self.fields = headers = _Headers()
+        line = _REQUEST_LINE.fullmatch(self.raw_requestline)
+        if line is None:
+            version = _VERSION.search(self.raw_requestline)
+            self._error(505 if version and int(version[1]) >= 2 else 400, "malformed_request")
             return False
+        self.command, self.path = line[1].decode("ascii"), line[2].decode("ascii")
+        while (raw := self.rfile.readline()) not in (b"\r\n", b"\n"):
+            part = _FIELD.fullmatch(raw)
+            if part is None:  # Also a connection that ended before the empty line.
+                self._error(400, "malformed_request")
+                return False
+            headers.setdefault(part[1].decode("ascii").lower(), []).append(part[2].decode("latin-1"))
         for field in (
             "Host",
             "Origin",
@@ -211,23 +307,23 @@ class StudioHandler(LimitedRequestHandler):
             "Content-Length",
             "Content-Type",
         ):
-            if len(self.headers.get_all(field, [])) > 1:
+            if len(headers.all(field)) > 1:
                 self._error(400, "duplicate_header")
                 return False
-        if self.headers.get_all("Transfer-Encoding", []):
+        if headers.all("Transfer-Encoding"):
             self._error(400, "unsupported_transfer_encoding")
             return False
-        if self.headers.get("Host") != "127.0.0.1:" + str(self.server.server_port):
+        if headers.first("Host") != "127.0.0.1:" + str(self.server.server_port):
             self._error(403, "host_rejected")
             return False
-        origin = self.headers.get("Origin")
+        origin = headers.first("Origin")
         if origin is not None and origin != self.server.base_url:
             self._error(403, "origin_rejected")
             return False
         if self.command == "POST" and origin is None:
             self._error(403, "origin_required")
             return False
-        length = self.headers.get("Content-Length")
+        length = headers.first("Content-Length")
         if length is not None and re.fullmatch(r"0|[1-9][0-9]{0,5}", length) is None:
             self._error(400, "invalid_content_length")
             return False
@@ -244,19 +340,19 @@ class StudioHandler(LimitedRequestHandler):
         return True
 
     def _authorized(self, scoped: bool) -> str | None:
-        supplied = self.headers.get("Authorization", "").encode("utf-8")
+        supplied = (self.fields.first("Authorization") or "").encode("utf-8")
         expected = ("Bearer " + self.server._operator_token).encode("ascii")
         if not hmac.compare_digest(supplied, expected):
             self._error(401, "authorization_required")
             return None
-        session = self.headers.get("X-Studio-Session", "")
+        session = self.fields.first("X-Studio-Session") or ""
         if scoped and (not session or len(session) > 256):
             self._error(401, "session_required")
             return None
         return session
 
     def _body(self) -> dict[str, object]:
-        content_type = self.headers.get("Content-Type", "").lower().replace(" ", "")
+        content_type = (self.fields.first("Content-Type") or "").lower().replace(" ", "")
         if content_type not in ("application/json", "application/json;charset=utf-8"):
             raise StudioError("json_required", 415)
         reader = self.rfile
@@ -322,10 +418,23 @@ class StudioHandler(LimitedRequestHandler):
                 self._send(200, payload, mime)
                 return
             path, separator, query = self.path.partition("?")
-            if path != "/api/studio/v1/status":
+            if path not in ("/api/studio/v1/status", "/api/studio/v1/runtime"):
                 raise StudioError("not_found", 404)
             session = self._authorized(True)
             if session is None:
+                return
+            if path.endswith("/runtime"):
+                match = re.fullmatch(
+                    r"after=(0|[1-9][0-9]{0,14})(?:&records=(0|[1-9][0-9]{0,14}))?(?:&timing=([01]))?", query
+                )
+                if separator and match is None:
+                    raise StudioError("invalid_query", 400)
+                after, records, timing = 0, 0, True
+                if match:  # Without a place in the records, the page wants none of them.
+                    after, records = int(match[1]), None if match[2] is None else int(match[2])
+                    timing = match[3] != "0"  # A page that shows no time distributions says so.
+                view = self.server.broker.runtime_view(session, after=after, records=records, timing=timing)
+                self._success(view, session)
                 return
             offset = 0
             if separator:

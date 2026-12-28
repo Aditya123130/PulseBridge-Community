@@ -13,8 +13,11 @@ class StudioError(ValueError):
         super().__init__(code)
 
 
+_PLAIN = frozenset((bool, str, type(None)))
+
+
 def json_value(value: Any):
-    if value is None or type(value) in (bool, str):
+    if type(value) in _PLAIN:
         return value
     if type(value) is int:
         return str(value) if abs(value) > (1 << 53) - 1 else value
@@ -22,6 +25,11 @@ def json_value(value: Any):
         if not math.isfinite(value):
             raise ValueError("nonfinite response")
         return value
+    if type(value) is dict:  # The usual case, before the slow checks below.
+        for key in value:
+            if type(key) is not str:
+                raise ValueError("response keys must be strings")
+        return {k: v if type(v) in _PLAIN else json_value(v) for k, v in value.items()}
     if is_dataclass(value) and not isinstance(value, type):
         return {f.name: json_value(getattr(value, f.name)) for f in fields(value)}
     if isinstance(value, Mapping):

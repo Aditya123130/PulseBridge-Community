@@ -373,6 +373,25 @@ class NativeEngineTests(unittest.TestCase):
         self.assertIsNone(timing.p99_ns)
         self.assertIsNone(client._runtime_snapshot()['queue']['refused'])
         self.assertLess(client._runtime_snapshot()['timing']['exchange']['max_ns'], 10**9)
+        full, counters = client._runtime_snapshot(), client._runtime_snapshot(timing=False)
+        self.assertEqual((set(counters), counters['timing']), (set(full), None))
+        self.assertEqual(set(counters['epochs']['current']), set(full['epochs']['current']))
+
+    def test_the_time_distributions_of_a_recording_are_read_only_on_request(self):
+        for engine in ('native', 'python'):
+            with self.subTest(engine=engine), tempfile.TemporaryDirectory() as directory, \
+                    Client(config(), engine=engine) as client:
+                handle = client.start_capture(Path(directory) / 'x')
+                client.read_samples(5, timeout=5)
+                full, counters = client._runtime_snapshot(), client._runtime_snapshot(timing=False)
+                self.assertIsNotNone(full['timing'])
+                self.assertIsNotNone(full['capture']['stage_timing'])
+                self.assertIsNotNone(full['capture']['wake'])
+                self.assertEqual((counters['timing'], counters['capture']['stage_timing'], counters['capture']['wake']),
+                                 (None, None, None))
+                self.assertEqual(set(counters['capture']), set(full['capture']))
+                self.assertGreaterEqual(counters['capture']['progress']['written'], full['capture']['progress']['written'])
+                self.assertEqual(handle.stop().state, 'complete')
 
     def test_capabilities_name_the_engine(self):
         values = Client(config(), engine='native').capabilities().details

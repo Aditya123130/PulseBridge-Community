@@ -170,6 +170,7 @@ class StudioHttpTests(unittest.TestCase):
             ("/", "text/html"),
             ("/studio", "text/html"),
             ("/studio.js", "application/javascript"),
+            *((f"/studio-{name}.js", "application/javascript") for name in ("common", "evidence", "plots", "runtime", "table")),
             ("/studio.css", "text/css"),
         ):
             code, headers, body = self.raw(path=path, defaults=False)
@@ -384,6 +385,8 @@ class StudioHttpTests(unittest.TestCase):
             "/api/studio/v1/exec",
             "/studio.js?token=x",
             "/studio/anything",
+            "/studio-other.js",
+            "/app.js",
             "http://evil.test/api/studio/v1/status",
         ):
             self.assert_error(self.raw(path=path))
