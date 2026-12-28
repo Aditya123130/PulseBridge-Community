@@ -241,6 +241,15 @@ void stop_closes_admission() {
     }
 }
 
+// A capture that must outlast a blocked disk. The default queue holds 1024 records, 20 ms at the
+// 20 us these checks used: a machine that paused the writer for longer ended the capture with
+// PB_QUEUE_LIMIT, as it should, before the check had closed the gate. This queue holds 6 s.
+constexpr std::uint64_t kDiskInterval = 100'000;
+void outlast_a_blocked_disk(pb_rt_capture& capture) {
+    capture.max_pending_records = 65536;
+    capture.max_pending_bytes = std::uint64_t{1} << 28;
+}
+
 // The disk blocks. No control call may wait for it, a cancel must still reach the
 // capture while stopping, and the records it removes must be counted.
 void blocked_disk() {
@@ -248,8 +257,9 @@ void blocked_disk() {
         const auto path = new_path();
         auto config = defaults();
         set_capture(config, path);
+        outlast_a_blocked_disk(config.capture);
         config.workload.kind = PB_RT_WORKLOAD_PERIODIC;
-        config.workload.interval_ns = 20'000;
+        config.workload.interval_ns = kDiskInterval;
         config.capture.flush_records = 1;
         config.sample_capacity = 16;
         auto* runtime = create(config);
@@ -361,15 +371,21 @@ pb_rt_capture live_capture(const std::string& path) {
     return config.capture;
 }
 
+pb_rt_capture patient_capture(const std::string& path) {
+    auto capture = live_capture(path);
+    outlast_a_blocked_disk(capture);
+    return capture;
+}
+
 // Captures of a running session, one after another; the disk may block and the host may cancel.
 void live_captures() {
     auto config = defaults();
     config.sample_capacity = 16;
     config.workload.kind = PB_RT_WORKLOAD_PERIODIC;
-    config.workload.interval_ns = 20'000;
+    config.workload.interval_ns = kDiskInterval;
     auto* runtime = create(config);
     const auto first = new_path(), second = new_path(), third = new_path();
-    auto capture = live_capture(first);
+    auto capture = patient_capture(first);
     pb_status s;
     CHECK(pb_rt_capture_start(runtime, &capture, sizeof capture) == EPERM && !exists(first));
     CHECK(pb_rt_start(runtime) == 0);
@@ -388,7 +404,7 @@ void live_captures() {
     CHECK(pb_rt_capture_stop(runtime, 0) == 0);
     const auto offered = status_of(runtime).capture_offered;
     CHECK(pb_rt_capture_wait(runtime, 1'000'000) == ETIMEDOUT);
-    capture = live_capture(second);
+    capture = patient_capture(second);
     CHECK(pb_rt_capture_start(runtime, &capture, sizeof capture) == EBUSY && !exists(second));
     const auto samples = status_of(runtime).samples;
     until([&] { return status_of(runtime).samples > samples + 5; });
@@ -405,7 +421,7 @@ void live_captures() {
     CHECK(status_of(runtime).outcome == PB_RT_COMPLETE && status_of(runtime).capture_state == PB_RT_CAPTURE_COMPLETE);
     CHECK(pb_rt_capture_stop(runtime, 1) == 0 && pb_rt_capture_wait(runtime, 0) == 0);
     CHECK(status_of(runtime).capture_state == PB_RT_CAPTURE_COMPLETE);
-    capture = live_capture(third);
+    capture = patient_capture(third);
     CHECK(pb_rt_capture_start(runtime, &capture, sizeof capture) == EPERM && !exists(third));
     CHECK(pb_rt_destroy(runtime) == 0);
 
@@ -414,7 +430,7 @@ void live_captures() {
         runtime = create(config);
         CHECK(pb_rt_start(runtime) == 0);
         const auto path = new_path();
-        capture = live_capture(path);
+        capture = patient_capture(path);
         if (fails) capture.max_record_bytes = 1024, capture.max_file_bytes = 32768 + 1024;
         CHECK(pb_rt_capture_start(runtime, &capture, sizeof capture) == 0);
         if (!fails) CHECK(pb_rt_capture_stop(runtime, 1) == 0);
