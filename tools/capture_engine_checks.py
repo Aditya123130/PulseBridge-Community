@@ -38,6 +38,8 @@ JOBS = 1  # --jobs: planted defects tested side by side
 DEFECTS = (
     ('interrupted write treated as failure', ENGINE, 'ok = count < 0 && errno == EINTR;', 'ok = false;', PROGRAM),
     ('short write treated as complete', ENGINE, 'done += static_cast<std::size_t>(count);', 'done = buffer_.size();', PROGRAM),
+    ('text limit counts characters', PYTHON, "len(text.encode('utf-8')) <= 4096", 'True',
+     'test_capture_sample_fastpath.SampleFastPathTests.test_the_limits_of_a_capturable_sample_are_exact'),
     ('system error not kept', ENGINE, 'if (error == 0) error = code;', '(void)code;', PROGRAM),
     ('failed fsync reported as synced', ENGINE, 'if (!output_.sync()) return PB_SYNC_FAILED;', '(void)output_.sync();', PROGRAM),
     ('descriptor closed on failed start', ENGINE, '            output_.release();\n', '', PROGRAM),
@@ -417,7 +419,7 @@ def sanitizers(results):
                                     'test_capture_progress.NativeProgressTests'], {
                 **env, 'ASAN_OPTIONS': 'detect_leaks=0:halt_on_error=1', 'LD_PRELOAD': preload,
                 'PB_TEST_CAPTURE_LIBRARY': str(library)})
-            reported = []
+            reported, missed = [], []
             for number, (before, after) in enumerate(controls[sanitize]):
                 copy = tmp / f'native-{number}'
                 shutil.copytree(ROOT / 'native', copy)
@@ -429,10 +431,13 @@ def sanitizers(results):
                     fixture.build_check(tmp / f'control-{number}', sanitize=sanitize, source=copy),
                     tmp / f'control-files-{number}', {**os.environ, **env})
                 reported.append(control.returncode != 0 and marker in control.stderr)
+                if not reported[-1]:  # Without its output nobody can tell a missed defect from a run that broke.
+                    missed.append(dict(control=number, exit=control.returncode, output=control.stdout[-1000:],
+                                       errors=control.stderr[:4000]))
         item = dict(sanitizer=sanitize, program_passes=program.returncode == 0, contract_passes=contract.returncode == 0,
                     contract_summary=contract.stderr.strip().splitlines()[-3:], planted_defect=marker,
                     planted_defects=len(reported), planted_defects_reported=reported,
-                    planted_defect_reported=all(reported))
+                    planted_defect_reported=all(reported), missed=missed)
         for result in (program, contract):
             if result.returncode:
                 print(result.stdout[-2000:], result.stderr[-6000:])

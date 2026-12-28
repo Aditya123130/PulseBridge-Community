@@ -28,8 +28,10 @@ if __package__:
 else:
     from engine import State, Analyzer, Lines, BinaryFrames, PacketError, parse_response, request_packet, binary_request
 if __package__:
+    from ._interrupt import Event, Guard, Thread
     from .protocol import BASE_BAUD, MAX_READ, IDLE_SECONDS, RECOVERY_SECONDS, handshake, parse_ack
 else:
+    from _interrupt import Event, Guard, Thread
     from protocol import BASE_BAUD, MAX_READ, IDLE_SECONDS, RECOVERY_SECONDS, handshake, parse_ack
 
 
@@ -107,7 +109,7 @@ def open_connection(port, timeout, base_baud=BASE_BAUD):
 
 
 
-class SerialWorker(threading.Thread):
+class SerialWorker(Thread):
     def __init__(self, state, args, stop, analyzer=None):
         super().__init__(daemon=True, name="esp32-receiver")
         self.state, self.args, self.stop = state, args, stop
@@ -115,7 +117,7 @@ class SerialWorker(threading.Thread):
         self.sample_buffer: SampleBuffer | None = None
         self.observations: ObservationStore | None = None
         self.observed_source_kind: str | None = None
-        self.ready = threading.Event()
+        self.ready = Event()
         self.failure = None
         self.cleanup_errors = []
         self.pending_cleanup = []
@@ -163,9 +165,9 @@ class SerialWorker(threading.Thread):
         self.lines = self.wire.Lines()
         self.frames = self.wire.BinaryFrames()
         self.output_queue = queue.Queue(maxsize=4096)
-        self.output_done = threading.Event()
+        self.output_done = Event()
         self.output_thread = None
-        self.output_close_lock = threading.Lock()
+        self.output_close_lock = Guard()
         self.outputs_closed = False
         self.last_print = self.last_log = 0
         # V8.5 A4-F7: not from getLogger, which keeps every name, and so one logger per run
@@ -659,7 +661,7 @@ class SerialWorker(threading.Thread):
                 self.output_queue.task_done()
 
     def run(self):
-        self.output_thread = threading.Thread(target=self.consume_output, daemon=True, name="output-writer")
+        self.output_thread = Thread(target=self.consume_output, daemon=True, name="output-writer")
         retry_delay=1.0
         attempts = 0
         try:

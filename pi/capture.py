@@ -1,6 +1,8 @@
 """Generation-owned bounded capture. Only the writer performs file IO."""
 from collections import deque
+from functools import partial
 from json.encoder import encode_basestring_ascii as _json_string
+from ._interrupt import Monitor, Thread, start_thread
 from ._sample_snapshot import _SampleSnapshot, _CapturePayload, _RAW_FIELDS, _CAPTURE_KEYS
 import math
 from operator import itemgetter
@@ -206,26 +208,30 @@ def _sample_payload_valid(payload):
     return _capture_values_valid(tuple(payload[key] for key in _CAPTURE_KEYS))
 
 
+_UINT32_MAX, _UINT64_MAX = (1 << 32) - 1, (1 << 64) - 1
+
+
 def _capture_values_valid(values):
+    """Written out, without loops: this runs for every captured sample."""
     (index, request, sequence, boot_id, symbol, source, started, received,
      classified, nonce, source_kind, movement, latency) = values
-    for value in (boot_id, symbol, source, source_kind):
-        if type(value) is not str or len(value) > 4096:
-            return False
-        try:
-            if not value.isascii() and len(value.encode('utf-8')) > 4096:
-                return False
-        except UnicodeError:
-            return False
-    for value in (index, latency, started, received, classified):
-        if type(value) is not int or not 0 <= value < 1 << 64:
-            return False
-    for value in (request, sequence, nonce):
-        if type(value) is not int or not 0 <= value < 1 << 32:
-            return False
-    return (type(movement) is int and -(1 << 63) <= movement < 1 << 63 and
+    return (type(boot_id) is type(symbol) is type(source) is type(source_kind) is str and
+            type(index) is type(request) is type(sequence) is type(started) is type(received) is
+            type(classified) is type(nonce) is type(movement) is type(latency) is int and
             source_kind in ('physical_usb', 'software_fixture', 'custom') and
-            started <= received <= classified)
+            0 <= started <= received <= classified <= _UINT64_MAX and
+            0 <= index <= _UINT64_MAX and 0 <= latency <= _UINT64_MAX and
+            0 <= request <= _UINT32_MAX and 0 <= sequence <= _UINT32_MAX and 0 <= nonce <= _UINT32_MAX and
+            -(1 << 63) <= movement < 1 << 63 and
+            _text_fits(boot_id) and _text_fits(symbol) and _text_fits(source))
+
+
+def _text_fits(text):
+    try:
+        return len(text) <= 4096 and (text.isascii() or len(text.encode('utf-8')) <= 4096)
+    except UnicodeError:
+        return False
+
 
 _ROW_VALUES = itemgetter(*_RAW_FIELDS)  # row[key] for each field, as one tuple
 
@@ -262,14 +268,11 @@ _BUFFER_BYTES = 8192
 
 
 def _open_output(path):
-    """Explicit trusted-local path; never overwrite or follow a final symlink."""
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0)
-    fd = os.open(path, flags, 0o600)
-    try:
-        return os.fdopen(fd, 'wb', _BUFFER_BYTES)
-    except BaseException:
-        os.close(fd)
-        raise
+    """Create the file exclusively, for its owner only; exclusive creation follows no symlink.
+
+    One C call from the descriptor to the file object, so Ctrl-C cannot lose the descriptor.
+    """
+    return open(path, 'xb', _BUFFER_BYTES, opener=partial(os.open, mode=0o600))
 
 
 def _remove_unused_output(path, file):
@@ -301,7 +304,7 @@ class CaptureHandle:
     engine = 'python'
     engine_fallback: str | None = None
 
-    def __init__(self, path, *, session_id, generation, config=None):
+    def __init__(self, path, *, session_id, generation, config=None, _created=None):
         self.config = config if config is not None else CaptureConfig()
         if not isinstance(self.config, CaptureConfig):
             raise TypeError('config must be CaptureConfig')
@@ -318,7 +321,7 @@ class CaptureHandle:
                               if type(self.capture_id) is type(session_id) is str and type(generation) is int
                               else None)
         self.path = Path(path)
-        self._condition = threading.Condition()
+        self._condition = Monitor()
         self._queue = deque()
         self._offered = self._admitted = self._rejected = 0
         self._written = self._failed = self._discarded = 0
@@ -337,11 +340,16 @@ class CaptureHandle:
         self._init_progress()
         self._reserved = 0
         self._file = _open_output(self.path)
-        self._thread = threading.Thread(target=self._consume, name='pulsebridge-capture', daemon=True)
+        self._thread = Thread(target=self._consume, name='pulsebridge-capture', daemon=True)
         try:
             self._offer(generation, 'lifecycle', {'state': 'active'})
-            self._thread.start()
+            if _created is not None:
+                _created.append(self)
+            start_thread(self._thread)
         except BaseException:
+            if self._thread.ident is not None:  # Ctrl-C after the start: the writer owns the file.
+                self._request_stop(True)
+                raise
             # No writer exists, so nothing was written. Leaving the exclusively
             # created file would make every retry fail with FileExistsError.
             _remove_unused_output(self.path, self._file)
@@ -430,7 +438,7 @@ class CaptureHandle:
                     # One notify per wait: the writer re-reads the queue when it runs.
                     self._waiting = False
                     self._wake_counts['notifies'] += 1
-                    self._condition.notify()
+                    self._condition.notify_all()
                 return True
             self._rejected += 1
             self._fail_locked(code)
@@ -576,6 +584,10 @@ class CaptureHandle:
                                               'ewma_gap_ns': self._adaptive.ewma}
             counters['policy'] = WAKE_POLICIES[self._wake_mode]
             return counters
+
+    @staticmethod
+    def _snapshot(row, source_kind, generation):
+        return _snapshot_from_row(row, source_kind, generation)
 
     def _offer_sample(self, row, source_kind, generation):
         if type(row) is _SampleSnapshot:
@@ -784,9 +796,17 @@ class CaptureHandle:
                 self._cancelled = self._cancelled or (cancel and not self._decided)
                 self._condition.notify_all()
 
+    def _join(self, timeout=None):
+        try:
+            self._thread.join(timeout)
+        except RuntimeError:
+            if self._thread.ident is not None:
+                raise
+            # Ctrl-C prevented the start, so there is nothing to wait for.
+
     def _poll(self, timeout):
         """Wait without declaring a shutdown failure; for owners that keep waiting."""
-        self._thread.join(timeout)
+        self._join(timeout)
         return self.status()
 
     def wait(self, *, timeout=None):
@@ -794,7 +814,7 @@ class CaptureHandle:
             _timeout(timeout)
         if threading.current_thread() is self._thread:
             raise RuntimeError('writer cannot join itself')
-        self._thread.join(timeout)
+        self._join(timeout)
         with self._condition:
             # A writer that marked itself terminated has finished and is only
             # returning, so the deadline did not cut it short. The native engine
@@ -803,5 +823,5 @@ class CaptureHandle:
             if not ended and self._shutdown is None:
                 self._shutdown = 'drain_timeout' if self._pending else 'cleanup_timeout'
         if ended:
-            self._thread.join()
+            self._join()
         return self.status()

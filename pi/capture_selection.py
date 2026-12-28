@@ -25,8 +25,12 @@ def capture_engines():
                 native_unavailable=reason, native_interface=ABI_VERSION)
 
 
-def open_capture(path, *, session_id, generation, config=None, engine='auto'):
-    """Create the selected engine's handle. Only unavailability leads to a fallback."""
+def open_capture(path, *, session_id, generation, config=None, engine='auto', created=None):
+    """Create the selected engine's handle. Only unavailability leads to a fallback.
+
+    The list created gets the handle as soon as a writer may run, so that a caller who is
+    interrupted before the return can still stop it.
+    """
     _check(engine)
     from . import capture
     reason = None
@@ -34,9 +38,10 @@ def open_capture(path, *, session_id, generation, config=None, engine='auto'):
         from ._capture_native import NativeCaptureHandle, installed
         library, reason = installed()
         if library is not None:
-            return NativeCaptureHandle(library, path, session_id=session_id, generation=generation, config=config)
+            return NativeCaptureHandle(library, path, session_id=session_id, generation=generation, config=config,
+                                       _created=created)
         if engine == 'native':
             raise CaptureError('native capture engine is unavailable: ' + str(reason))
-    handle = capture.CaptureHandle(path, session_id=session_id, generation=generation, config=config)
+    handle = capture.CaptureHandle(path, session_id=session_id, generation=generation, config=config, _created=created)
     handle.engine_fallback = reason
     return handle

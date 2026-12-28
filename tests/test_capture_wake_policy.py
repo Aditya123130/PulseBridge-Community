@@ -347,7 +347,9 @@ class WakeContract:
 
     def test_a_partial_batch_is_written_within_the_budget(self):
         """A single record at low rate must not wait for a batch that never fills."""
-        handle = self.make(wake_policy='batch', wake_batch_records=1000, wake_budget_s=.01, flush_interval_s=.05)
+        # A writer that runs later than the budget has nothing to hold: the budget outlasts a busy machine.
+        # The flush interval is much longer: its timer must not stand in for a wake-up that was missed.
+        handle = self.make(wake_policy='batch', wake_batch_records=1000, wake_budget_s=.1, flush_interval_s=.5)
         self.assertEqual(self.wait_written(handle, 1, 5), 1)  # The lifecycle record.
         for index in range(5):
             started = time.monotonic()
@@ -424,7 +426,14 @@ class WakeContract:
         handle = self.make(wake_policy='batch', wake_batch_records=1000, wake_budget_s=5, flush_interval_s=5,
                            max_pending_records=32)
         self.assertEqual(self.wait_written(handle, 1, HELD_LIFECYCLE_WAIT_S), 1)
-        for index in range(16):
+        self.assertTrue(self.offer(handle, 0))
+        # Only a writer that sleeps on a held record needs the wake-up. One that is still on
+        # its way there would see the pressure by itself.
+        deadline = time.monotonic() + 2.5
+        while not handle.wake_counters()['held_waits'] and time.monotonic() < deadline:
+            time.sleep(.0005)
+        self.assertGreater(handle.wake_counters()['held_waits'], 0)
+        for index in range(1, 16):
             self.assertTrue(self.offer(handle, index))
         self.assertEqual(self.wait_written(handle, 17, 2.5), 17)
         s = handle.stop(timeout=10)

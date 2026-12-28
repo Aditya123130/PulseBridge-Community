@@ -1,4 +1,5 @@
 import os
+import resource
 from pathlib import Path
 import tempfile
 import unittest
@@ -36,10 +37,16 @@ class CaptureResourceFaultTests(unittest.TestCase):
     def test_output_fd_is_closed_when_python_wrapper_allocation_fails(self):
         opened=os.open
         fds=[]
-        def opening(*args):
-            fd=opened(*args);fds.append(fd);return fd
-        with patch.object(capture.os,'open',opening),patch.object(capture.os,'fdopen',side_effect=MemoryError('allocation')):
+        def opening(*args,**kwargs):
+            fd=opened(*args,**kwargs);fds.append(fd);return fd
+        # A buffer of 2 GiB where the process may have 1 GiB more: the allocation really fails.
+        used=int(Path('/proc/self/statm').read_text().split()[0])*resource.getpagesize()
+        limits=resource.getrlimit(resource.RLIMIT_AS)
+        self.addCleanup(resource.setrlimit,resource.RLIMIT_AS,limits)
+        with patch.object(capture.os,'open',opening),patch.object(capture,'_BUFFER_BYTES',2**31-1):
+            resource.setrlimit(resource.RLIMIT_AS,(used+2**30,limits[1]))
             with self.assertRaises(MemoryError):self.make()
+        resource.setrlimit(resource.RLIMIT_AS,limits)
         self.assertEqual(len(fds),1)
         with self.assertRaises(OSError):os.fstat(fds[0])
 

@@ -11,6 +11,7 @@ from collections import Counter, deque
 import threading
 import time
 
+from ._interrupt import Guard
 from .capture_models import STAGE_BUCKETS
 
 SNAPSHOT_VERSION = 1
@@ -34,7 +35,7 @@ class StageTimes:
         if type(every) is not int or not 0 <= every <= 1_000_000:
             raise ValueError('stage sampling must be an integer from 0 to 1000000')
         self.every = every
-        self._lock = threading.Lock()
+        self._lock = Guard()
         self._offered = self._sampled = self._anomalies = 0
         # Per stage: count, sum, min, max, missing, buckets.
         self._stages = [[0, 0, 0, 0, 0, [0] * STAGE_BUCKETS] for _ in STAGES]
@@ -99,7 +100,7 @@ class EpochLedger:
 
     def __init__(self, totals, clock=time.monotonic_ns):
         self._totals, self._clock = totals, clock
-        self._lock = threading.Lock()
+        self._lock = Guard()
         self.number = 0
         self._open = None  # number, nonce, started_ns, counters at the start
         self._ended = Counter()

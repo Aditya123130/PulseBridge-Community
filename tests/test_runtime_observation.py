@@ -284,7 +284,8 @@ class BufferAccounting(unittest.TestCase):
     def test_a_refused_offer_has_no_admission_time(self):
         for answer in (True, False):
             buffer = SampleBuffer(2)
-            buffer._capture = Mock(_offer_sample=Mock(return_value=answer))
+            # None: the row has no immutable form, and the buffer passes the row itself on.
+            buffer._capture = Mock(_snapshot=Mock(return_value=None), _offer_sample=Mock(return_value=answer))
             accepted_ns = buffer.publish(MagicMock(), {'sequence': 1}, {}, 'custom')
             self.assertEqual(accepted_ns is not None, answer)
 

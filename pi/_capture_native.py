@@ -14,6 +14,7 @@ import threading
 import time
 import uuid
 
+from ._interrupt import Guard
 from ._sample_snapshot import _CAPTURE_KEYS, _SampleSnapshot
 from .capture import CaptureHandle, _capture_values_valid, _open_output, _remove_unused_output, _timeout
 from .capture_format import _canonical_body, make_header
@@ -166,7 +167,7 @@ class NativeCaptureHandle(CaptureHandle):
     """
     engine = 'native'
 
-    def __init__(self, library, path, *, session_id, generation, config=None, _fd=None):
+    def __init__(self, library, path, *, session_id, generation, config=None, _fd=None, _created=None):
         self._library, self._engine, self._process = library, c_void_p(), os.getpid()
         self.config = config if config is not None else CaptureConfig()
         if not isinstance(self.config, CaptureConfig):
@@ -180,13 +181,15 @@ class NativeCaptureHandle(CaptureHandle):
             raise ValueError('session_id must be canonical UUID')
         self.capture_id = str(uuid.uuid4())
         self.session_id, self.generation, self.path = session_id, generation, Path(path)
-        self._sample, self._lock = _Sample(), threading.Lock()
+        self._sample, self._lock = _Sample(), Guard()
         self._address = ctypes.addressof(self._sample)
         header = _canonical_body(make_header(self.capture_id, session_id, generation, self.config))
         file = _open_output(self.path) if _fd is None else None
         try:
             # The engine gets its own descriptor; this method closes the original.
-            self._start(os.dup(file.fileno()) if file is not None else _fd, header)
+            self._start(file, [] if _fd is None else [_fd], header)
+            if _created is not None:
+                _created.append(self)
         except BaseException:
             if file is not None:
                 _remove_unused_output(self.path, file)
@@ -195,9 +198,13 @@ class NativeCaptureHandle(CaptureHandle):
             if file is not None:
                 file.close()
 
-    def _start(self, fd, header):
+    def _start(self, file, owned, header):
         c = self.config
         try:
+            if file is not None:
+                # In one C call: Ctrl-C between dup and an assignment would lose the descriptor.
+                owned.extend(map(os.dup, (file.fileno(),)))
+            fd = owned[0]
             native = _Config(c.max_pending_records, c.max_pending_bytes, c.max_record_bytes, c.max_file_bytes,
                              max(1, int(c.max_duration_s * 1e9)), c.flush_records,
                              max(1, int(c.flush_interval_s * 1e9)), self.generation,
@@ -219,7 +226,8 @@ class NativeCaptureHandle(CaptureHandle):
             # Ctrl-C can arrive after a successful start, when the engine already
             # owns the descriptor. Only the engine pointer says who closes it.
             if self._engine.value is None:
-                os.close(fd)
+                if owned:
+                    os.close(owned.pop())
             else:
                 self._library.request_stop(self._engine, True)
                 self._library.join(self._engine, -1, 0)
@@ -276,6 +284,16 @@ class NativeCaptureHandle(CaptureHandle):
             raise RuntimeError('native capture engine refused a progress snapshot')
         return progress
 
+    def _native_wake(self):
+        stats = _WakeStats()
+        self._library.wake_stats(self._engine, ctypes.byref(stats), ctypes.sizeof(stats))
+        return stats
+
+    def _native_stages(self):
+        stats = _StageStats()
+        self._library.stage_stats(self._engine, ctypes.byref(stats), ctypes.sizeof(stats))
+        return stats
+
     def progress(self):
         """One coherent snapshot of the engine, as CaptureHandle.progress."""
         p = self._native_progress()
@@ -288,16 +306,14 @@ class NativeCaptureHandle(CaptureHandle):
 
     def wake_counters(self):
         """Writer wake policy counters, as CaptureHandle.wake_counters."""
-        stats = _WakeStats()
-        self._library.wake_stats(self._engine, ctypes.byref(stats), ctypes.sizeof(stats))
+        stats = self._native_wake()
         counters: dict[str, int | str] = {name: getattr(stats, name) for name in _WAKE_STATS}
         counters['policy'] = self.config.resolved_wake()[0]
         return counters
 
     def stage_timing(self):
         """Capture stage timing since start, as CaptureHandle.stage_timing."""
-        stats = _StageStats()
-        self._library.stage_stats(self._engine, ctypes.byref(stats), ctypes.sizeof(stats))
+        stats = self._native_stages()
         raw = {name: getattr(stats, name) for name in ('enabled', 'clock_resolution_ns', 'dropped', 'synced', 'sync_ns')}
         least = self._native_progress()  # Taken later, so no stage counted above lacks its minimum.
         for name in STAGE_NAMES:

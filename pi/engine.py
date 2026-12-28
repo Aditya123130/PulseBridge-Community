@@ -11,10 +11,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 if __package__:
+    from ._interrupt import Guard
     from .protocol import (SYMBOLS, VERSION, BASE_BAUD, PROFILES, MAGIC, REQUEST, RESPONSE,
                           PacketError, encode, request_packet, binary_request, parse_response,
                           parse_binary, BinaryFrames, Lines)
 else:
+    from _interrupt import Guard
     from protocol import (SYMBOLS, VERSION, BASE_BAUD, PROFILES, MAGIC, REQUEST, RESPONSE,
                           PacketError, encode, request_packet, binary_request, parse_response,
                           parse_binary, BinaryFrames, Lines)
@@ -163,7 +165,7 @@ class State:
     data_plane: str = "python"
     data_plane_fallback: str | None = None
     def __init__(self, rate: float = 20, threshold: float = 2.0):
-        self.lock = threading.RLock()
+        self.lock = Guard()
         self.started = time.monotonic()
         self.link = "HARDWARE DISCONNECTED"
         self.reason = "Waiting for an ESP32 USB serial port"
@@ -235,8 +237,7 @@ class State:
             self.latency_min = latency if self.latency_min is None else min(self.latency_min, latency)
             self.latency_max = latency if self.latency_max is None else max(self.latency_max, latency)
             self.rates.append(now)
-            while self.rates and self.rates[0] < now - 10:
-                self.rates.popleft()
+            self._trim_rates(now)
             self.write_sum += row.get("write_us", 0)
             self.wait_sum += row.get("wait_us", 0)
             self.host_sum += row.get("host_us", row.get("analysis_us", 0))
@@ -256,19 +257,27 @@ class State:
                 self.chart.append({"t": second, "sum": latency, "n": 1})
             self.history = histories
 
+    def _trim_rates(self, now):
+        while self.rates and self.rates[0] < now - 10:
+            self.rates.popleft()
+
+    def _transport_name(self):
+        port = self.port or ""
+        gpio = any(x in port for x in ("ttyAMA", "ttyS", "serial0", "serial1"))
+        usb = any(x in port for x in ("ttyUSB", "ttyACM", "by-id"))
+        return "GPIO UART / 3.3V / 8N1" if gpio and not usb else "USB serial / UART 8N1"
+
     def quick(self):
         with self.lock:
             now = time.monotonic()
-            while self.rates and self.rates[0] < now - 10:
-                self.rates.popleft()
+            self._trim_rates(now)
             return dict(total=self.total, throughput=len(self.rates) / max(1.0, min(10.0, now - self.started)),
                         error_count=sum(self.errors.values()), counts=dict(self.counts))
 
     def snapshot(self, include_health_history=False):
         with self.lock:
             now = time.monotonic()
-            while self.rates and self.rates[0] < now - 10:
-                self.rates.popleft()
+            self._trim_rates(now)
             age = None if self.last_mono is None else now - self.last_mono
             status = self.link
             if status == "CONNECTED" and (age is None or age > self.stale_seconds):
@@ -280,8 +289,7 @@ class State:
                 full_run_n=self.total, percentile_population="last_2000_accepted",
                 cumulative_population="all_accepted")
             result: dict[str, object] = dict(software_version=__version__, api_version=1, status=status, reason=self.reason, port=self.port, baud=self.baud,
-                transport=("GPIO UART / 3.3V / 8N1" if self.port and any(x in self.port for x in ('ttyAMA', 'ttyS', 'serial0', 'serial1'))
-                           and not any(x in self.port for x in ('ttyUSB', 'ttyACM', 'by-id')) else "USB serial / UART 8N1"),
+                transport=self._transport_name(),
                 target_rate=self.rate, threshold=self.threshold,
                 total=self.total, counts=dict(self.counts), errors=dict(self.errors),
                 error_count=sum(self.errors.values()), last_error=self.last_error,

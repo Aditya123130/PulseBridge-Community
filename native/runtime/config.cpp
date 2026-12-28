@@ -52,6 +52,8 @@ int check_serial(const pb_rt_serial& s) noexcept {
     return s.baud == 460800 || s.baud == 921600 ? 0 : ENOTSUP;
 }
 
+}  // namespace
+
 bool valid_capture(const pb_rt_capture& c) noexcept {
     if (c.path_length == 0) return c.path == nullptr;  // A path without a length is a mistake.
     return c.path != nullptr && c.path_length <= 4095 && std::memchr(c.path, 0, c.path_length) == nullptr &&
@@ -63,8 +65,6 @@ bool valid_capture(const pb_rt_capture& c) noexcept {
            within(c.flush_interval_ns, 1, 60 * kSecond) && c.wake_policy <= PB_WAKE_IMMEDIATE_COLOCATED &&
            within(c.wake_max_batch, 1, 65536) && within(c.wake_budget_ns, 1, c.flush_interval_ns);
 }
-
-}  // namespace
 
 void set_defaults(pb_rt_config& config) noexcept {
     config = {};
@@ -102,14 +102,19 @@ int validate(const pb_rt_config& c) noexcept {
     return c.transport == PB_RT_TRANSPORT_SERIAL ? check_serial(c.serial) : 0;
 }
 
+CaptureSpec::CaptureSpec(const pb_rt_capture& capture) : values(capture) {
+    if (capture.path_length != 0) {
+        path.assign(capture.path, capture.path_length);
+        id = capture.capture_id ? std::string(capture.capture_id, kUuid) : random_uuid();
+    }
+    values.path = values.capture_id = nullptr;
+}
+
 Config::Config(const pb_rt_config& config)
-    : values(config), session_id(config.session_id ? std::string(config.session_id, kUuid) : random_uuid()) {
+    : values(config), session_id(config.session_id ? std::string(config.session_id, kUuid) : random_uuid()),
+      capture(config.capture) {
     if (config.workload.kind == PB_RT_WORKLOAD_SCHEDULE)
         schedule.assign(config.workload.schedule_ns, config.workload.schedule_ns + config.workload.schedule_length);
-    if (config.capture.path_length != 0) {
-        capture_path.assign(config.capture.path, config.capture.path_length);
-        capture_id = config.capture.capture_id ? std::string(config.capture.capture_id, kUuid) : random_uuid();
-    }
     if (config.transport == PB_RT_TRANSPORT_SERIAL) serial_port.assign(config.serial.port, config.serial.port_length);
     if (values.nonce == 0) values.nonce = random_nonce();
     values.session_id = values.capture.path = values.capture.capture_id = values.serial.port = nullptr;

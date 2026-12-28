@@ -96,7 +96,36 @@ int pb_rt_read(pb_runtime* runtime, pb_rt_sample* out, size_t size, uint32_t cap
     if (count == nullptr) return EINVAL;
     *count = 0;
     if (runtime == nullptr || out == nullptr || size != sizeof *out || capacity == 0) return EINVAL;
-    return runtime->runtime.read(out, capacity, timeout_ns, *count);
+    return runtime->runtime.read(out, capacity, 1, timeout_ns, *count);
+}
+
+int pb_rt_read_batch(pb_runtime* runtime, pb_rt_sample* out, size_t size, uint32_t capacity, uint32_t wanted,
+                     int64_t timeout_ns, uint32_t* count) noexcept {
+    if (count == nullptr) return EINVAL;
+    *count = 0;
+    if (runtime == nullptr || out == nullptr || size != sizeof *out || wanted == 0 || wanted > capacity) return EINVAL;
+    return runtime->runtime.read(out, capacity, wanted, timeout_ns, *count);
+}
+
+int pb_rt_capture_start(pb_runtime* runtime, const pb_rt_capture* capture, size_t size) noexcept {
+    if (runtime == nullptr || capture == nullptr || size != sizeof *capture || capture->path_length == 0 ||
+        !pbrt::valid_capture(*capture))
+        return EINVAL;
+    return runtime->runtime.start_capture(*capture);
+}
+
+int pb_rt_capture_stop(pb_runtime* runtime, int cancel) noexcept {
+    return runtime == nullptr ? EINVAL : runtime->runtime.stop_capture(cancel != 0);
+}
+
+int pb_rt_capture_wait(pb_runtime* runtime, int64_t timeout_ns) noexcept {
+    return runtime == nullptr ? EINVAL : runtime->runtime.wait_capture(timeout_ns);
+}
+
+int pb_rt_capture_status(pb_runtime* runtime, pb_status* out, size_t size) noexcept {
+    if (runtime == nullptr || out == nullptr || size != sizeof *out) return EINVAL;
+    runtime->runtime.capture_status(*out);
+    return 0;
 }
 
 int pb_rt_events(pb_runtime* runtime, uint64_t after, pb_rt_event* out, size_t size, uint32_t capacity,

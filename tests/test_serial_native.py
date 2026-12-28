@@ -371,6 +371,23 @@ class SerialProgramTests(SerialCase):
         with ThreadPoolExecutor(2) as pool:
             list(pool.map(one, (1, 2), (460800, 921600), (7, 0xFFFFFFFF)))
 
+    def test_connect_capture_and_doctor_use_the_port(self):
+        path = self.directory / 'command.jsonl'
+        with Device() as device:
+            connect = subprocess.run([self.program, 'connect', device.path, '--events', '3'], capture_output=True, text=True,
+                                     timeout=60, env=self.environment())
+            capture = subprocess.run([self.program, 'capture', path, '--port', device.path, '--events', '3', '--json'],
+                                     capture_output=True, text=True, timeout=60, env=self.environment())
+            doctor = subprocess.run([self.program, 'doctor', '--port', device.path], capture_output=True, text=True,
+                                    timeout=60, env=self.environment())
+        self.assertEqual((connect.returncode, connect.stderr, len(connect.stdout.splitlines())), (0, '', 4))
+        self.assertIn('3 samples from software_fixture', connect.stdout)
+        summary = json.loads(capture.stdout)
+        self.assertEqual((capture.returncode, summary['samples'], summary['capture']['written']), (0, 3, 4))
+        self.assertTrue(CaptureReader(path).verify().complete)
+        self.assertEqual((doctor.returncode, doctor.stdout.splitlines()[-1].split()),
+                         (0, 'ok serial device 20 of 20 samples from software_fixture'.split()))
+
     def test_sessions_with_the_software_device(self):
         with Device('--fragment', 11, '--noise-every', 3, '--duplicate-every', 4, '--stale-every', 5,
                     '--skip-sequence-every', 100) as device:

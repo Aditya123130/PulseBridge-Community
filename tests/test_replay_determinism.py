@@ -1,3 +1,4 @@
+import contextlib
 import hashlib
 import json
 from pathlib import Path
@@ -36,7 +37,9 @@ class ReplayDeterminismTests(unittest.TestCase):
     def test_long_bounded_replay_preserves_all_unique_output(self):
         with tempfile.TemporaryDirectory() as folder:
             path=capture(Path(folder)/'source',tuple(range(2000)))
-            with ReplaySession(ReplaySource(path),config=ReplayConfig(max_pending_records=2,max_pending_bytes=2048)) as s:
+            config=ReplayConfig(max_pending_records=2,max_pending_bytes=2048)
+            with contextlib.closing(ReplaySession(ReplaySource(path),config=config)) as s:
+                s.prepare(60)  # Coverage makes this several times slower, and the test is not about the limit.
                 s.start()
                 for index in range(1,2001):
                     event=s.read(2)

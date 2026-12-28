@@ -49,6 +49,7 @@ inline std::atomic<int> create_skip{0};     // pthread_create calls that succeed
 inline std::atomic<bool> gate_closed{false};
 inline std::atomic<int> gated{0};           // Threads waiting at the gate.
 inline std::atomic<bool> hold_acquire{false};  // Holds the acquisition thread once the capture's writer exists.
+inline std::atomic<bool> hold_other{false};    // The same for a capture that another host thread starts.
 inline std::atomic<int> held{0};
 
 inline Role this_role() noexcept {
@@ -184,9 +185,10 @@ ssize_t __wrap_write(int fd, const void* data, size_t size) {
 int __wrap_pthread_create(pthread_t* thread, const pthread_attr_t* attributes, void* (*body)(void*), void* argument) {
     if (create_error != 0 && create_skip-- == 0) return create_error.exchange(0);
     const int result = __real_pthread_create(thread, attributes, body, argument);
-    if (hold_acquire && this_role() == Role::kAcquire) {
+    auto& hold = this_role() == Role::kAcquire ? hold_acquire : hold_other;
+    if (hold && this_role() != Role::kHost) {
         ++held;
-        while (hold_acquire) std::this_thread::sleep_for(std::chrono::microseconds(50));
+        while (hold) std::this_thread::sleep_for(std::chrono::microseconds(50));
         --held;
     }
     return result;

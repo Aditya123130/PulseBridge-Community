@@ -118,11 +118,11 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - run: python -m pip install '.[test]'
-      - run: python native/build.py
+      - run: python native/build.py --package
       - name: Source identity and environment
         run: python tools/qualification_environment.py --expect-commit "$EXPECTED_COMMIT" --out "$OUT/environment.json"
-      - name: The native engine must be the default
-        run: python -c "import pi; e=pi.capture_engines(); print(e); assert e['auto'] == 'native'" | tee "$OUT/engines.txt"
+      - name: Every native engine is loaded and is the default here
+        run: python tools/engine_check.py native | tee "$OUT/engines.txt"
       - name: Complete suite under coverage
         run: python -m coverage run --branch --source=pi -m unittest discover -s tests -p 'test_*.py' -v 2>&1 | tee "$OUT/suite.log"
       - name: Coverage gates (98% lines, 95% branches, 95% protocol lines)
@@ -170,7 +170,7 @@ jobs:
       - name: Strict release build (all warnings are errors)
         run: |
           mkdir -p "$OUT"
-          python native/build.py 2>&1 | tee "$OUT/build.log"
+          python native/build.py --package 2>&1 | tee "$OUT/build.log"
       - name: Source identity and environment
         run: python tools/qualification_environment.py --expect-commit "$EXPECTED_COMMIT" --out "$OUT/environment.json"
       - name: Built library interface (exports, needed libraries, glibc symbol versions)
@@ -185,7 +185,9 @@ jobs:
           "$CXX" -std=c++20 -O0 -fsanitize=undefined -fno-sanitize-recover=undefined "$dir/control.cpp" -o "$dir/control"
           if "$dir/control" 2> "$OUT/ubsan-control.txt"; then echo 'UBSan did not report the planted overflow'; exit 1; fi
           grep -q 'runtime error' "$OUT/ubsan-control.txt"
-      - name: Complete suite with this compiler's library
+      - name: Every native engine is loaded and is the default here
+        run: python tools/engine_check.py native | tee "$OUT/engines.txt"
+      - name: Complete suite with this compiler's libraries
         run: python -m unittest discover -s tests -p 'test_*.py' 2>&1 | tee "$OUT/suite.log"
       - name: All planted defects must be detected
         run: python tools/capture_engine_checks.py --only defects --jobs 2 --out "$OUT/defects.json" 2>&1 | tee "$OUT/defects.log"
@@ -314,10 +316,10 @@ jobs:
         run: |
           python -m pip install 'build>=1'
           PULSEBRIDGE_BUILD_NATIVE=0 python -m build --outdir dist
-      - name: Inspect every wheel (tags, library, needed libraries, glibc floor, exports, ABI)
+      - name: Inspect every distribution (members, contents, tags, needed libraries, glibc floor, exports, ABI)
         run: |
-          for wheel in dist/*.whl; do
-            python tools/wheel_check.py inspect "$wheel" --out "$OUT/inspect-$(basename "$wheel").json"
+          for file in dist/*.whl dist/*.tar.gz; do
+            python tools/wheel_check.py inspect "$file" --out "$OUT/inspect-$(basename "$file").json"
           done
       - name: Install without a compiler, run, and uninstall
         run: |

@@ -21,6 +21,7 @@ from .capture_models import (
 )
 from .capture import CaptureHandle
 from .capture_selection import capture_engines
+from .native_session import session_engines
 from .capture_format import CaptureReader, recover_capture
 
 from .replay_models import (ReplayConfig, ReplayError, ReplayTimeout, ReplayEvent,
